@@ -21,11 +21,11 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 | Shift + Tab | Return to the previous pending suggestion |
 | Space | Play/pause the edited audio |
 | Click a word or the waveform | Seek in source time |
-| Click, then Shift + click another word | Select a range |
-| Delete | Cut the selected word(s) |
+| Click, then Shift + click another word or token frame | Select a range |
+| Delete | Cut the selected words or frames |
 | Ctrl + Z (Cmd + Z on macOS) | Undo the last apply, skip, or manual cut |
 
-**Export WAV** writes a new 16-bit PCM file to `tab-audio-edited.wav` in the working directory; set `TAB_AUDIO_EXPORT` to choose another path. Exports refuse to overwrite existing files. Edits are held in memory during this prototype; export before closing the window.
+**Export WAV** writes a new 16-bit PCM file in the working directory (`tab-audio-edited.wav` for Crossfade, `tab-audio-mimi.wav` or `tab-audio-speechtokenizer.wav` for the codecs). Set `TAB_AUDIO_EXPORT` to choose another path. Exports refuse to overwrite existing files.
 
 ## Open your audio
 
@@ -49,9 +49,22 @@ cargo run --locked -- export interview.wav cuts.json interview-edited.wav
 
 ## Optional model integrations
 
+### Token editing
+
+Choose a **Preview engine** under the waveform. Crossfade edits the original PCM. Mimi and SpeechTokenizer snap cuts to codec frames and decode the kept tokens directly, without a PCM crossfade. Hover over a frame to see the aligned word and token IDs. Both codecs run locally and produce mono WAVs; preview and export wait for a background decode. The bundled demo includes token caches for the measured checkpoints, but still needs the model to decode.
+
+- **Mimi:** Download [`model.safetensors` from kyutai/mimi](https://huggingface.co/kyutai/mimi/blob/89091b3e466eb6a9d11e537bf26b144f194978f7/model.safetensors). Run `MIMI_MODEL=/path/to/model.safetensors cargo run --locked --release --features mimi`.
+- **SpeechTokenizer:** Download `config.json` and `SpeechTokenizer.pt` from [fnlp/SpeechTokenizer](https://huggingface.co/fnlp/SpeechTokenizer/tree/4d54939beef00572fa7bfe41ee35a335c3732f51/speechtokenizer_hubert_avg). In a Python virtual environment install compatible CPU PyTorch and torchaudio (tested with 2.6.0), then `pip install speechtokenizer==1.0.1 beartype tensorboard`. Set `TAB_AUDIO_PYTHON` to the venv's Python executable, `SPEECHTOKENIZER_CONFIG` to the config path, and `SPEECHTOKENIZER_MODEL` to the weights path. Run `cargo run --locked --release`; no extra Rust feature is needed.
+
+See the [codec comparison](docs/codec-comparison.md) for timings, seam measurements, reproduction commands, and playable exports.
+
+[Mimi's ghost tokens](docs/screenshots/03-mimi-ghost-tokens.png) · [Mimi after three Tabs](docs/screenshots/04-mimi-after-three-tabs.png) · [SpeechTokenizer's ghost tokens](docs/screenshots/05-speechtokenizer-ghost-tokens.png)
+
+### Transcription, VAD, and infill
+
 - **Whisper:** Install CMake, a C++ compiler and libclang. Use `cargo run --locked --features whisper -- open interview.wav --model /path/to/ggml-base.en.bin` or set `WHISPER_MODEL`. Transcription runs on CPU before the window opens. Recognition can miss disfluencies; suggestions are for human review.
 - **Silero VAD:** With a Silero VAD v5 ONNX model (16 kHz) and an ONNX Runtime 1.22+ shared library, set `SILERO_MODEL` and `ORT_DYLIB_PATH`, then run with `--features silero`. Without a configured model the editor uses local energy thresholds to find possible breath noise between words.
-- **Fish Audio:** Run with `--features fish` and set `FISH_API_KEY`. On a pending retake, the explicit **Send take to Fish Audio to infill** action uploads the WAV and revised transcript in a background thread and writes a separate `tab-audio-infill.wav`. It does not change your local cut list. The regular Tab loop always uses offline crossfades and never sends data.
+- **Fish Audio:** Run with `--features fish` and set `FISH_API_KEY`. On a pending retake, the explicit **Send take to Fish Audio to infill** action uploads the WAV and revised transcript in a background thread and writes a separate `tab-audio-infill.wav`. It does not change your local cut list. The regular Tab loop never sends data.
 
 ## What runs locally
 
