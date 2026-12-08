@@ -6,6 +6,9 @@ use std::path::Path;
 
 pub struct Mimi(mimi::Model);
 
+// Each codec frame uses two transformer positions. Keep attention tensors well below the limit.
+const CHUNK_FRAMES: usize = 512;
+
 impl Mimi {
     pub fn load(path: &Path) -> AnyResult<Self> {
         let path = path.to_str().ok_or("Mimi model path must be UTF-8")?;
@@ -31,24 +34,30 @@ impl SpeechCodec for Mimi {
             return TokenTrack::new(spec, samples, Vec::new());
         }
         mono.resize(samples.div_ceil(spec.hop) * spec.hop, 0.0);
-        let length = mono.len();
-        let tensor = Tensor::from_vec(mono, (1, 1, length), &Device::Cpu)?;
-        let codes = self.0.encode(&tensor)?;
-        TokenTrack::new(spec, samples, codes.squeeze(0)?.transpose(0, 1)?.to_vec2()?)
+        let mut frames = Vec::with_capacity(samples.div_ceil(spec.hop));
+        for chunk in mono.chunks(CHUNK_FRAMES * spec.hop) {
+            let tensor = Tensor::from_slice(chunk, (1, 1, chunk.len()), &Device::Cpu)?;
+            let codes = self.0.encode(&tensor)?;
+            frames.extend(codes.squeeze(0)?.transpose(0, 1)?.to_vec2::<u32>()?);
+        }
+        TokenTrack::new(spec, samples, frames)
     }
 
     fn decode(&mut self, track: &TokenTrack) -> AnyResult<Audio> {
         let spec = self.spec();
         track.validate(spec)?;
-        let n = track.frames.len();
-        let data = track.frames.iter().flatten().copied().collect();
-        let codes =
-            Tensor::from_vec(data, (1, n, spec.codebooks), &Device::Cpu)?.transpose(1, 2)?;
-        let decoded = self.0.decode(&codes)?.flatten_all()?;
-        if decoded.dim(D::Minus1)? < track.samples {
-            return Err("Mimi returned fewer waveform samples than expected".into());
+        let mut pcm = Vec::with_capacity(track.samples);
+        for chunk in track.frames.chunks(CHUNK_FRAMES) {
+            let data = chunk.iter().flatten().copied().collect();
+            let codes = Tensor::from_vec(data, (1, chunk.len(), spec.codebooks), &Device::Cpu)?
+                .transpose(1, 2)?;
+            let decoded = self.0.decode(&codes)?.flatten_all()?;
+            let samples = (track.samples - pcm.len()).min(chunk.len() * spec.hop);
+            if decoded.dim(D::Minus1)? < samples {
+                return Err("Mimi returned fewer waveform samples than expected".into());
+            }
+            pcm.extend(decoded.narrow(0, 0, samples)?.to_vec1::<f32>()?);
         }
-        let pcm = decoded.narrow(0, 0, track.samples)?.to_vec1()?;
         Ok(Audio::mono(pcm, spec.sample_rate))
     }
 }
