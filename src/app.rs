@@ -27,6 +27,36 @@ const VIOLET: Color32 = Color32::from_rgb(195, 176, 255);
 const MINT: Color32 = Color32::from_rgb(128, 235, 194);
 const GHOST: Color32 = Color32::from_rgb(64, 51, 92);
 
+struct ReviewedEdit {
+    codec: Codec,
+    edit: agent::Edit,
+}
+
+fn clear_stale_agent_edits(
+    codec: Codec,
+    suggestions: &[Suggestion],
+    session: &mut Session,
+    reviews: &mut BTreeMap<usize, ReviewedEdit>,
+) -> bool {
+    let before = reviews.len();
+    reviews.retain(|&index, review| {
+        if review.codec == codec || session.decisions[index] != Decision::Pending {
+            return true;
+        }
+        if suggestions[index].kind == Kind::Agent {
+            session.decisions[index] = Decision::Skipped;
+        }
+        false
+    });
+    if let Some(index) = session.focus
+        && session.decisions[index] != Decision::Pending
+    {
+        let next = session.pending_from(index).next();
+        session.focus = next;
+    }
+    reviews.len() < before
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Shortcut {
     Previous,
@@ -105,7 +135,7 @@ pub struct Editor {
     focus_prompt: bool,
     edit_revision: u64,
     agent_job: Option<(u64, mpsc::Receiver<Result<agent::Review, String>>)>,
-    agent_edits: BTreeMap<usize, agent::Edit>,
+    agent_edits: BTreeMap<usize, ReviewedEdit>,
     #[cfg(feature = "whisper")]
     whisper_model: Option<std::path::PathBuf>,
     #[cfg(feature = "fish")]
@@ -281,7 +311,21 @@ impl Editor {
         } else {
             format!("Preparing {codec} token frames and preview…")
         };
+        if self.clear_stale_agent_reviews() {
+            self.status
+                .push_str(" • Pending agent reviews cleared; reopen the agent to replan.");
+        }
         self.update_plan(None);
+        self.queue();
+    }
+
+    fn clear_stale_agent_reviews(&mut self) -> bool {
+        clear_stale_agent_edits(
+            self.codec,
+            &self.suggestions,
+            &mut self.session,
+            &mut self.agent_edits,
+        )
     }
 
     fn poll_codec(&mut self) {
@@ -413,6 +457,7 @@ impl Editor {
 
     fn undo(&mut self) {
         self.session.undo();
+        let cleared = self.clear_stale_agent_reviews();
         self.token_selection = None;
         self.token_anchor = None;
         self.update_plan(None);
@@ -421,7 +466,11 @@ impl Editor {
             self.seek(self.suggestions[i].cut.start);
         }
         self.queue();
-        self.status = "Undo • edit queue updated".to_owned();
+        self.status = if cleared {
+            "Undo • Previous-engine agent review cleared; reopen the agent to replan.".to_owned()
+        } else {
+            "Undo • edit queue updated".to_owned()
+        };
     }
 
     fn manual(&mut self) {
@@ -615,7 +664,13 @@ impl Editor {
                     self.session.decisions.push(Decision::Pending);
                     i
                 });
-            self.agent_edits.insert(index, edit);
+            self.agent_edits.insert(
+                index,
+                ReviewedEdit {
+                    codec: self.codec,
+                    edit,
+                },
+            );
             first.get_or_insert(index);
         }
         if let Some(first) = first {
@@ -1083,7 +1138,7 @@ impl Editor {
             ui.add_space(13.0);
             if let Some(i) = self.session.focus {
                 let s = self.suggestions[i];
-                let agent = self.agent_edits.get(&i);
+                let agent = self.agent_edits.get(&i).map(|review| &review.edit);
                 ui.label(caption(format!("NEXT FIX  /  {:02}", i + 1), MUTED));
                 ui.add_space(7.0);
                 ui.label(
@@ -1356,6 +1411,57 @@ fn clock(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_switch_clears_stale_agent_edits_but_preserves_detector_suggestions() {
+        let cut = Cut {
+            start: 1.0,
+            end: 2.0,
+        };
+        let suggestions = [
+            Suggestion {
+                kind: Kind::Agent,
+                cut,
+            },
+            Suggestion {
+                kind: Kind::Filler,
+                cut,
+            },
+            Suggestion {
+                kind: Kind::Agent,
+                cut,
+            },
+        ];
+        let mut session = Session::new(suggestions.len());
+        session.decisions[2] = Decision::Accepted;
+        let mut reviews = (0..suggestions.len())
+            .map(|i| {
+                (
+                    i,
+                    ReviewedEdit {
+                        codec: Codec::Crossfade,
+                        edit: agent::Edit {
+                            cut,
+                            reason: "test".into(),
+                            warning: None,
+                        },
+                    },
+                )
+            })
+            .collect();
+        assert!(clear_stale_agent_edits(
+            Codec::Mimi,
+            &suggestions,
+            &mut session,
+            &mut reviews
+        ));
+        assert_eq!(
+            session.decisions,
+            [Decision::Skipped, Decision::Pending, Decision::Accepted]
+        );
+        assert_eq!(session.focus, Some(1));
+        assert_eq!(reviews.keys().copied().collect::<Vec<_>>(), [2]);
+    }
 
     #[test]
     fn tab_shortcuts_ignore_repeat_and_keep_rapid_presses_in_order() {
