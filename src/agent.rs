@@ -85,22 +85,52 @@ impl Request {
     fn allowed(&self, cut: Cut, edits: &[Edit]) -> bool {
         let bounds = self.bounds();
         let snapped = self.snapped(cut);
-        let clip_end = self.track.as_ref().map_or(self.audio.duration(), |track| {
-            track.time(track.frames.len())
-        });
+        let prior = self
+            .applied
+            .iter()
+            .copied()
+            .chain(edits.iter().map(|edit| edit.cut));
+        let range = self.cut_range(cut);
+        let clip_end = self
+            .track
+            .as_ref()
+            .map_or(self.audio.frames.len(), |track| track.frames.len());
         cut.start >= bounds.start
             && cut.end <= bounds.end
             && snapped.start >= bounds.start
             && snapped.end <= bounds.end
             && snapped.end > snapped.start
-            && (snapped.start > 0.0 || snapped.end < clip_end)
-            && !self
-                .applied
-                .iter()
-                .copied()
-                .chain(edits.iter().map(|edit| edit.cut))
+            && !range.is_empty()
+            && !prior
+                .clone()
                 .any(|other| self.snapped(other).overlaps(snapped))
+            && !merged_ranges(prior.chain([cut]).map(|cut| self.cut_range(cut)))
+                .iter()
+                .any(|range| range.start == 0 && range.end == clip_end)
     }
+
+    fn cut_range(&self, cut: Cut) -> Range<usize> {
+        self.track.as_ref().map_or_else(
+            || self.audio.at(cut.start)..self.audio.at(cut.end),
+            |track| track.range(cut),
+        )
+    }
+}
+
+fn merged_ranges(ranges: impl Iterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut ranges: Vec<_> = ranges.filter(|r| !r.is_empty()).collect();
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
 }
 
 pub fn run(request: Request) -> AnyResult<Review> {
@@ -580,6 +610,35 @@ mod tests {
                 .unwrap()
                 .contains("not the target")
         );
+    }
+
+    #[test]
+    fn combined_cuts_cannot_empty_the_clip() {
+        let mut request = demo("");
+        request.applied = vec![Cut {
+            start: 0.0,
+            end: 1.0,
+        }];
+        let first = Cut {
+            start: 1.0,
+            end: 2.0,
+        };
+        let final_cut = Cut {
+            start: 2.0,
+            end: request.audio.duration(),
+        };
+        assert!(request.allowed(first, &[]));
+        assert!(request.allowed(final_cut, &[]));
+        assert!(!request.allowed(
+            final_cut,
+            &[Edit {
+                cut: first,
+                reason: "test".into(),
+                warning: None
+            }]
+        ));
+        request.applied.push(first);
+        assert!(!request.allowed(final_cut, &[]));
     }
 
     #[test]
