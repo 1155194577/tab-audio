@@ -22,6 +22,7 @@ pub enum Kind {
     Pause,
     Breath,
     Retake,
+    Agent,
 }
 
 impl Kind {
@@ -31,6 +32,7 @@ impl Kind {
             Self::Pause => "Long pause",
             Self::Breath => "Possible breath",
             Self::Retake => "Retake",
+            Self::Agent => "Agent edit",
         }
     }
 }
