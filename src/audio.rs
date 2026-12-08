@@ -60,7 +60,6 @@ impl Audio {
         self.time(self.frames.len())
     }
 
-    #[cfg(any(feature = "whisper", feature = "silero"))]
     pub fn mono_at(&self, rate: u32) -> Vec<f32> {
         let step = self.rate as f64 / rate as f64;
         (0..(self.frames.len() as f64 / step) as usize)
@@ -76,6 +75,14 @@ impl Audio {
                 ((frame[0] + frame[1]) * (1.0 - mix) + (next[0] + next[1]) * mix) * 0.5
             })
             .collect()
+    }
+
+    pub fn mono(samples: Vec<f32>, rate: u32) -> Self {
+        Self {
+            frames: samples.into_iter().map(|x| [x; 2]).collect(),
+            rate,
+            channels: 1,
+        }
     }
 
     pub fn breath_in(&self, gap: Cut, speech_in: impl Fn(Cut) -> bool) -> Option<Cut> {

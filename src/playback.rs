@@ -1,4 +1,7 @@
-use crate::audio::{Audio, Plan};
+use crate::{
+    audio::{Audio, Plan},
+    codec::DecodedTake,
+};
 use cpal::{
     FromSample, SampleFormat, SizedSample,
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -7,6 +10,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 
 pub struct Transport {
     pub plan: Plan,
+    pub decoded: Option<Arc<DecodedTake>>,
     pub position: f64,
     pub playing: bool,
     pub stop: Option<f64>,
@@ -53,21 +57,38 @@ fn build<T: SizedSample + FromSample<f32>>(
             for frame in out.chunks_mut(channels) {
                 let mut signal = [0.0; 2];
                 if t.playing {
-                    t.position = t.plan.skip(t.position);
-                    let here = t.position as usize;
-                    if here >= audio.frames.len() || t.stop.is_some_and(|s| t.position >= s) {
-                        t.playing = false;
+                    let next = if let Some(codec) = &t.decoded {
+                        codec
+                            .locate(t.position / f64::from(audio.rate))
+                            .map(|(time, frame)| (time * f64::from(audio.rate), frame))
                     } else {
-                        let a = t.plan.sample(&audio, here);
-                        let b = t
-                            .plan
-                            .sample(&audio, t.plan.skip(here as f64 + 1.0) as usize);
-                        let mix = t.position.fract() as f32;
-                        signal = [
-                            a[0] * (1.0 - mix) + b[0] * mix,
-                            a[1] * (1.0 - mix) + b[1] * mix,
-                        ];
-                        t.position += step;
+                        let position = t.plan.skip(t.position);
+                        let here = position as usize;
+                        (here < audio.frames.len()).then(|| {
+                            let a = t.plan.sample(&audio, here);
+                            let b = t
+                                .plan
+                                .sample(&audio, t.plan.skip(here as f64 + 1.0) as usize);
+                            let mix = position.fract() as f32;
+                            (
+                                position,
+                                [
+                                    a[0] * (1.0 - mix) + b[0] * mix,
+                                    a[1] * (1.0 - mix) + b[1] * mix,
+                                ],
+                            )
+                        })
+                    };
+                    if let Some((position, frame)) = next
+                        && t.stop.is_none_or(|s| position < s)
+                    {
+                        signal = frame;
+                        t.position = position + step;
+                    } else {
+                        if t.stop.is_none() {
+                            t.position = audio.frames.len() as f64;
+                        }
+                        t.playing = false;
                     }
                 }
                 for (channel, sample) in frame.iter_mut().enumerate() {

@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod codec;
 mod edit;
 mod ml;
 mod playback;
@@ -30,7 +31,8 @@ fn run() -> AnyResult<()> {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
                 "tab-audio [open <wav> [transcript.json] [--model whisper.bin]]\n\
-                tab-audio export <in.wav> <cuts.json> <out.wav>"
+                tab-audio export <in.wav> <cuts.json> <out.wav>\n\
+                tab-audio codec <mimi|speechtokenizer> <in.wav> <cuts.json> <new-output-dir>"
             );
             return Ok(());
         }
@@ -41,8 +43,12 @@ fn run() -> AnyResult<()> {
             println!("Wrote {}", Path::new(output).display());
             return Ok(());
         }
+        [cmd, name, input, edits, output] if cmd == "codec" => {
+            return codec::benchmark(name, Path::new(input), Path::new(edits), Path::new(output));
+        }
         _ => {}
     }
+    let bundled = args.is_empty();
     let (audio, words, title) = match args.as_slice() {
         [] => (
             Audio::demo()?,
@@ -68,7 +74,7 @@ fn run() -> AnyResult<()> {
     });
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1160.0, 865.0])
+            .with_inner_size([1160.0, 950.0])
             .with_min_inner_size([760.0, 565.0]),
         ..Default::default()
     };
@@ -82,6 +88,7 @@ fn run() -> AnyResult<()> {
                 words,
                 suggestions,
                 title,
+                bundled,
             )))
         }),
     )
