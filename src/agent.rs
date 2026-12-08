@@ -162,6 +162,7 @@ pub fn is_online() -> bool {
 }
 
 fn online(request: &Request, base: &str, model: &str, key: &str) -> AnyResult<Vec<Edit>> {
+    let endpoint = planner_endpoint(base)?;
     let words: Vec<_> = request
         .scope
         .clone()
@@ -186,12 +187,15 @@ fn online(request: &Request, base: &str, model: &str, key: &str) -> AnyResult<Ve
             {"role": "user", "content": input.to_string()}
         ]
     });
-    let client = reqwest::blocking::Client::builder()
+    let mut client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(45))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+        .redirect(reqwest::redirect::Policy::none());
+    if endpoint.scheme() == "http" {
+        client = client.no_proxy();
+    }
+    let client = client.build()?;
     let response = client
-        .post(format!("{}/chat/completions", base.trim_end_matches('/')))
+        .post(endpoint)
         .bearer_auth(key)
         .json(&body)
         .send()
@@ -207,6 +211,23 @@ fn online(request: &Request, base: &str, model: &str, key: &str) -> AnyResult<Ve
         .and_then(Value::as_str)
         .ok_or("Planner API did not return a text plan.")?;
     parse(request, content)
+}
+
+fn planner_endpoint(base: &str) -> AnyResult<reqwest::Url> {
+    let mut url = reqwest::Url::parse(base).map_err(|_| "OPENAI_BASE_URL is not a valid URL.")?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
+        return Err(
+            "OPENAI_BASE_URL must use HTTPS unless it points to localhost, 127.0.0.1, or ::1."
+                .into(),
+        );
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("OPENAI_BASE_URL must not contain a query or fragment.".into());
+    }
+    let path = format!("{}/chat/completions", url.path().trim_end_matches('/'));
+    url.set_path(&path);
+    Ok(url)
 }
 
 fn parse(request: &Request, text: &str) -> AnyResult<Vec<Edit>> {
@@ -621,5 +642,33 @@ mod tests {
         server.join().unwrap();
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].reason, "Requested trim");
+    }
+
+    #[test]
+    fn planner_endpoint_requires_encryption_for_remote_hosts() {
+        for base in [
+            "https://api.openai.com/v1",
+            "http://localhost:8080/v1",
+            "http://127.0.0.1/v1",
+            "http://[::1]/v1",
+        ] {
+            assert_eq!(
+                planner_endpoint(base).unwrap().path(),
+                "/v1/chat/completions"
+            );
+        }
+        for base in [
+            "http://api.example.com/v1",
+            "http://localhost.example.com/v1",
+            "http://localhost@api.example.com/v1",
+            "ftp://localhost/v1",
+        ] {
+            assert!(
+                planner_endpoint(base)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("must use HTTPS")
+            );
+        }
     }
 }
