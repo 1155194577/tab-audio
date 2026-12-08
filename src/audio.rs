@@ -1,0 +1,301 @@
+use crate::edit::Cut;
+use std::{
+    io::{Cursor, Read, Seek},
+    path::Path,
+    sync::Arc,
+};
+
+pub type Frame = [f32; 2];
+
+pub struct Audio {
+    pub frames: Vec<Frame>,
+    pub rate: u32,
+    pub channels: u16,
+}
+
+impl Audio {
+    pub fn demo() -> Result<Self, hound::Error> {
+        Self::read(Cursor::new(include_bytes!("../samples/demo.wav")))
+    }
+
+    pub fn read_wav(path: &Path) -> Result<Self, hound::Error> {
+        Self::read(std::fs::File::open(path)?)
+    }
+
+    pub fn read(reader: impl Read) -> Result<Self, hound::Error> {
+        let mut wav = hound::WavReader::new(reader)?;
+        let spec = wav.spec();
+        if !matches!(spec.channels, 1 | 2) || spec.sample_rate == 0 {
+            return Err(hound::Error::Unsupported);
+        }
+        let samples: Vec<f32> = match spec.sample_format {
+            hound::SampleFormat::Float => wav.samples::<f32>().collect::<Result<_, _>>()?,
+            hound::SampleFormat::Int => {
+                let scale = (1_u32 << (spec.bits_per_sample - 1)) as f32;
+                wav.samples::<i32>()
+                    .map(|s| s.map(|n| n as f32 / scale))
+                    .collect::<Result<_, _>>()?
+            }
+        };
+        let frames = samples
+            .chunks_exact(spec.channels as usize)
+            .map(|s| [s[0], *s.last().unwrap()])
+            .collect();
+        Ok(Self {
+            frames,
+            rate: spec.sample_rate,
+            channels: spec.channels,
+        })
+    }
+
+    pub fn at(&self, time: f64) -> usize {
+        ((time * f64::from(self.rate)).round() as usize).min(self.frames.len())
+    }
+
+    pub fn time(&self, frame: usize) -> f64 {
+        frame as f64 / f64::from(self.rate)
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.time(self.frames.len())
+    }
+
+    #[cfg(any(feature = "whisper", feature = "silero"))]
+    pub fn mono_at(&self, rate: u32) -> Vec<f32> {
+        let step = self.rate as f64 / rate as f64;
+        (0..(self.frames.len() as f64 / step) as usize)
+            .map(|i| {
+                let position = i as f64 * step;
+                let frame = self.frames[position as usize];
+                let next = self
+                    .frames
+                    .get(position as usize + 1)
+                    .copied()
+                    .unwrap_or(frame);
+                let mix = position.fract() as f32;
+                ((frame[0] + frame[1]) * (1.0 - mix) + (next[0] + next[1]) * mix) * 0.5
+            })
+            .collect()
+    }
+
+    pub fn breath_in(&self, gap: Cut, speech_in: impl Fn(Cut) -> bool) -> Option<Cut> {
+        if speech_in(gap) {
+            return None;
+        }
+        let start = self.at(gap.start + 0.04);
+        let end = self.at(gap.end - 0.04);
+        let chunk = (self.rate / 100).max(1) as usize;
+        let active: Vec<_> = self
+            .frames
+            .get(start..end)?
+            .chunks(chunk)
+            .enumerate()
+            .filter_map(|(i, frames)| {
+                let rms = rms(frames);
+                (rms > 0.004 && rms < 0.06).then_some(i)
+            })
+            .collect();
+        if active.len() < 9 {
+            return None;
+        }
+        Some(Cut {
+            start: self.time(start + active[0] * chunk),
+            end: self.time((start + (active.last()? + 1) * chunk).min(end)),
+        })
+    }
+
+    pub fn energy_speech(&self, gap: Cut) -> bool {
+        let chunk = (self.rate / 50).max(1) as usize;
+        self.frames[self.at(gap.start + 0.03)..self.at(gap.end - 0.03)]
+            .chunks(chunk)
+            .any(|frames| rms(frames) > 0.065)
+    }
+}
+
+fn rms(frames: &[Frame]) -> f32 {
+    (frames
+        .iter()
+        .map(|f| (f[0].powi(2) + f[1].powi(2)) * 0.5)
+        .sum::<f32>()
+        / frames.len() as f32)
+        .sqrt()
+}
+
+pub struct Join {
+    start: usize,
+    end: usize,
+    blend: Vec<Frame>,
+}
+
+impl Join {
+    pub fn make(audio: &Audio, start: usize, end: usize, fade: usize) -> Self {
+        let blend = (0..fade)
+            .map(|i| {
+                let t = (i + 1) as f32 / (fade + 1) as f32;
+                let left = audio.frames[start - fade + i];
+                let right = audio.frames[end + i];
+                [
+                    left[0] * (1.0 - t) + right[0] * t,
+                    left[1] * (1.0 - t) + right[1] * t,
+                ]
+            })
+            .collect();
+        Self { start, end, blend }
+    }
+}
+
+pub struct Plan(pub Vec<Arc<Join>>);
+
+impl Plan {
+    pub fn build(audio: &Audio, cuts: &[Cut], cached: &[Arc<Join>]) -> Self {
+        let mut ranges: Vec<_> = cuts
+            .iter()
+            .filter(|c| c.start.is_finite() && c.end.is_finite())
+            .map(|c| (audio.at(c.start), audio.at(c.end)))
+            .filter(|(a, b)| a < b)
+            .collect();
+        ranges.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        let fade = (audio.rate / 125) as usize;
+        Self(
+            merged
+                .iter()
+                .enumerate()
+                .map(|(i, &(start, end))| {
+                    let prev = i.checked_sub(1).map_or(0, |j| merged[j].1);
+                    let next = merged.get(i + 1).map_or(audio.frames.len(), |c| c.0);
+                    let left = if i == 0 { start } else { (start - prev) / 2 };
+                    let right = if i + 1 == merged.len() {
+                        next - end
+                    } else {
+                        (next - end) / 2
+                    };
+                    let n = fade.min(left).min(right);
+                    cached
+                        .iter()
+                        .find(|j| j.start == start && j.end == end && j.blend.len() == n)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::new(Join::make(audio, start, end, n)))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn skip(&self, position: f64) -> f64 {
+        let j = self.0.partition_point(|j| (j.end as f64) <= position);
+        self.0
+            .get(j)
+            .filter(|j| position >= j.start as f64)
+            .map_or(position, |j| {
+                (j.end + j.blend.len()) as f64 + position.fract()
+            })
+    }
+
+    pub fn sample(&self, audio: &Audio, frame: usize) -> Frame {
+        let j = self.0.partition_point(|j| j.start <= frame);
+        if let Some(join) = self.0.get(j)
+            && let Some(index) = frame.checked_sub(join.start - join.blend.len())
+            && let Some(mixed) = join.blend.get(index)
+        {
+            return *mixed;
+        }
+        audio.frames.get(frame).copied().unwrap_or([0.0; 2])
+    }
+
+    pub fn write(
+        &self,
+        audio: &Audio,
+        output: impl std::io::Write + Seek,
+    ) -> Result<(), hound::Error> {
+        let mut writer = hound::WavWriter::new(
+            output,
+            hound::WavSpec {
+                channels: audio.channels,
+                sample_rate: audio.rate,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        let mut frame = 0;
+        while frame < audio.frames.len() {
+            frame = self.skip(frame as f64) as usize;
+            if frame >= audio.frames.len() {
+                break;
+            }
+            for &sample in &self.sample(audio, frame)[..audio.channels as usize] {
+                writer.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16)?;
+            }
+            frame += 1;
+        }
+        writer.finalize()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_cuts_merge_and_export_the_blended_join() {
+        let audio = Audio {
+            frames: (0..1000)
+                .map(|i| [if i < 500 { 0.5 } else { -0.5 }; 2])
+                .collect(),
+            rate: 1000,
+            channels: 1,
+        };
+        let plan = Plan::build(
+            &audio,
+            &[
+                Cut {
+                    start: 0.4,
+                    end: 0.55,
+                },
+                Cut {
+                    start: 0.5,
+                    end: 0.6,
+                },
+            ],
+            &[],
+        );
+        assert_eq!(plan.0.len(), 1);
+        let mut wav = Cursor::new(Vec::new());
+        plan.write(&audio, &mut wav).unwrap();
+        wav.set_position(0);
+        let rendered = Audio::read(wav).unwrap();
+        assert_eq!(rendered.frames.len(), 792);
+        assert!(rendered.frames[396][0].abs() < 0.1);
+        assert!(rendered.frames[400][0] < -0.49);
+    }
+
+    #[test]
+    fn breath_heuristic_distinguishes_quiet_noise_from_loud_speech_and_silence() {
+        let gap = Cut {
+            start: 0.0,
+            end: 0.3,
+        };
+        let make = |sample| Audio {
+            frames: vec![[sample; 2]; 300],
+            rate: 1000,
+            channels: 1,
+        };
+        for (sample, found) in [(0.0, false), (0.015, true), (0.6, false)] {
+            let audio = make(sample);
+            assert_eq!(
+                audio
+                    .breath_in(gap, |gap| audio.energy_speech(gap))
+                    .is_some(),
+                found
+            );
+        }
+    }
+}
