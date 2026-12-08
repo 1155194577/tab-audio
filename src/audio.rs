@@ -259,6 +259,36 @@ impl Plan {
         audio.frames.get(frame).copied().unwrap_or([0.0; 2])
     }
 
+    pub fn join_excerpt(&self, audio: &Audio, at: usize) -> Option<(Audio, usize)> {
+        let i = self.0.partition_point(|join| join.end <= at);
+        let join = self.0.get(i).filter(|join| join.start <= at)?;
+        let previous_end = i
+            .checked_sub(1)
+            .map_or(0, |j| self.0[j].end + self.0[j].blend.len());
+        let next_start = self
+            .0
+            .get(i + 1)
+            .map_or(audio.frames.len(), |next| next.start);
+        let left = join
+            .start
+            .saturating_sub(audio.rate as usize)
+            .max(previous_end);
+        let resume = join.end + join.blend.len();
+        let right = (resume + audio.rate as usize).min(next_start);
+        let frames = (left..join.start)
+            .chain(resume..right)
+            .map(|i| self.sample(audio, i))
+            .collect();
+        Some((
+            Audio {
+                frames,
+                rate: audio.rate,
+                channels: audio.channels,
+            },
+            join.start - left,
+        ))
+    }
+
     pub fn write(
         &self,
         audio: &Audio,

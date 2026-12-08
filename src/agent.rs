@@ -156,10 +156,14 @@ pub fn run(request: Request) -> AnyResult<Review> {
         .map(|_| request.codec.load())
         .transpose()?;
     for edit in &mut edits {
+        let mut cuts = request.applied.clone();
+        cuts.push(edit.cut);
         let (audio, seam) = if let (Some(track), Some(model)) = (&request.track, &mut model) {
-            token_excerpt(track, edit.cut, model.as_mut())?
+            token_excerpt(track, &cuts, edit.cut, model.as_mut())?
         } else {
-            pcm_excerpt(&request.audio, edit.cut)
+            Plan::build(&request.audio, &cuts, &[])
+                .join_excerpt(&request.audio, request.audio.at(edit.cut.start))
+                .ok_or("Could not find the proposed join in the preview.")?
         };
         edit.warning = seam_warning(&audio, seam);
         #[cfg(feature = "whisper")]
@@ -483,35 +487,29 @@ fn removed_seconds(cuts: impl Iterator<Item = Cut>) -> f64 {
         .sum()
 }
 
-fn pcm_excerpt(audio: &Audio, cut: Cut) -> (Audio, usize) {
-    let plan = Plan::build(audio, &[cut], &[]);
-    let a = audio.at(cut.start);
-    let b = plan.skip(a as f64) as usize;
-    let left = a.saturating_sub(audio.rate as usize);
-    let right = (b + audio.rate as usize).min(audio.frames.len());
-    let frames = (left..a)
-        .chain(b..right)
-        .map(|i| plan.sample(audio, i))
-        .collect();
-    (
-        Audio {
-            frames,
-            rate: audio.rate,
-            channels: audio.channels,
-        },
-        a - left,
-    )
-}
-
 fn token_excerpt(
     track: &TokenTrack,
+    cuts: &[Cut],
     cut: Cut,
     model: &mut dyn crate::codec::SpeechCodec,
 ) -> AnyResult<(Audio, usize)> {
-    let range = track.range(cut);
+    let at = track.range(cut).start;
+    let merged = merged_ranges(cuts.iter().map(|&cut| track.range(cut)));
+    let i = merged.partition_point(|range| range.end <= at);
+    let range = merged
+        .get(i)
+        .filter(|range| range.contains(&at))
+        .ok_or("Could not find the proposed token join in the preview.")?;
     let context = track.spec.fps().ceil() as usize;
-    let left = range.start.saturating_sub(context);
-    let right = (range.end + context).min(track.frames.len());
+    let left = range
+        .start
+        .saturating_sub(context)
+        .max(i.checked_sub(1).map_or(0, |j| merged[j].end));
+    let right = (range.end + context).min(
+        merged
+            .get(i + 1)
+            .map_or(track.frames.len(), |next| next.start),
+    );
     let boundary = |i: usize| (i * track.spec.hop).min(track.samples);
     let samples = boundary(range.start) - boundary(left) + boundary(right) - boundary(range.end);
     let frames = track.frames[left..range.start]
@@ -646,6 +644,24 @@ mod tests {
         let audio = Audio::mono([vec![0.5; 160], vec![-0.5; 160]].concat(), 16000);
         assert!(seam_warning(&audio, 160).is_some());
         assert!(seam_warning(&audio, 0).is_none());
+    }
+
+    #[test]
+    fn preview_uses_the_join_after_merging_touching_cuts() {
+        let audio = Audio::mono((0..1000).map(|i| i as f32).collect(), 1000);
+        let accepted = Cut {
+            start: 0.2,
+            end: 0.4,
+        };
+        let proposed = Cut {
+            start: 0.4,
+            end: 0.6,
+        };
+        let (excerpt, seam) = Plan::build(&audio, &[accepted, proposed], &[])
+            .join_excerpt(&audio, audio.at(proposed.start))
+            .unwrap();
+        assert_eq!(seam, 200);
+        assert_eq!(excerpt.frames[seam][0], 608.0);
     }
 
     #[test]
