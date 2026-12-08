@@ -154,9 +154,9 @@ impl Audio {
 
     pub fn energy_speech(&self, gap: Cut) -> bool {
         let chunk = (self.rate / 50).max(1) as usize;
-        self.frames[self.at(gap.start + 0.03)..self.at(gap.end - 0.03)]
-            .chunks(chunk)
-            .any(|frames| rms(frames) > 0.065)
+        self.frames
+            .get(self.at(gap.start + 0.03)..self.at(gap.end - 0.03))
+            .is_some_and(|interior| interior.chunks(chunk).any(|frames| rms(frames) > 0.065))
     }
 }
 
@@ -337,6 +337,20 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn energy_speech_handles_excerpts_shorter_than_the_trim() {
+        for (samples, expected) in [(0, false), (50, false), (60, false), (100, true)] {
+            let audio = Audio::mono(vec![0.5; samples], 1000);
+            assert_eq!(
+                audio.energy_speech(Cut {
+                    start: 0.0,
+                    end: audio.duration(),
+                }),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn downsampling_preserves_passband_and_rejects_aliases() {
