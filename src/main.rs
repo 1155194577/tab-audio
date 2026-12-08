@@ -1,3 +1,4 @@
+mod agent;
 mod app;
 mod audio;
 mod codec;
@@ -59,6 +60,11 @@ fn run() -> AnyResult<()> {
         _ => return Err("Invalid arguments; use --help".into()),
     };
     edit::validate(&words, audio.duration())?;
+    #[cfg(feature = "whisper")]
+    let whisper_model = match args.as_slice() {
+        [cmd, _, flag, model] if cmd == "open" && flag == "--model" => Some(PathBuf::from(model)),
+        _ => std::env::var_os("WHISPER_MODEL").map(PathBuf::from),
+    };
     let speech = detect_speech(&audio)?;
     let suggestions = edit::suggestions(&words, |gap| {
         audio.breath_in(gap, |gap| match &speech {
@@ -89,6 +95,8 @@ fn run() -> AnyResult<()> {
                 suggestions,
                 title,
                 bundled,
+                #[cfg(feature = "whisper")]
+                whisper_model,
             )))
         }),
     )

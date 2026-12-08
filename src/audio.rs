@@ -154,9 +154,9 @@ impl Audio {
 
     pub fn energy_speech(&self, gap: Cut) -> bool {
         let chunk = (self.rate / 50).max(1) as usize;
-        self.frames[self.at(gap.start + 0.03)..self.at(gap.end - 0.03)]
-            .chunks(chunk)
-            .any(|frames| rms(frames) > 0.065)
+        self.frames
+            .get(self.at(gap.start + 0.03)..self.at(gap.end - 0.03))
+            .is_some_and(|interior| interior.chunks(chunk).any(|frames| rms(frames) > 0.065))
     }
 }
 
@@ -195,7 +195,7 @@ impl Join {
 pub struct Plan(pub Vec<Arc<Join>>);
 
 impl Plan {
-    pub fn build(audio: &Audio, cuts: &[Cut], cached: &[Arc<Join>]) -> Self {
+    fn join_ranges(audio: &Audio, cuts: &[Cut]) -> Vec<(usize, usize, usize)> {
         let mut ranges: Vec<_> = cuts
             .iter()
             .filter(|c| c.start.is_finite() && c.end.is_finite())
@@ -214,20 +214,36 @@ impl Plan {
             }
         }
         let fade = (audio.rate / 125) as usize;
+        merged
+            .iter()
+            .enumerate()
+            .map(|(i, &(start, end))| {
+                let prev = i.checked_sub(1).map_or(0, |j| merged[j].1);
+                let next = merged.get(i + 1).map_or(audio.frames.len(), |c| c.0);
+                let left = if i == 0 { start } else { (start - prev) / 2 };
+                let right = if i + 1 == merged.len() {
+                    next - end
+                } else {
+                    (next - end) / 2
+                };
+                (start, end, fade.min(left).min(right))
+            })
+            .collect()
+    }
+
+    pub fn kept_samples(audio: &Audio, cuts: &[Cut]) -> usize {
+        audio.frames.len()
+            - Self::join_ranges(audio, cuts)
+                .into_iter()
+                .map(|(start, end, fade)| end - start + fade)
+                .sum::<usize>()
+    }
+
+    pub fn build(audio: &Audio, cuts: &[Cut], cached: &[Arc<Join>]) -> Self {
         Self(
-            merged
-                .iter()
-                .enumerate()
-                .map(|(i, &(start, end))| {
-                    let prev = i.checked_sub(1).map_or(0, |j| merged[j].1);
-                    let next = merged.get(i + 1).map_or(audio.frames.len(), |c| c.0);
-                    let left = if i == 0 { start } else { (start - prev) / 2 };
-                    let right = if i + 1 == merged.len() {
-                        next - end
-                    } else {
-                        (next - end) / 2
-                    };
-                    let n = fade.min(left).min(right);
+            Self::join_ranges(audio, cuts)
+                .into_iter()
+                .map(|(start, end, n)| {
                     cached
                         .iter()
                         .find(|j| j.start == start && j.end == end && j.blend.len() == n)
@@ -257,6 +273,36 @@ impl Plan {
             return *mixed;
         }
         audio.frames.get(frame).copied().unwrap_or([0.0; 2])
+    }
+
+    pub fn join_excerpt(&self, audio: &Audio, at: usize) -> Option<(Audio, usize)> {
+        let i = self.0.partition_point(|join| join.end <= at);
+        let join = self.0.get(i).filter(|join| join.start <= at)?;
+        let previous_end = i
+            .checked_sub(1)
+            .map_or(0, |j| self.0[j].end + self.0[j].blend.len());
+        let next_start = self
+            .0
+            .get(i + 1)
+            .map_or(audio.frames.len(), |next| next.start);
+        let left = join
+            .start
+            .saturating_sub(audio.rate as usize)
+            .max(previous_end);
+        let resume = join.end + join.blend.len();
+        let right = (resume + audio.rate as usize).min(next_start);
+        let frames = (left..join.start)
+            .chain(resume..right)
+            .map(|i| self.sample(audio, i))
+            .collect();
+        Some((
+            Audio {
+                frames,
+                rate: audio.rate,
+                channels: audio.channels,
+            },
+            join.start - left,
+        ))
     }
 
     pub fn write(
@@ -291,6 +337,20 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn energy_speech_handles_excerpts_shorter_than_the_trim() {
+        for (samples, expected) in [(0, false), (50, false), (60, false), (100, true)] {
+            let audio = Audio::mono(vec![0.5; samples], 1000);
+            assert_eq!(
+                audio.energy_speech(Cut {
+                    start: 0.0,
+                    end: audio.duration(),
+                }),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn downsampling_preserves_passband_and_rejects_aliases() {

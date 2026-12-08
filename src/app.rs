@@ -1,4 +1,5 @@
 use crate::{
+    agent,
     audio::{Audio, Join, Plan},
     codec::{self, Codec, TokenTrack},
     edit::{Cut, Kind, Suggestion, Word},
@@ -10,6 +11,7 @@ use eframe::egui::{
     Ui, pos2, vec2,
 };
 use std::{
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     io::Write,
     sync::{Arc, Mutex, mpsc},
@@ -25,6 +27,36 @@ const VIOLET: Color32 = Color32::from_rgb(195, 176, 255);
 const MINT: Color32 = Color32::from_rgb(128, 235, 194);
 const GHOST: Color32 = Color32::from_rgb(64, 51, 92);
 
+struct ReviewedEdit {
+    codec: Codec,
+    edit: agent::Edit,
+}
+
+fn clear_stale_agent_edits(
+    codec: Codec,
+    suggestions: &[Suggestion],
+    session: &mut Session,
+    reviews: &mut BTreeMap<usize, ReviewedEdit>,
+) -> bool {
+    let before = reviews.len();
+    reviews.retain(|&index, review| {
+        if review.codec == codec || session.decisions[index] != Decision::Pending {
+            return true;
+        }
+        if suggestions[index].kind == Kind::Agent {
+            session.decisions[index] = Decision::Skipped;
+        }
+        false
+    });
+    if let Some(index) = session.focus
+        && session.decisions[index] != Decision::Pending
+    {
+        let next = session.pending_from(index).next();
+        session.focus = next;
+    }
+    reviews.len() < before
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Shortcut {
     Previous,
@@ -33,6 +65,7 @@ enum Shortcut {
     Undo,
     Play,
     Delete,
+    Agent,
 }
 
 impl Shortcut {
@@ -52,6 +85,7 @@ impl Shortcut {
             Key::Tab if modifiers.is_none() => Self::Accept,
             Key::Escape if modifiers.is_none() => Self::Skip,
             Key::Z if modifiers.matches_exact(Modifiers::COMMAND) => Self::Undo,
+            Key::I if modifiers.matches_exact(Modifiers::COMMAND) => Self::Agent,
             Key::Space if modifiers.is_none() => Self::Play,
             Key::Delete if modifiers.is_none() => Self::Delete,
             _ => return None,
@@ -97,6 +131,13 @@ pub struct Editor {
     pending_audition: Option<Cut>,
     token_anchor: Option<f64>,
     token_selection: Option<(usize, usize)>,
+    prompt: Option<String>,
+    focus_prompt: bool,
+    edit_revision: u64,
+    agent_job: Option<(u64, mpsc::Receiver<Result<agent::Review, String>>)>,
+    agent_edits: BTreeMap<usize, ReviewedEdit>,
+    #[cfg(feature = "whisper")]
+    whisper_model: Option<std::path::PathBuf>,
     #[cfg(feature = "fish")]
     fish: Option<mpsc::Receiver<Result<(), String>>>,
 }
@@ -109,6 +150,7 @@ impl Editor {
         suggestions: Vec<Suggestion>,
         title: String,
         bundled: bool,
+        #[cfg(feature = "whisper")] whisper_model: Option<std::path::PathBuf>,
     ) -> Self {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
@@ -179,6 +221,13 @@ impl Editor {
             pending_audition: None,
             token_anchor: None,
             token_selection: None,
+            prompt: None,
+            focus_prompt: false,
+            edit_revision: 0,
+            agent_job: None,
+            agent_edits: BTreeMap::new(),
+            #[cfg(feature = "whisper")]
+            whisper_model,
             #[cfg(feature = "fish")]
             fish: None,
         };
@@ -209,6 +258,7 @@ impl Editor {
     }
 
     fn update_plan(&mut self, audition: Option<Cut>) {
+        self.edit_revision += 1;
         let cuts = self.cuts();
         if self.codec == Codec::Crossfade {
             let plan = Plan::build(&self.audio, &cuts, &self.cache);
@@ -261,7 +311,21 @@ impl Editor {
         } else {
             format!("Preparing {codec} token frames and preview…")
         };
+        if self.clear_stale_agent_reviews() {
+            self.status
+                .push_str(" • Pending agent reviews cleared; reopen the agent to replan.");
+        }
         self.update_plan(None);
+        self.queue();
+    }
+
+    fn clear_stale_agent_reviews(&mut self) -> bool {
+        clear_stale_agent_edits(
+            self.codec,
+            &self.suggestions,
+            &mut self.session,
+            &mut self.agent_edits,
+        )
     }
 
     fn poll_codec(&mut self) {
@@ -320,7 +384,8 @@ impl Editor {
         t.playing = self.stream.is_some();
     }
 
-    fn log_decision(&self, action: &str, suggestion: Suggestion) -> crate::AnyResult<()> {
+    fn log_decision(&self, action: &str, index: usize) -> crate::AnyResult<()> {
+        let suggestion = self.suggestions[index];
         let cut = suggestion.cut;
         let overlaps = self
             .words
@@ -336,6 +401,7 @@ impl Editor {
         let event = serde_json::json!({
             "schema": 1, "timestamp_ms": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
             "action": action, "kind": suggestion.kind, "start": cut.start, "end": cut.end,
+            "source": if self.agent_edits.contains_key(&index) { "agent" } else { "detector" },
             "context": { "overlapping_words": overlaps, "cut_duration": cut.duration(),
                 "recording_duration": self.audio.duration(), "accepted_cuts": self.cuts().len() }
         });
@@ -351,10 +417,22 @@ impl Editor {
             return;
         };
         let s = self.suggestions[index];
+        let label = if self.agent_edits.contains_key(&index) {
+            let next = self
+                .session
+                .pending_from(index)
+                .find(|i| self.agent_edits.contains_key(i));
+            if let Some(next) = next {
+                self.session.focus = Some(next);
+            }
+            Kind::Agent.label()
+        } else {
+            s.kind.label()
+        };
         let action = if decision == Decision::Accepted {
             self.status = format!(
                 "Applied {} • {}",
-                s.kind.label().to_lowercase(),
+                label.to_lowercase(),
                 if self.codec == Codec::Crossfade {
                     "previewing the join"
                 } else {
@@ -364,10 +442,10 @@ impl Editor {
             self.update_plan(Some(s.cut));
             "accept"
         } else {
-            self.status = format!("Skipped {}", s.kind.label().to_lowercase());
+            self.status = format!("Skipped {}", label.to_lowercase());
             "skip"
         };
-        if let Err(e) = self.log_decision(action, s) {
+        if let Err(e) = self.log_decision(action, index) {
             self.status
                 .push_str(&format!(" • feedback log unavailable: {e}"));
         }
@@ -379,6 +457,7 @@ impl Editor {
 
     fn undo(&mut self) {
         self.session.undo();
+        let cleared = self.clear_stale_agent_reviews();
         self.token_selection = None;
         self.token_anchor = None;
         self.update_plan(None);
@@ -387,7 +466,11 @@ impl Editor {
             self.seek(self.suggestions[i].cut.start);
         }
         self.queue();
-        self.status = "Undo • edit queue updated".to_owned();
+        self.status = if cleared {
+            "Undo • Previous-engine agent review cleared; reopen the agent to replan.".to_owned()
+        } else {
+            "Undo • edit queue updated".to_owned()
+        };
     }
 
     fn manual(&mut self) {
@@ -459,6 +542,26 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
+        if self.prompt.is_some() {
+            let close = ctx.input_mut(|input| {
+                let mut close = false;
+                input
+                    .events
+                    .retain(|event| match Shortcut::from_event(event) {
+                        Some((Shortcut::Agent | Shortcut::Skip, repeat)) => {
+                            close |= !repeat;
+                            false
+                        }
+                        Some((Shortcut::Accept | Shortcut::Previous, _)) => false,
+                        _ => true,
+                    });
+                close
+            });
+            if close {
+                self.prompt = None;
+            }
+            return;
+        }
         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         for action in ctx.input_mut(|i| Shortcut::consume(&mut i.events)) {
             match action {
@@ -473,6 +576,160 @@ impl Editor {
                 Shortcut::Undo => self.undo(),
                 Shortcut::Play => self.toggle(),
                 Shortcut::Delete => self.manual(),
+                Shortcut::Agent => {
+                    if self.agent_job.is_none() {
+                        self.prompt = Some(String::new());
+                        self.focus_prompt = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn submit_agent(&mut self, ctx: &Context) {
+        let goal = self.prompt.take().unwrap_or_default();
+        let (scope, selection) = self
+            .selection
+            .map_or((0..self.words.len(), false), |(a, b)| {
+                (a.min(b)..a.max(b) + 1, true)
+            });
+        let request = agent::Request {
+            goal,
+            audio: self.audio.clone(),
+            words: self.words.clone(),
+            scope,
+            selection,
+            suggestions: self.suggestions.clone(),
+            applied: self.cuts(),
+            codec: self.codec,
+            track: self.codec_track.clone(),
+            #[cfg(feature = "whisper")]
+            whisper_model: self.whisper_model.clone(),
+        };
+        let (send, receive) = mpsc::channel();
+        self.agent_job = Some((self.edit_revision, receive));
+        let ctx = ctx.clone();
+        self.status = "Agent is planning and checking joins…".into();
+        std::thread::spawn(move || {
+            let _ = send.send(agent::run(request).map_err(|error| error.to_string()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_agent(&mut self) {
+        let Some((revision, receiver)) = &self.agent_job else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Worker stopped unexpectedly.".into()),
+        };
+        let stale = *revision != self.edit_revision;
+        self.agent_job = None;
+        if stale {
+            self.status = "Edit or engine changed; open the agent again to replan.".into();
+            return;
+        }
+        let review = match result {
+            Ok(review) => review,
+            Err(error) => {
+                self.status = format!("Agent: {error}");
+                return;
+            }
+        };
+        let count = review.edits.len();
+        let warnings = review.edits.iter().filter(|e| e.warning.is_some()).count();
+        let mut first = None;
+        for edit in review.edits {
+            let target = self.display_cut(edit.cut);
+            let index = self
+                .suggestions
+                .iter()
+                .enumerate()
+                .find_map(|(i, suggestion)| {
+                    let cut = self.display_cut(suggestion.cut);
+                    (self.session.decisions[i] == Decision::Pending
+                        && cut.start == target.start
+                        && cut.end == target.end)
+                        .then_some(i)
+                })
+                .unwrap_or_else(|| {
+                    let i = self.suggestions.len();
+                    self.suggestions.push(Suggestion {
+                        kind: Kind::Agent,
+                        cut: edit.cut,
+                    });
+                    self.session.decisions.push(Decision::Pending);
+                    i
+                });
+            self.agent_edits.insert(
+                index,
+                ReviewedEdit {
+                    codec: self.codec,
+                    edit,
+                },
+            );
+            first.get_or_insert(index);
+        }
+        if let Some(first) = first {
+            self.session.focus = Some(first);
+            self.selection = None;
+            self.token_selection = None;
+            self.token_anchor = None;
+            self.seek(self.suggestions[first].cut.start);
+            self.queue();
+        }
+        self.status = format!(
+            "{} • {count} agent edit(s) to review, {warnings} seam warning(s){}",
+            review.source,
+            review
+                .note
+                .map_or_else(String::new, |note| format!(" • {note}"))
+        );
+    }
+
+    fn agent_prompt(&mut self, ui: &mut Ui) {
+        if self.agent_job.is_some() {
+            ui.label(caption("AGENT / PLANNING AND CHECKING JOINS…", VIOLET));
+            ui.add_space(12.0);
+        } else if let Some(goal) = &mut self.prompt {
+            ui.label(caption(
+                if self.selection.is_some() {
+                    "AGENT / SELECTED WORDS"
+                } else {
+                    "AGENT / WHOLE CLIP"
+                },
+                VIOLET,
+            ));
+            let submit = ui
+                .horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(goal)
+                            .hint_text("What should change? e.g. remove fillers")
+                            .desired_width((ui.available_width() - 105.0).max(100.0))
+                            .char_limit(1000),
+                    );
+                    if std::mem::take(&mut self.focus_prompt) {
+                        field.request_focus();
+                    }
+                    let enter =
+                        field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                    (ui.add_enabled(!goal.trim().is_empty(), egui::Button::new("Plan edits"))
+                        .clicked()
+                        || enter)
+                        && !goal.trim().is_empty()
+                })
+                .inner;
+            ui.label(RichText::new(if agent::is_online() {
+                "Sends the goal and scoped transcript to the configured planner API, not the audio."
+            } else {
+                "Offline planner · edit suggestions only · Esc closes the prompt"
+            }).small().color(MUTED));
+            ui.add_space(12.0);
+            if submit {
+                self.submit_agent(ui.ctx());
             }
         }
     }
@@ -800,7 +1057,7 @@ impl Editor {
                                 click = Some(i);
                             }
                             for (j, s) in self.suggestions.iter().enumerate() {
-                                if matches!(s.kind, Kind::Pause | Kind::Breath)
+                                if matches!(s.kind, Kind::Pause | Kind::Breath | Kind::Agent)
                                     && w.end <= s.cut.start
                                     && self
                                         .words
@@ -809,7 +1066,9 @@ impl Editor {
                                 {
                                     let state = self.session.decisions[j];
                                     if state != Decision::Skipped {
-                                        let caption = if s.kind == Kind::Pause {
+                                        let caption = if self.agent_edits.contains_key(&j) {
+                                            "agent"
+                                        } else if s.kind == Kind::Pause {
                                             "pause"
                                         } else {
                                             "breath"
@@ -879,10 +1138,11 @@ impl Editor {
             ui.add_space(13.0);
             if let Some(i) = self.session.focus {
                 let s = self.suggestions[i];
+                let agent = self.agent_edits.get(&i).map(|review| &review.edit);
                 ui.label(caption(format!("NEXT FIX  /  {:02}", i + 1), MUTED));
                 ui.add_space(7.0);
                 ui.label(
-                    RichText::new(s.kind.label())
+                    RichText::new(agent.map_or(s.kind.label(), |_| Kind::Agent.label()))
                         .size(22.0)
                         .color(VIOLET)
                         .strong(),
@@ -894,17 +1154,24 @@ impl Editor {
                 );
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(match s.kind {
-                        Kind::Filler => {
-                            "Remove a hesitation without touching the surrounding words."
-                        }
-                        Kind::Pause => "Tighten the gap while keeping a natural beat.",
-                        Kind::Retake => "Drop the first attempt and keep the clean restart.",
-                        Kind::Breath => "Trim low-level noise between spoken words.",
-                    })
+                    RichText::new(agent.map_or_else(
+                        || match s.kind {
+                            Kind::Filler => {
+                                "Remove a hesitation without touching the surrounding words."
+                            }
+                            Kind::Pause => "Tighten the gap while keeping a natural beat.",
+                            Kind::Retake => "Drop the first attempt and keep the clean restart.",
+                            Kind::Breath => "Trim low-level noise between spoken words.",
+                            Kind::Agent => "Review the proposed cut.",
+                        },
+                        |edit| edit.reason.as_str(),
+                    ))
                     .size(14.0)
                     .color(MUTED),
                 );
+                if let Some(warning) = agent.and_then(|edit| edit.warning) {
+                    ui.label(RichText::new(warning).color(Color32::LIGHT_YELLOW));
+                }
                 ui.add_space(16.0);
                 if ui
                     .add_sized(
@@ -960,6 +1227,14 @@ impl Editor {
                 ("Shift + Tab", "Previous fix"),
                 ("Space", "Play / pause"),
                 ("Ctrl + Z", "Undo"),
+                (
+                    if cfg!(target_os = "macos") {
+                        "Cmd + I"
+                    } else {
+                        "Ctrl + I"
+                    },
+                    "Open agent",
+                ),
                 ("Shift + Click", "Select word range"),
                 ("Delete", "Cut selected words"),
             ] {
@@ -980,6 +1255,7 @@ impl eframe::App for Editor {
             self.cache = joins;
         }
         self.poll_codec();
+        self.poll_agent();
         #[cfg(feature = "fish")]
         if let Some(result) = self.fish.as_ref().and_then(|job| job.try_recv().ok()) {
             self.status = match result {
@@ -1080,6 +1356,7 @@ impl eframe::App for Editor {
                             ui.set_width(left_width);
                             panel().show(ui, |ui| {
                                 ui.set_width(ui.available_width());
+                                self.agent_prompt(ui);
                                 ui.label(caption("TRANSCRIPT  /  CLICK ANY WORD TO SEEK", MUTED));
                                 ui.add_space(16.0);
                                 self.transcript(ui, position, (bottom - 65.0).max(70.0));
@@ -1136,6 +1413,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn engine_switch_clears_stale_agent_edits_but_preserves_detector_suggestions() {
+        let cut = Cut {
+            start: 1.0,
+            end: 2.0,
+        };
+        let suggestions = [
+            Suggestion {
+                kind: Kind::Agent,
+                cut,
+            },
+            Suggestion {
+                kind: Kind::Filler,
+                cut,
+            },
+            Suggestion {
+                kind: Kind::Agent,
+                cut,
+            },
+        ];
+        let mut session = Session::new(suggestions.len());
+        session.decisions[2] = Decision::Accepted;
+        let mut reviews = (0..suggestions.len())
+            .map(|i| {
+                (
+                    i,
+                    ReviewedEdit {
+                        codec: Codec::Crossfade,
+                        edit: agent::Edit {
+                            cut,
+                            reason: "test".into(),
+                            warning: None,
+                        },
+                    },
+                )
+            })
+            .collect();
+        assert!(clear_stale_agent_edits(
+            Codec::Mimi,
+            &suggestions,
+            &mut session,
+            &mut reviews
+        ));
+        assert_eq!(
+            session.decisions,
+            [Decision::Skipped, Decision::Pending, Decision::Accepted]
+        );
+        assert_eq!(session.focus, Some(1));
+        assert_eq!(reviews.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
     fn tab_shortcuts_ignore_repeat_and_keep_rapid_presses_in_order() {
         let event = |key, repeat, modifiers| egui::Event::Key {
             key,
@@ -1164,5 +1492,23 @@ mod tests {
             ]
         );
         assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn agent_uses_platform_command_modifier_only() {
+        let event = |modifiers| egui::Event::Key {
+            key: Key::I,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for modifier in [Modifiers::CTRL, Modifiers::MAC_CMD] {
+            assert_eq!(
+                Shortcut::from_event(&event(modifier.plus(Modifiers::COMMAND))),
+                Some((Shortcut::Agent, false))
+            );
+        }
+        assert_eq!(Shortcut::from_event(&event(Modifiers::NONE)), None);
     }
 }
