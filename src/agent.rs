@@ -494,15 +494,15 @@ fn duration_plan<'a>(
     if current <= target {
         return (vec![], None);
     }
-    let mut states = BTreeMap::from([(current, Vec::<Edit>::new())]);
-    for suggestion in candidates {
+    let mut states = BTreeMap::from([((current, Vec::new()), Vec::<Edit>::new())]);
+    for (candidate_id, suggestion) in candidates.enumerate() {
         if protected.is_some_and(|cut| request.snapped(suggestion.cut).overlaps(cut))
             || !request.allowed(suggestion.cut, &[])
         {
             continue;
         }
         let mut next = BTreeMap::new();
-        for edits in states.values() {
+        for ((_, cut_ids), edits) in &states {
             if edits.len() == MAX_EDITS || !request.allowed(suggestion.cut, edits) {
                 continue;
             }
@@ -514,18 +514,20 @@ fn duration_plan<'a>(
             });
             let kept = request.kept_samples(&edits);
             if kept >= target {
-                next.entry(kept).or_insert(edits);
+                let mut cut_ids = cut_ids.clone();
+                cut_ids.push(candidate_id);
+                next.insert((kept, cut_ids), edits);
             }
         }
         states.append(&mut next);
         if states
             .first_key_value()
-            .is_some_and(|(&kept, _)| kept == target)
+            .is_some_and(|((kept, _), _)| *kept == target)
         {
             break;
         }
         if states.len() > STATES {
-            let middle = *states.keys().nth(STATES / 2).unwrap();
+            let middle = states.keys().nth(STATES / 2).unwrap().clone();
             let mut roomier = states.split_off(&middle);
             while roomier.len() > STATES / 2 {
                 roomier.pop_first();
@@ -533,7 +535,7 @@ fn duration_plan<'a>(
             states.append(&mut roomier);
         }
     }
-    let (kept, edits) = states.pop_first().unwrap();
+    let ((kept, _), edits) = states.pop_first().unwrap();
     let note = (kept > target).then(|| {
         format!(
             "Available cuts reach about {:.1}s, not the target.",
@@ -718,6 +720,27 @@ mod tests {
         let (edits, _) = offline(&request).unwrap();
         assert_eq!(edits.len(), 2);
         assert_eq!(request.kept_samples(&edits), 58_000);
+    }
+
+    #[test]
+    fn duration_plan_keeps_equal_duration_alternatives_for_later_cuts() {
+        let mut request = demo("tighten to 57s");
+        request.audio = Arc::new(Audio::mono(vec![0.0; 6000], 100));
+        let suggestion = |start, end| Suggestion {
+            kind: Kind::Pause,
+            cut: Cut { start, end },
+        };
+        request.suggestions = vec![
+            suggestion(10.0, 11.0),
+            suggestion(20.0, 21.0),
+            suggestion(20.0, 22.0),
+        ];
+        let (edits, note) = offline(&request).unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0].cut.start, 10.0);
+        assert_eq!(edits[1].cut.end, 22.0);
+        assert_eq!(request.kept_samples(&edits), 5700);
+        assert!(note.is_none());
     }
 
     #[test]
