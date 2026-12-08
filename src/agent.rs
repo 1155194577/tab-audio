@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{io::Read, ops::Range, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io::Read, ops::Range, sync::Arc, time::Duration};
 
 const MAX_EDITS: usize = 32;
 
@@ -24,6 +24,7 @@ pub struct Request {
     pub whisper_model: Option<std::path::PathBuf>,
 }
 
+#[derive(Clone)]
 pub struct Edit {
     pub cut: Cut,
     pub reason: String,
@@ -114,6 +115,25 @@ impl Request {
             || self.audio.at(cut.start)..self.audio.at(cut.end),
             |track| track.range(cut),
         )
+    }
+
+    fn kept_samples(&self, edits: &[Edit]) -> usize {
+        let cuts: Vec<_> = self
+            .applied
+            .iter()
+            .copied()
+            .chain(edits.iter().map(|edit| edit.cut))
+            .collect();
+        if let Some(track) = &self.track {
+            let boundary = |i: usize| (i * track.spec.hop).min(track.samples);
+            let removed: usize = merged_ranges(cuts.iter().map(|&cut| track.range(cut)))
+                .into_iter()
+                .map(|range| boundary(range.end) - boundary(range.start))
+                .sum();
+            track.samples - removed
+        } else {
+            Plan::kept_samples(&self.audio, &cuts)
+        }
     }
 }
 
@@ -374,9 +394,6 @@ fn offline(request: &Request) -> AnyResult<(Vec<Edit>, Option<String>)> {
                 reason: reason.to_owned(),
                 warning: None,
             });
-            true
-        } else {
-            false
         }
     };
     let mut note = None;
@@ -443,48 +460,87 @@ fn offline(request: &Request) -> AnyResult<(Vec<Edit>, Option<String>)> {
                     .into(),
             );
         }
-        let mut remaining = request.audio.duration()
-            - removed_seconds(request.applied.iter().map(|&cut| request.snapped(cut)));
-        let mut candidates: Vec<_> = request
-            .suggestions
-            .iter()
-            .filter(|s| {
-                s.kind != Kind::Agent
-                    && (wanted(s.kind) || duration.is_some() && (s.kind != Kind::Breath))
-            })
-            .collect();
-        if duration.is_some() {
-            candidates.sort_by(|a, b| b.cut.duration().total_cmp(&a.cut.duration()));
-        }
-        for s in candidates {
-            if duration.is_some_and(|t| remaining <= t) {
-                break;
+        let candidates = request.suggestions.iter().filter(|s| {
+            s.kind != Kind::Agent
+                && (wanted(s.kind) || duration.is_some() && (s.kind != Kind::Breath))
+        });
+        if let Some(target) = duration {
+            (edits, note) = duration_plan(request, target, candidates, protected);
+        } else {
+            for s in candidates {
+                add(s.cut, s.kind.label());
             }
-            if add(s.cut, s.kind.label()) {
-                remaining -= request.snapped(s.cut).duration();
-            }
-        }
-        if duration.is_some_and(|t| remaining > t) {
-            note = Some(format!(
-                "Available cuts reach about {remaining:.1}s, not the target."
-            ));
         }
     }
     edits.sort_by(|a, b| a.cut.start.total_cmp(&b.cut.start));
     Ok((edits, note))
 }
 
-fn removed_seconds(cuts: impl Iterator<Item = Cut>) -> f64 {
-    let mut cuts: Vec<_> = cuts.collect();
-    cuts.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let mut end = 0.0_f64;
-    cuts.into_iter()
-        .map(|cut| {
-            let length = (cut.end - cut.start.max(end)).max(0.0);
-            end = end.max(cut.end);
-            length
-        })
-        .sum()
+fn duration_plan<'a>(
+    request: &Request,
+    target: f64,
+    candidates: impl Iterator<Item = &'a Suggestion>,
+    protected: Option<Cut>,
+) -> (Vec<Edit>, Option<String>) {
+    const STATES: usize = 128;
+    let rate = f64::from(
+        request
+            .track
+            .as_ref()
+            .map_or(request.audio.rate, |track| track.spec.sample_rate),
+    );
+    let target = (target * rate).ceil() as usize;
+    let current = request.kept_samples(&[]);
+    if current <= target {
+        return (vec![], None);
+    }
+    let mut states = BTreeMap::from([(current, Vec::<Edit>::new())]);
+    for suggestion in candidates {
+        if protected.is_some_and(|cut| request.snapped(suggestion.cut).overlaps(cut))
+            || !request.allowed(suggestion.cut, &[])
+        {
+            continue;
+        }
+        let mut next = BTreeMap::new();
+        for edits in states.values() {
+            if edits.len() == MAX_EDITS || !request.allowed(suggestion.cut, edits) {
+                continue;
+            }
+            let mut edits = edits.clone();
+            edits.push(Edit {
+                cut: suggestion.cut,
+                reason: suggestion.kind.label().into(),
+                warning: None,
+            });
+            let kept = request.kept_samples(&edits);
+            if kept >= target {
+                next.entry(kept).or_insert(edits);
+            }
+        }
+        states.append(&mut next);
+        if states
+            .first_key_value()
+            .is_some_and(|(&kept, _)| kept == target)
+        {
+            break;
+        }
+        if states.len() > STATES {
+            let middle = *states.keys().nth(STATES / 2).unwrap();
+            let mut roomier = states.split_off(&middle);
+            while roomier.len() > STATES / 2 {
+                roomier.pop_first();
+            }
+            states.append(&mut roomier);
+        }
+    }
+    let (kept, edits) = states.pop_first().unwrap();
+    let note = (kept > target).then(|| {
+        format!(
+            "Available cuts reach about {:.1}s, not the target.",
+            kept as f64 / rate
+        )
+    });
+    (edits, note)
 }
 
 fn token_excerpt(
@@ -637,6 +693,31 @@ mod tests {
         ));
         request.applied.push(first);
         assert!(!request.allowed(final_cut, &[]));
+    }
+
+    #[test]
+    fn duration_plan_prefers_reachable_target_without_overshooting() {
+        let mut request = demo("tighten to 58s");
+        request.audio = Arc::new(Audio::mono(vec![0.0; 60_000], 1000));
+        let suggestion = |start, end| Suggestion {
+            kind: Kind::Pause,
+            cut: Cut { start, end },
+        };
+        request.suggestions = vec![suggestion(10.0, 22.0), suggestion(0.0, 2.0)];
+        let (edits, note) = offline(&request).unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].cut.start, 0.0);
+        assert_eq!(request.kept_samples(&edits), 58_000);
+        assert!(note.is_none());
+
+        request.suggestions = vec![
+            suggestion(10.0, 11.5),
+            suggestion(0.0, 1.0),
+            suggestion(1.0, 2.0),
+        ];
+        let (edits, _) = offline(&request).unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(request.kept_samples(&edits), 58_000);
     }
 
     #[test]

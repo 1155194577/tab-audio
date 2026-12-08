@@ -195,7 +195,7 @@ impl Join {
 pub struct Plan(pub Vec<Arc<Join>>);
 
 impl Plan {
-    pub fn build(audio: &Audio, cuts: &[Cut], cached: &[Arc<Join>]) -> Self {
+    fn join_ranges(audio: &Audio, cuts: &[Cut]) -> Vec<(usize, usize, usize)> {
         let mut ranges: Vec<_> = cuts
             .iter()
             .filter(|c| c.start.is_finite() && c.end.is_finite())
@@ -214,20 +214,36 @@ impl Plan {
             }
         }
         let fade = (audio.rate / 125) as usize;
+        merged
+            .iter()
+            .enumerate()
+            .map(|(i, &(start, end))| {
+                let prev = i.checked_sub(1).map_or(0, |j| merged[j].1);
+                let next = merged.get(i + 1).map_or(audio.frames.len(), |c| c.0);
+                let left = if i == 0 { start } else { (start - prev) / 2 };
+                let right = if i + 1 == merged.len() {
+                    next - end
+                } else {
+                    (next - end) / 2
+                };
+                (start, end, fade.min(left).min(right))
+            })
+            .collect()
+    }
+
+    pub fn kept_samples(audio: &Audio, cuts: &[Cut]) -> usize {
+        audio.frames.len()
+            - Self::join_ranges(audio, cuts)
+                .into_iter()
+                .map(|(start, end, fade)| end - start + fade)
+                .sum::<usize>()
+    }
+
+    pub fn build(audio: &Audio, cuts: &[Cut], cached: &[Arc<Join>]) -> Self {
         Self(
-            merged
-                .iter()
-                .enumerate()
-                .map(|(i, &(start, end))| {
-                    let prev = i.checked_sub(1).map_or(0, |j| merged[j].1);
-                    let next = merged.get(i + 1).map_or(audio.frames.len(), |c| c.0);
-                    let left = if i == 0 { start } else { (start - prev) / 2 };
-                    let right = if i + 1 == merged.len() {
-                        next - end
-                    } else {
-                        (next - end) / 2
-                    };
-                    let n = fade.min(left).min(right);
+            Self::join_ranges(audio, cuts)
+                .into_iter()
+                .map(|(start, end, n)| {
                     cached
                         .iter()
                         .find(|j| j.start == start && j.end == end && j.blend.len() == n)
