@@ -62,7 +62,11 @@ impl Audio {
 
     pub fn mono_at(&self, rate: u32) -> Vec<f32> {
         let step = self.rate as f64 / rate as f64;
-        (0..(self.frames.len() as f64 / step) as usize)
+        let len = (self.frames.len() as f64 / step) as usize;
+        if step > 1.0 && len > 0 {
+            return self.downsample_mono(step, len);
+        }
+        (0..len)
             .map(|i| {
                 let position = i as f64 * step;
                 let frame = self.frames[position as usize];
@@ -73,6 +77,43 @@ impl Audio {
                     .unwrap_or(frame);
                 let mix = position.fract() as f32;
                 ((frame[0] + frame[1]) * (1.0 - mix) + (next[0] + next[1]) * mix) * 0.5
+            })
+            .collect()
+    }
+
+    fn downsample_mono(&self, step: f64, len: usize) -> Vec<f32> {
+        use std::f64::consts::PI;
+
+        const PHASES: usize = 64;
+        let radius = (24.0 * step).ceil().min(1024.0) as isize;
+        let cutoff = 0.94 / step;
+        let kernels: Vec<Vec<f32>> = (0..PHASES)
+            .map(|phase| {
+                let frac = phase as f64 / PHASES as f64;
+                let kernel: Vec<_> = (1 - radius..=radius)
+                    .map(|offset| {
+                        let distance = offset as f64 - frac;
+                        let window = PI * distance / radius as f64;
+                        let x = PI * cutoff * distance;
+                        let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
+                        sinc * (0.42 + 0.5 * window.cos() + 0.08 * (2.0 * window).cos())
+                    })
+                    .collect();
+                let sum: f64 = kernel.iter().sum();
+                kernel.into_iter().map(|tap| (tap / sum) as f32).collect()
+            })
+            .collect();
+        let mono: Vec<_> = self.frames.iter().map(|[l, r]| (l + r) * 0.5).collect();
+        let last = mono.len() as isize - 1;
+        (0..len)
+            .map(|i| {
+                let phase = (i as f64 * step * PHASES as f64).round() as usize;
+                let start = (phase / PHASES) as isize + 1 - radius;
+                kernels[phase % PHASES]
+                    .iter()
+                    .enumerate()
+                    .map(|(j, tap)| tap * mono[(start + j as isize).clamp(0, last) as usize])
+                    .sum()
             })
             .collect()
     }
@@ -250,6 +291,24 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downsampling_preserves_passband_and_rejects_aliases() {
+        let resample = |hz: f32| {
+            let audio = Audio::mono(
+                (0..4800)
+                    .map(|i| (std::f32::consts::TAU * hz * i as f32 / 48000.0).sin())
+                    .collect(),
+                48000,
+            );
+            let output = audio.mono_at(16000);
+            assert_eq!(output.len(), 1600);
+            let interior = &output[100..1500];
+            (interior.iter().map(|s| s * s).sum::<f32>() / interior.len() as f32).sqrt()
+        };
+        assert!((resample(1000.0) - 0.5_f32.sqrt()).abs() < 0.01);
+        assert!(resample(12000.0) < 0.001);
+    }
 
     #[test]
     fn overlapping_cuts_merge_and_export_the_blended_join() {
