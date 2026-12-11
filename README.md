@@ -28,6 +28,19 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 
 **Export WAV** writes a new 16-bit PCM file in the working directory (`tab-audio-edited.wav` for Crossfade, `tab-audio-mimi.wav` or `tab-audio-speechtokenizer.wav` for the codecs). Set `TAB_AUDIO_EXPORT` to choose another path. Exports refuse to overwrite existing files.
 
+## Browser edition
+
+The browser edition opens the bundled diary and supports the same Tab/Esc review, manual word cuts, Crossfade playback, and Ctrl+I (Cmd+I on macOS) offline agent. Use **Export WAV** to download your edit. Processing stays in your browser; opening your own files, model codecs, online planning, and feedback logging are desktop-only.
+
+To run it locally, install [Trunk](https://trunkrs.dev/) 0.21.14, then run:
+
+```sh
+rustup target add wasm32-unknown-unknown
+trunk serve --locked
+```
+
+The **Deploy web editor** GitHub Actions workflow publishes the release build to the `tab-audio` Cloudflare Worker using static assets. Configure a GitHub Actions secret named `CLOUDFLARE_API_TOKEN` with Workers deploy access to the account in `wrangler.jsonc`, then run the workflow from `main`. Wrangler prints the public `workers.dev` URL; no DNS changes are needed.
+
 ## Open your audio
 
 Pass a mono/stereo WAV and a JSON array of ordered, non-overlapping words in source seconds. Optional `paragraph` groups adjacent text in the editor.

@@ -3801,12 +3801,16 @@ dependencies = [
  "eframe",
  "fish-audio",
  "hound",
+ "js-sys",
  "ort",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "whisper-rs",
 ]
 
