@@ -30,11 +30,20 @@ impl BrowserEditor {
 
     pub fn snapshot(&mut self) -> String {
         let e = &mut self.editor;
-        e.poll_source(&self.ctx);
+        if !matches!(e.save.state, save::State::Saving(_)) {
+            e.poll_source(&self.ctx);
+        }
         let (source, source_message) = match &e.source_input {
             AudioInput::Idle => ("idle", None),
             AudioInput::Recording(_) => ("recording", None),
             AudioInput::Pending(_, action) => ("pending", Some(action.label())),
+        };
+        let (save_state, save_error) = match &e.save.state {
+            save::State::Clean => ("clean", None),
+            save::State::Dirty => ("dirty", None),
+            save::State::Saving(_) => ("saving", None),
+            save::State::Saved => ("saved", None),
+            save::State::Failed(error) => ("failed", Some(error.as_str())),
         };
         let cuts = e.cuts();
         let removed: Vec<_> = e
@@ -77,6 +86,7 @@ impl BrowserEditor {
             "suggestions": suggestions, "focus": e.session.focus,
             "selection": e.cursor.selection(), "status": e.status,
             "source": source, "sourceMessage": source_message, "sourceError": e.source_error,
+            "saveState": save_state, "canSave": e.save.can_save(), "saveError": save_error,
             "playbackAvailable": e.playback_available(), "feedbackError": e.feedback.error,
         })
         .to_string()
@@ -126,6 +136,7 @@ impl BrowserEditor {
             "backspace" => e.manual(true, false),
             "selectAll" => e.select_all(),
             "cut" if e.cursor.selection().is_some() => e.manual(false, true),
+            "save" => e.request_save(&self.ctx),
             "export" => e.export(),
             "exportDataset" => e.export_dataset(),
             _ => {}
@@ -136,6 +147,10 @@ impl BrowserEditor {
         ) {
             e.cursor.align_to_visible_word(&e.words, &e.cuts());
         }
+    }
+
+    pub fn finish_save(&mut self) {
+        self.editor.finish_save();
     }
 
     pub fn selection_text(&self) -> String {

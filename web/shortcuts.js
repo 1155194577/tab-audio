@@ -6,6 +6,7 @@ export function editorShortcut(event, reviewing, mac) {
   const plain = !ctrlKey && !metaKey && !altKey;
   if (altKey) return null;
   if (navigation.has(key)) return "move";
+  if (command && !shiftKey && key.toLowerCase() === "s") return "save";
   if (repeat && key !== "Delete" && key !== "Backspace") return null;
   if (command) {
     switch (key.toLowerCase()) {
