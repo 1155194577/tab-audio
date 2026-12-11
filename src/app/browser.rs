@@ -214,7 +214,6 @@ impl BrowserEditor {
             "import" => e.change_source(&self.ctx, AudioAction::Import),
             "record" => e.change_source(&self.ctx, AudioAction::Start),
             "stopRecording" => e.change_source(&self.ctx, AudioAction::Finish),
-            "previous" => e.previous_suggestion(),
             "undo" => e.history(false),
             "redo" if e.typing.is_none() => e.history(true),
             "redo" => return,
@@ -234,15 +233,24 @@ impl BrowserEditor {
 
     pub fn review_suggestion(&mut self, index: usize, accept: bool) -> bool {
         let e = &mut self.editor;
-        if !matches!(e.source_input, AudioInput::Idle) || !e.pending_reviews.contains(&index) {
+        e.refresh_reviews();
+        e.advance_suggestion(Editor::suggestion_time(&self.ctx), &self.ctx);
+        if !matches!(e.source_input, AudioInput::Idle)
+            || !e.pending_reviews.contains(&index)
+            || e.suggestion_after.is_some()
+        {
             return false;
         }
         e.session.focus = Some(index);
-        e.decide_suggestion(if accept {
+        let decision = if accept {
             Decision::Accepted
         } else {
             Decision::Skipped
-        });
+        };
+        e.decide_suggestion(decision, &self.ctx);
+        if e.session.decisions[index] != decision {
+            return false;
+        }
         if accept {
             e.cursor
                 .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
@@ -332,14 +340,89 @@ impl BrowserEditor {
             let selection = scope.is_some();
             let scope = scope.unwrap_or(0..self.editor.words.len());
             let request = self.editor.agent_request(goal, scope, selection);
-            self.editor
-                .apply_review(agent::run(request).map_err(|error| error.to_string()));
+            self.editor.run_agent(&self.ctx, request, false);
             None
         } else {
             self.editor.prompt = Some(goal);
-            self.editor.submit_agent();
+            self.editor.submit_agent(&self.ctx);
             self.editor.prompt_error.map(str::to_owned)
         }
+    }
+
+    pub fn completion(&self, text: &str) -> Option<String> {
+        predict_suffix(&self.editor.words, text)
+    }
+
+    pub fn rewrite(&mut self, indexes: Vec<u32>, goal: Option<String>) -> Option<String> {
+        let e = &mut self.editor;
+        let sources: Vec<_> = indexes
+            .iter()
+            .map(|&i| e.transcript_sources.get(i as usize).copied().flatten())
+            .collect();
+        let scope = match crate::transcript_edit::selected_source_scope(&sources, 0..sources.len())
+        {
+            Ok(scope) => scope,
+            Err(error) => return Some(error.into()),
+        };
+        let local_only = goal.is_none();
+        let mut request = e.agent_request(
+            goal.unwrap_or_else(|| "remove fillers, pauses, retakes, and breaths".into()),
+            scope,
+            true,
+        );
+        if local_only {
+            request.suggestions = e
+                .session
+                .pending_from(0)
+                .map(|i| e.suggestions[i])
+                .collect();
+        }
+        match agent::run(request, local_only) {
+            Ok(review) => {
+                e.apply_review(Ok(review));
+                None
+            }
+            Err(error) => Some(error.to_string()),
+        }
+    }
+
+    pub fn open_feedback(&mut self, index: usize) -> bool {
+        let e = &mut self.editor;
+        if e.pending_reviews.contains(&index)
+            && let Some((proposal_id, edit)) = e.suggestion_feedback_edit(index)
+        {
+            e.suggestion_feedback = Some(SuggestionFeedback {
+                proposal_id,
+                edit,
+                note: String::new(),
+                error: None,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub fn save_feedback(&mut self, note: String) -> Option<String> {
+        let e = &mut self.editor;
+        let Some(draft) = &e.suggestion_feedback else {
+            return Some("This suggestion is no longer available.".into());
+        };
+        match e.feedback.note(
+            draft.proposal_id,
+            draft.edit.clone(),
+            note.trim().to_owned(),
+        ) {
+            Ok(()) => {
+                e.suggestion_feedback = None;
+                e.status = "Suggestion feedback recorded".into();
+                None
+            }
+            Err(error) => Some(error),
+        }
+    }
+
+    pub fn cancel_feedback(&mut self) {
+        self.editor.suggestion_feedback = None;
     }
 
     pub fn pause(&mut self) {

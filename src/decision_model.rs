@@ -69,7 +69,7 @@ impl DecisionModel {
         let target = match action {
             Action::Accept | Action::Manual => 1.0,
             Action::Skip => 0.0,
-            Action::Suggest | Action::Undo => return,
+            Action::Suggest | Action::Undo | Action::Feedback => return,
         };
         self.undo.push(self.state);
         self.clear_redo();

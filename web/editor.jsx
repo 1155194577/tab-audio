@@ -218,8 +218,8 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
   );
 }
 
-export function Suggestions({ session, onCommand, mac, alreadyRemoved }) {
-  const { suggestions, focus } = session;
+export function Suggestions({ session, focus, onCommand, mac, alreadyRemoved }) {
+  const { suggestions } = session;
   const count = suggestions.filter((item) => item.decision === "pending").length;
   const current = suggestions[focus];
   return (
@@ -243,8 +243,9 @@ export function Suggestions({ session, onCommand, mac, alreadyRemoved }) {
               <Button variant="contained" fullWidth disabled={alreadyRemoved || session.source !== "idle"}
                 onClick={() => onCommand("apply")} sx={{ mt: 1 }}>{alreadyRemoved ? "Removed in editor" : "Apply cut"}</Button>
               <Button variant="outlined" fullWidth onClick={() => onCommand("skip")}>Skip</Button>
-              <Button variant="text" fullWidth onClick={() => onCommand("previous")}>Previous</Button>
             </Stack>
+          ) : count > 0 ? (
+            <Typography color="text.secondary">Pause over the transcript for a suggestion.</Typography>
           ) : (
             <Stack spacing={1}>
               <CheckCircleOutlinedIcon color="success" />

@@ -29,6 +29,7 @@ export function editorShortcut(event, reviewing, mac) {
       case "c": return shiftKey ? null : "copy";
       case "x": return shiftKey ? null : "cut";
       case "i": return shiftKey ? null : "agent";
+      case ".": return shiftKey ? null : "rewrite";
       default: return null;
     }
   }

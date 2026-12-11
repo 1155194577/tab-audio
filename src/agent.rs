@@ -161,12 +161,12 @@ fn merged_ranges(ranges: impl Iterator<Item = Range<usize>>) -> Vec<Range<usize>
     merged
 }
 
-pub fn run(request: Request) -> AnyResult<Review> {
+pub fn run(request: Request, local_only: bool) -> AnyResult<Review> {
     if request.codec != Codec::Crossfade && request.track.is_none() {
         return Err("Wait for the active codec to finish encoding before planning.".into());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let (source, mut edits, note) = match api_key() {
+    let (source, mut edits, note) = match (!local_only).then(api_key).flatten() {
         Some(key) => {
             let base = std::env::var("OPENAI_BASE_URL")
                 .unwrap_or_else(|_| "https://api.openai.com/v1".into());
@@ -176,7 +176,10 @@ pub fn run(request: Request) -> AnyResult<Review> {
         _ => offline_review(&request)?,
     };
     #[cfg(target_arch = "wasm32")]
-    let (source, mut edits, note) = offline_review(&request)?;
+    let (source, mut edits, note) = {
+        let _ = local_only;
+        offline_review(&request)?
+    };
     let mut model = request
         .track
         .as_ref()

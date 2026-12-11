@@ -1,7 +1,9 @@
 import { Box, Typography } from "@mui/material";
 import * as monaco from "monaco-editor/editor/editor.main.js";
 import { useEffect, useRef } from "react";
-import { keptAfterCut, suggestionEdits } from "./transcript-edit.js";
+import { installInlineReview } from "./monaco-review.js";
+import { installRewrite } from "./monaco-rewrite.js";
+import { inlineReviews, keptAfterCut } from "./transcript-edit.js";
 
 globalThis.MonacoEnvironment = {
   getWorker: () => new Worker(new URL("./monaco-worker.js", import.meta.url), { type: "module" }),
@@ -12,18 +14,20 @@ function rangeAt(model, { start, end }) {
 }
 
 export function MonacoTranscript({ visible, text, reference: initialReference, theme, readOnly,
-  onChange, onSave, onReview, onReviewHistory, words, suggestions, actions }) {
+  onChange, onSave, onReview, onReviewHistory, onProposal, onRewrite, onFeedback, completion, words, suggestions, actions, mac }) {
   const host = useRef(null);
   const editor = useRef(null);
   const current = useRef(null);
-  current.current = { onChange, onSave, onReview, onReviewHistory, words, suggestions };
+  current.current = { onChange, onSave, onReview, onReviewHistory, onProposal, onRewrite, onFeedback,
+    completion, words, suggestions, visible, readOnly };
   useEffect(() => {
     const model = monaco.editor.createModel(text, "plaintext");
     const instance = monaco.editor.create(host.current, {
       model, theme, ariaLabel: "Edit transcript", automaticLayout: true, wordWrap: "on",
       minimap: { enabled: false }, scrollBeyondLastLine: false, fontSize: 15,
-      lightbulb: { enabled: "on" },
-      quickSuggestions: false, wordBasedSuggestions: "off", tabFocusMode: true,
+      lightbulb: { enabled: "off" }, glyphMargin: true, lineNumbers: "off",
+      quickSuggestions: false, wordBasedSuggestions: "off",
+      inlineSuggest: { enabled: true, minShowDelay: 300, showToolbar: "never" },
     });
     editor.current = instance;
     instance.addAction({
@@ -35,15 +39,17 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
     let version = model.getAlternativeVersionId();
     let textBefore = model.getValue();
     const reviews = new Map();
-    const proposed = () => suggestionEdits(current.current.words, model.getValue(), current.current.suggestions, reference);
+    let typedVersion;
+    const proposed = () => inlineReviews(current.current.words, model.getValue(), current.current.suggestions, reference);
     const review = (index, accept) => {
       const ranges = accept ? proposed().find((item) => item.index === index)?.ranges : undefined;
       const before = version;
       const beforeReference = reference;
-      const afterReference = ranges ? keptAfterCut(current.current.words, model.getValue(), ranges, reference) : reference;
+      const afterReference = ranges?.length ? keptAfterCut(current.current.words, model.getValue(), ranges, reference) : reference;
       if (!current.current.onReview(index, accept)) return;
+      inline.hide();
       instance.pushUndoStop();
-      if (ranges) {
+      if (ranges?.length) {
         reference = afterReference;
         instance.executeEdits("tab-audio-suggestion", ranges.map((part) => ({
           range: rangeAt(model, part), text: "",
@@ -59,42 +65,31 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       }
       instance.pushUndoStop();
       reviews.set(version, { before, beforeReference, afterReference: reference });
+      typedVersion = undefined;
+      inline.watchCaret();
     };
-    const commandId = `tab-audio-review:${model.uri}`;
-    const reviewCommand = monaco.editor.registerCommand(commandId, (_, index, actionVersion) => {
-      if (model.getVersionId() === actionVersion) review(index, true);
+    const inline = installInlineReview(monaco, instance, model, {
+      proposed, current: () => ({ ...current.current, modifying: () => rewrite.active() }), review,
     });
-    const codeActions = monaco.languages.registerCodeActionProvider("plaintext", {
-      provideCodeActions(target, range) {
-        const actions = target === model ? proposed().filter(({ ranges }) =>
-          ranges.some((part) => monaco.Range.areIntersectingOrTouching(range, rangeAt(model, part)))
-        ).map(({ index, title }) => ({
-          title: `✦ ${title}`, kind: "quickfix",
-          command: { id: commandId, title, arguments: [index, model.getVersionId()] },
-        })) : [];
-        return { actions, dispose() {} };
+    const rewrite = installRewrite(monaco, instance, model, () => current.current, () => reference, mac,
+      inline.hide, () => {
+        instance.setPosition(instance.getPosition());
+        inline.watchCaret();
+      });
+    const completions = monaco.languages.registerInlineCompletionsProvider("plaintext", {
+      provideInlineCompletions(target, position) {
+        if (target !== model || !current.current.visible || current.current.readOnly || rewrite.active() ||
+            inline.active() || typedVersion !== model.getVersionId() || !instance.getSelection().isEmpty() ||
+            position.column !== model.getLineMaxColumn(position.lineNumber)) return { items: [] };
+        const insertText = current.current.completion(model.getLineContent(position.lineNumber));
+        return { items: insertText ? [{ insertText, range: monaco.Range.fromPositions(position) }] : [] };
       },
+      handleItemDidShow() { inline.hide(); },
+      disposeInlineCompletions() {},
     });
-    const ghost = instance.createDecorationsCollection();
-    const showGhost = () => {
-      const position = instance.getPosition();
-      const part = proposed().flatMap(({ ranges }) => ranges).find((candidate) =>
-        rangeAt(model, candidate).containsPosition(position)
-      );
-      ghost.set(part ? [{
-        range: rangeAt(model, part),
-        options: {
-          inlineClassName: "tab-audio-cut-ghost",
-          after: {
-            content: " ✦ cut",
-            inlineClassName: "tab-audio-cut-note",
-            cursorStops: monaco.editor.InjectedTextCursorStops.None,
-          },
-        },
-      }] : []);
-    };
-    const cursor = instance.onDidChangeCursorPosition(showGhost);
-    const changes = model.onDidChangeContent(() => {
+    const changes = model.onDidChangeContent((event) => {
+      typedVersion = !event.isUndoing && !event.isRedoing && event.changes.some(({ text }) => text.length)
+        ? model.getVersionId() : undefined;
       const next = model.getAlternativeVersionId();
       const undone = reviews.get(version);
       const redone = reviews.get(next);
@@ -112,7 +107,8 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       current.current.onChange(text, reference);
       if (history) current.current.onReviewHistory(history, textBefore, referenceBefore, text, reference);
       textBefore = text;
-      showGhost();
+      rewrite.sync();
+      inline.watchCaret();
     });
     actions.current = {
       offset() {
@@ -124,7 +120,8 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
         instance.revealPositionInCenterIfOutsideViewport(position);
         instance.focus();
       },
-      review,
+      review: (_index, accept) => inline.decide(accept),
+      sync() { rewrite.sync(); inline.sync(); },
       history(redo) {
         if (redo) model.redo();
         else model.undo();
@@ -133,21 +130,21 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
     return () => {
       actions.current = null;
       editor.current = null;
-      cursor.dispose();
-      codeActions.dispose();
       changes.dispose();
-      reviewCommand.dispose();
+      rewrite.dispose();
+      inline.dispose();
+      completions.dispose();
       instance.dispose();
       model.dispose();
     };
-  }, [actions]);
+  }, [actions, mac]);
 
+  useEffect(() => { actions.current.sync(); }, [actions, words, suggestions, readOnly, visible]);
   useEffect(() => { monaco.editor.setTheme(theme); }, [theme]);
   useEffect(() => { editor.current.updateOptions({ readOnly }); }, [readOnly]);
   useEffect(() => {
     if (visible) {
       editor.current.layout();
-      editor.current.focus();
     }
   }, [visible]);
 
@@ -158,8 +155,23 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       </Typography>
       <Box ref={host} sx={{
         height: { xs: 280, md: 400 }, border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden",
-        "& .tab-audio-cut-ghost": { textDecoration: "line-through", opacity: 0.6 },
-        "& .tab-audio-cut-note": { color: "text.secondary", opacity: 0.7 },
+        "& .tab-audio-cut-ghost": { textDecoration: "line-through", color: "error.main", bgcolor: "action.hover" },
+        "& .tab-audio-cut-note": { color: "success.main", outline: "1px solid", borderRadius: 1 },
+        "& .ghost-text, & .ghost-text-decoration": { fontStyle: "italic", textDecoration: "underline dotted" },
+        "& :is(.tab-audio-pill, .tab-audio-sparkle)": {
+          cursor: "pointer", border: 0, p: 0, borderRadius: 1, fontSize: 10, zIndex: 1,
+        },
+        "& .tab-audio-pill": { bgcolor: "info.dark", color: "common.white", whiteSpace: "nowrap",
+          minWidth: "32px", lineHeight: 1, boxShadow: "0 0 0 1px white" },
+        "& .tab-audio-sparkle": { bgcolor: "background.paper", color: "warning.main", fontSize: 14 },
+        "& :is(.tab-audio-suggestion-menu, .tab-audio-modify)": {
+          bgcolor: "background.paper", color: "text.primary", border: 1, borderColor: "info.main", p: 1,
+          "& button, & input": { font: "inherit", color: "inherit", bgcolor: "background.paper" },
+          "& button": { cursor: "pointer" },
+        },
+        "& .tab-audio-suggestion-menu button": { display: "block", width: "100%", textAlign: "left", p: 0.5 },
+        "& .tab-audio-modify input": { width: "75%", minWidth: 80 },
+        "& .tab-audio-modify small": { display: "block", mt: 0.5 },
       }} />
     </Box>
   );

@@ -105,6 +105,41 @@ export function suggestionEdits(words, text, suggestions, reference) {
   });
 }
 
+export function inlineReviews(words, text, suggestions, reference) {
+  const removals = new Map(suggestionEdits(words, text, suggestions, reference).map((edit) => [edit.index, edit.ranges]));
+  const positions = alignTranscript(words, text, reference);
+  const bySource = new Map(words.map((word) => [word.source, word]));
+  return suggestions.flatMap((suggestion, index) => {
+    if (suggestion.decision !== "pending") return [];
+    const ranges = removals.get(index);
+    if (ranges) return [{ index, start: ranges[0].start, ranges }];
+    if (words.some((word) => affectsWord(suggestion, word))) return [];
+    const time = (suggestion.timelineCuts?.[0] ?? suggestion.cut).start;
+    const tokens = positions.filter((token) => bySource.has(token.source));
+    const before = tokens.filter((token) => bySource.get(token.source).end <= time).at(-1);
+    const after = tokens.find((token) => bySource.get(token.source).start >= time);
+    const start = before?.end ?? after?.start;
+    return start == null ? [] : [{ index, start, ranges: [] }];
+  });
+}
+
+export function nearestReview(reviews, offset) {
+  const distance = (review) => Math.min(...(review.ranges.length ? review.ranges : [{ start: review.start, end: review.start }])
+    .map(({ start, end }) => Math.max(start - offset, offset - end, 0)));
+  return reviews.reduce((best, review) => !best || distance(review) < distance(best) ? review : best, null);
+}
+
+export function rewriteSelection(words, text, reference, { start, end }) {
+  const sources = alignTranscript(words, text, reference)
+    .filter((part) => !part.newline && part.start < end && start < part.end)
+    .map((part) => part.source).filter((source) => source !== undefined);
+  return { text: text.slice(start, end), sources };
+}
+
+export function sameRewriteScope(a, b) {
+  return a.text === b.text && a.sources.length === b.sources.length && a.sources.every((source, i) => source === b.sources[i]);
+}
+
 export function keptAfterCut(words, text, ranges, reference) {
   let cut = 0;
   return alignTranscript(words, text, reference).flatMap((token) => {

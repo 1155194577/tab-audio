@@ -86,6 +86,9 @@ function App({ engine, startupError }) {
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const [planError, setPlanError] = useState(null);
+  const [proposal, setProposal] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+  const [feedbackError, setFeedbackError] = useState(null);
   const [planning, setPlanning] = useState(false);
   const [accountOpen, setAccountOpen] = useState(null);
   const transcript = useRef(null);
@@ -117,7 +120,6 @@ function App({ engine, startupError }) {
 
   useEffect(() => {
     if (!engine) return;
-    workspace.current.focus({ preventScroll: true });
     const timer = setInterval(() => setTransport(engine.transport()), 40);
     const flushSave = () => engine.finish_save();
     const flushWhenHidden = () => {
@@ -161,7 +163,7 @@ function App({ engine, startupError }) {
   }, [draft, engine, session]);
   const editing = layout !== "preview";
   const previewing = layout !== "editor";
-  const suggestion = session?.suggestions[session.focus];
+  const suggestion = session?.suggestions[proposal];
   const suggestionHasWords = !!suggestion && session.editWords.some((word) => affectsWord(suggestion, word));
   const suggestionInEditor = useMemo(() =>
     suggestionHasWords && suggestionEdits(session.editWords, draft, [suggestion], reference.current).length > 0
@@ -182,6 +184,22 @@ function App({ engine, startupError }) {
     if (!engine.review_suggestion(index, accept)) return false;
     refresh();
     return true;
+  };
+  const rewrite = (sources, instruction) => {
+    const error = engine.rewrite(Uint32Array.from(sources), instruction);
+    refresh();
+    if (error && instruction == null) setTextError(error);
+    return error;
+  };
+  const openFeedback = (index) => {
+    if (engine.open_feedback(index)) {
+      setFeedback("");
+      setFeedbackError(null);
+    }
+  };
+  const closeFeedback = () => {
+    engine.cancel_feedback();
+    setFeedback(null);
   };
   const reviewHistory = (action, before, beforeReference, text, alignment) => {
     engine.command(action);
@@ -218,21 +236,15 @@ function App({ engine, startupError }) {
       if (action === "apply" && !editing) return;
       if (!suggestion || session.source !== "idle") return;
       if (monacoActions.current) {
-        monacoActions.current.review(session.focus, action === "apply");
-      } else {
-        engine.review_suggestion(session.focus, action === "apply");
+        monacoActions.current.review(proposal, action === "apply");
       }
     } else if ((action === "undo" || action === "redo") && monacoActions.current) {
       monacoActions.current.history(action === "redo");
     } else {
       engine.command(action);
     }
-    if (["apply", "skip", "previous"].includes(action) &&
-        !transcript.current?.contains(document.activeElement)) {
-      workspace.current.focus({ preventScroll: true });
-    }
     refresh();
-  }, [commit, draft, editing, engine, needsSave, refresh, session, suggestion]);
+  }, [commit, draft, editing, engine, needsSave, proposal, refresh, session, suggestion]);
 
   const selectLayout = (_, next) => {
     if (!next || (next !== "editor" && !commit())) return;
@@ -434,7 +446,9 @@ function App({ engine, startupError }) {
                     reference.current = alignment;
                     setDraft(text);
                   }} onSave={() => command("save")} onReview={review} onReviewHistory={reviewHistory} words={session.editWords}
-                  suggestions={session.suggestions} actions={monacoActions} />
+                  suggestions={session.suggestions} actions={monacoActions} mac={mac}
+                  onProposal={setProposal} onRewrite={rewrite} onFeedback={openFeedback}
+                  completion={(text) => engine.completion(text)} />
               </CardContent>
             </Card>}
             {layout === "split" && <Stack direction={{ xs: "row", md: "column" }}
@@ -459,12 +473,28 @@ function App({ engine, startupError }) {
                 }} />
             </Stack>}
           </Box>
-          {editing && <Suggestions session={session} onCommand={command} mac={mac}
+          {editing && <Suggestions session={session} focus={proposal} onCommand={command} mac={mac}
             alreadyRemoved={suggestionHasWords && !suggestionInEditor} />}
           <Typography variant="body2" color="text.secondary" role="status">{session.status}</Typography>
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>
+      <Dialog open={feedback !== null} onClose={closeFeedback} aria-labelledby="feedback-title" fullWidth maxWidth="sm">
+        <Box component="form" onSubmit={(event) => {
+          event.preventDefault();
+          const error = engine.save_feedback(feedback);
+          if (error) setFeedbackError(error);
+          else { closeFeedback(); refresh(); }
+        }}>
+          <DialogTitle id="feedback-title">Suggestion feedback</DialogTitle>
+          <DialogContent>
+            <TextField autoFocus fullWidth multiline label="Feedback" value={feedback ?? ""}
+              onChange={(event) => setFeedback(event.target.value)} error={Boolean(feedbackError)} helperText={feedbackError} />
+          </DialogContent>
+          <DialogActions><Button onClick={closeFeedback}>Cancel</Button>
+            <Button type="submit" disabled={!feedback?.trim()}>Save feedback</Button></DialogActions>
+        </Box>
+      </Dialog>
       <Dialog open={prompting} onClose={() => { if (!planning) setGoal(null); }} aria-labelledby="agent-title" fullWidth maxWidth="sm">
         <Box component="form" onSubmit={async (event) => {
           event.preventDefault();

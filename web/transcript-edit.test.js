@@ -1,10 +1,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keptAfterCut, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { inlineReviews, keptAfterCut, nearestReview, playheadEditorOffset, rewriteSelection, sameRewriteScope, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const words = ["Hi,", "I", "am", "I", "Sam."].map((text, index) => ({
   text, source: index + 10, start: index, end: index + 0.5, paragraph: index < 3 ? 0 : 1,
 }));
+
+test("chooses only the nearest pending inline review, including gaps", () => {
+  const pending = (start, end) => ({ decision: "pending", cut: { start, end } });
+  const text = transcriptText(words);
+  const reviews = inlineReviews(words, text, [pending(0, 0.5), pending(3.5, 4), pending(4, 4.5),
+    { ...pending(2, 2.5), decision: "skipped" }]);
+  assert.deepEqual(reviews.map(({ index }) => index), [0, 1, 2]);
+  assert.deepEqual(reviews[1].ranges, []);
+  assert.equal(nearestReview(reviews, text.indexOf("Sam") + 1).index, 2);
+  assert.equal(nearestReview(reviews, 0).index, 0);
+});
+
+test("Modify retains its instruction only when the selected text and sources still match", () => {
+  const text = transcriptText(words);
+  const offsets = { start: 4, end: 5 };
+  const scope = rewriteSelection(words, text, words, offsets);
+  assert.deepEqual(scope, { text: "I", sources: [11] });
+  assert.equal(sameRewriteScope(scope, rewriteSelection(words, text.slice(0, 7), words, offsets)), true);
+  assert.equal(sameRewriteScope(scope, rewriteSelection(words, text.slice(4), words, offsets)), false);
+  assert.equal(sameRewriteScope(scope, rewriteSelection([], "", [], offsets)), false);
+});
 
 test("aligns unchanged words, moves, pasted duplicates, spelling changes, pauses, and pending infill", () => {
   assert.equal(transcriptText(words), "Hi, I am\nI Sam.");

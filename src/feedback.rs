@@ -25,6 +25,7 @@ pub enum Action {
     Skip,
     Manual,
     Undo,
+    Feedback,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -92,6 +93,8 @@ struct Event {
     action: Action,
     proposal_id: Option<u64>,
     undoes_event_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     #[serde(flatten)]
     edit: Edit,
 }
@@ -136,15 +139,19 @@ impl Dataset {
             action,
             proposal_id,
             undoes_event_id: None,
+            note: None,
             edit,
         }
     }
 
-    fn write(&mut self, event: &Event) {
-        if let Err(error) = serde_json::to_string(event)
+    fn append_event(&self, event: &Event) -> Result<(), String> {
+        serde_json::to_string(event)
             .map_err(|error| error.to_string())
             .and_then(|line| self.append(event, &line))
-        {
+    }
+
+    fn write(&mut self, event: &Event) {
+        if let Err(error) = self.append_event(event) {
             self.error = Some(error);
         }
     }
@@ -158,6 +165,12 @@ impl Dataset {
     pub fn record(&mut self, action: Action, proposal_id: Option<u64>, edit: Edit) {
         self.clear_redo();
         self.record_change(action, proposal_id, edit);
+    }
+
+    pub fn note(&mut self, proposal_id: u64, edit: Edit, note: String) -> Result<(), String> {
+        let mut event = self.event(Action::Feedback, Some(proposal_id), edit);
+        event.note = Some(note);
+        self.append_event(&event)
     }
 
     fn record_change(&mut self, action: Action, proposal_id: Option<u64>, edit: Edit) {
@@ -386,5 +399,58 @@ mod tests {
                 "words_after": [{"start": 1.5, "end": 2.0}]
             })
         );
+    }
+
+    #[test]
+    fn feedback_is_linked_to_the_decision_without_changing_undo_history() {
+        let mut dataset = Dataset::new();
+        dataset.path = std::env::temp_dir().join(format!("tab-audio-{}.jsonl", dataset.session_id));
+        let cut = Cut {
+            start: 1.0,
+            end: 2.0,
+        };
+        let edit = Edit {
+            source: Source::Detector,
+            kind: Some(Kind::Filler),
+            planner: None,
+            seam_warning: None,
+            requested_cut: cut,
+            effective_cut: cut,
+            codec: Codec::Crossfade,
+            context: Context {
+                recording_duration: 3.0,
+                playhead: 0.0,
+                prior_cuts: 0,
+                transcript: TranscriptContext::new(&[], cut),
+                token_frames: None,
+            },
+        };
+        let proposal = dataset.suggest(edit.clone());
+        dataset.record(Action::Skip, Some(proposal), edit.clone());
+        dataset.undo();
+        let path = dataset.path.clone();
+        dataset.path = path.join("unwritable");
+        assert!(
+            dataset
+                .note(proposal, edit.clone(), "Retry me".into())
+                .is_err()
+        );
+        dataset.path = path;
+        dataset
+            .note(proposal, edit, "Keep this hesitation".into())
+            .unwrap();
+        dataset.redo();
+        let jsonl = std::fs::read_to_string(&dataset.path).unwrap();
+        std::fs::remove_file(&dataset.path).unwrap();
+        let rows: Vec<serde_json::Value> = jsonl
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[3]["action"], "feedback");
+        assert_eq!(rows[3]["note"], "Keep this hesitation");
+        assert_eq!(rows[3]["proposal_id"], proposal);
+        assert_eq!(rows[4]["action"], "skip");
+        assert_eq!(rows[4]["proposal_id"], proposal);
     }
 }

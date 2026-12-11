@@ -24,6 +24,7 @@ use std::fs::File;
 use std::io::Write;
 use std::{
     collections::BTreeMap,
+    ops::Range,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -43,6 +44,14 @@ const PRIMARY_INK: Color32 = Color32::from_rgb(56, 30, 114);
 const SUCCESS_INK: Color32 = Color32::from_rgb(16, 43, 29);
 const ERROR: Color32 = Color32::from_rgb(242, 184, 181);
 const WARNING: Color32 = Color32::from_rgb(241, 197, 131);
+const REMOVAL: Color32 = ERROR;
+const REMOVAL_BG: Color32 = Color32::from_rgb(94, 49, 54);
+const REPLACEMENT_BG: Color32 = Color32::from_rgb(36, 67, 57);
+const ACTION_BLUE: Color32 = Color32::from_rgb(61, 165, 216);
+const SUGGESTION_DELAY: Duration = Duration::from_millis(450);
+const SUGGESTION_IDLE: Duration = Duration::from_secs(1);
+const SUGGESTION_SNOOZE: Duration = Duration::from_secs(300);
+const COMPLETION_DELAY: Duration = Duration::from_millis(300);
 const WAVEFORM_BUCKETS: usize = 220;
 
 fn waveform_boundary(frames: usize, bucket: usize) -> usize {
@@ -88,24 +97,198 @@ struct Typing {
     visible: std::ops::Range<usize>,
     trailing: bool,
     text: String,
+    initialize_caret: bool,
+    completion: Option<String>,
+    complete_after: Option<f64>,
 }
 
-fn typing_field(ui: &mut Ui, typing: &mut Typing) {
-    let response = ui.add(
-        egui::TextEdit::singleline(&mut typing.text)
-            .id_salt("transcript-typing")
-            .desired_width(180.0)
-            .text_color(VIOLET)
-            .hint_text("Delete selected text"),
-    );
-    response.request_focus();
+enum SuggestionAction {
+    GoToOrAccept,
+    Reject,
+    ToggleCollapsed,
+    Snooze,
+    Resume,
+    Feedback,
+}
+
+struct SuggestionFeedback {
+    proposal_id: u64,
+    edit: feedback::Edit,
+    note: String,
+    error: Option<String>,
+}
+
+fn sentence_range(words: &[Word], start: usize, end: usize) -> Range<usize> {
+    let boundary = |word: &Word| {
+        word.text
+            .trim_end_matches(['"', '\'', '”', '’', ')'])
+            .ends_with(['.', '?', '!', '。', '？', '！'])
+    };
+    let first = (0..start)
+        .rev()
+        .take_while(|&i| words[i].paragraph == words[start].paragraph && !boundary(&words[i]))
+        .last()
+        .unwrap_or(start);
+    let last = (end..words.len())
+        .take_while(|&i| words[i].paragraph == words[end].paragraph)
+        .find(|&i| boundary(&words[i]))
+        .unwrap_or_else(|| {
+            end + words[end..]
+                .iter()
+                .take_while(|word| word.paragraph == words[end].paragraph)
+                .count()
+                - 1
+        });
+    first..last + 1
+}
+
+fn predict_suffix(words: &[Word], text: &str) -> Option<String> {
+    let mut typed = text.split_whitespace().rev();
+    let prefix = typed.next()?;
+    let normalize = |word: &str| {
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let prefix = normalize(prefix);
+    if prefix.is_empty() {
+        return None;
+    }
+    let boundary = text.ends_with(char::is_whitespace);
+    let (index, exact) = words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, word)| {
+            let candidate = normalize(&word.text);
+            let exact = candidate == prefix;
+            if (boundary && !exact) || !candidate.starts_with(&prefix) {
+                return None;
+            }
+            let context = typed
+                .clone()
+                .zip(words[..i].iter().rev())
+                .take_while(|(a, b)| normalize(a) == normalize(&b.text))
+                .count();
+            (!exact
+                || words
+                    .get(i + 1)
+                    .is_some_and(|next| next.paragraph == word.paragraph))
+            .then_some((i, exact, context))
+        })
+        .max_by_key(|&(i, exact, context)| (context, exact, std::cmp::Reverse(i)))
+        .map(|(i, exact, _)| (i, exact))?;
+    let word = &words[index];
+    let trailing = if exact {
+        ""
+    } else {
+        let candidate = word.text.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let (offset, _) = candidate.char_indices().nth(prefix.chars().count())?;
+        &candidate[offset..]
+    };
+    let next = words[index + 1..]
+        .iter()
+        .take_while(|next| next.paragraph == word.paragraph)
+        .take(3)
+        .map(|next| next.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let separator = if next.is_empty() || boundary { "" } else { " " };
+    Some(format!("{trailing}{separator}{next}"))
+}
+
+fn fitting_completion(suffix: &str, fits: impl Fn(&str) -> bool) -> Option<&str> {
+    std::iter::once(suffix.len())
+        .chain(
+            suffix
+                .char_indices()
+                .rev()
+                .filter_map(|(i, ch)| ch.is_whitespace().then_some(i)),
+        )
+        .map(|end| suffix[..end].trim_end())
+        .find(|candidate| !candidate.is_empty() && fits(candidate))
+}
+
+fn typing_field(ui: &mut Ui, typing: &mut Typing, words: &[Word]) {
+    let id = ui.make_persistent_id("transcript-typing");
+    if std::mem::take(&mut typing.initialize_caret) {
+        let mut state = egui::text_edit::TextEditState::default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(typing.text.chars().count()),
+            )));
+        state.store(ui.ctx(), id);
+    }
+    ui.memory_mut(|memory| memory.request_focus(id));
+    let output = egui::TextEdit::singleline(&mut typing.text)
+        .id(id)
+        .desired_width(ui.available_width().clamp(180.0, 340.0))
+        .text_color(VIOLET)
+        .hint_text("Delete selected text")
+        .show(ui);
+    let response = output.response;
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
+    let now = ui.input(|i| i.time);
+    if response.changed() {
+        typing.completion = None;
+        typing.complete_after = Some(now + COMPLETION_DELAY.as_secs_f64());
+    }
+    let caret = output
+        .cursor_range
+        .filter(|range| range.is_empty() && range.primary.index == typing.text.chars().count());
+    if caret.is_none() {
+        typing.completion = None;
+    }
+    if let Some(after) = typing.complete_after {
+        if now >= after {
+            typing.complete_after = None;
+            typing.completion = caret.and_then(|_| predict_suffix(words, &typing.text));
+        } else {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(after - now));
+        }
+    }
+    if let Some((cursor, suffix)) = caret.zip(typing.completion.take()) {
+        let pos = output.galley_pos + output.galley.pos_from_cursor(cursor.primary).min.to_vec2();
+        let painter = ui.painter().with_clip_rect(response.rect);
+        let format = egui::TextFormat {
+            color: MUTED,
+            italics: true,
+            ..Default::default()
+        };
+        let layout = |text: &str| {
+            painter.layout_job(egui::text::LayoutJob::single_section(
+                text.to_owned(),
+                format.clone(),
+            ))
+        };
+        if let Some(visible) = fitting_completion(&suffix, |text| {
+            pos.x + layout(text).size().x <= painter.clip_rect().right()
+        }) {
+            let galley = layout(visible);
+            let size = galley.size();
+            painter.galley(pos, galley, MUTED);
+            painter.extend(egui::Shape::dashed_line(
+                &[
+                    pos2(pos.x, pos.y + size.y),
+                    pos2(pos.x + size.x, pos.y + size.y),
+                ],
+                Stroke::new(1.0_f32, MUTED),
+                1.0,
+                2.0,
+            ));
+            typing.completion = Some(visible.to_owned());
+        }
+    }
     ui.label(
-        RichText::new("Tab apply · Esc skip")
-            .size(11.0)
-            .color(VIOLET),
+        RichText::new(if typing.completion.is_some() {
+            "Tab complete · Esc dismiss"
+        } else {
+            "Tab apply · Esc skip"
+        })
+        .size(11.0)
+        .color(VIOLET),
     );
 }
 
@@ -167,6 +350,7 @@ enum Shortcut {
     Save,
     Move(Key, bool, bool),
     Agent,
+    Rewrite,
 }
 
 impl Shortcut {
@@ -199,6 +383,7 @@ impl Shortcut {
             #[cfg(target_arch = "wasm32")]
             Key::X if modifiers.matches_exact(Modifiers::COMMAND) => Self::Cut,
             Key::I if modifiers.matches_exact(Modifiers::COMMAND) => Self::Agent,
+            Key::Period if modifiers.matches_exact(Modifiers::COMMAND) => Self::Rewrite,
             Key::S if modifiers.matches_exact(Modifiers::COMMAND) => Self::Save,
             Key::Space if modifiers.is_none() => Self::Play,
             Key::Delete if modifiers.is_none() => Self::Delete,
@@ -264,6 +449,16 @@ pub struct Editor {
     words: Vec<Word>,
     suggestions: Vec<Suggestion>,
     session: Session,
+    suggestion_after: Option<f64>,
+    suggestion_spot: Option<usize>,
+    suggestion_idle_until: Option<f64>,
+    suggestion_ready: bool,
+    suggestion_visible: Option<usize>,
+    jump_suggestion: Option<usize>,
+    suggestion_snoozed_until: Option<f64>,
+    suggestion_collapsed: bool,
+    suggestion_menu: Option<usize>,
+    suggestion_feedback: Option<SuggestionFeedback>,
     save: Save,
     save_key: String,
     feedback: Dataset,
@@ -279,7 +474,6 @@ pub struct Editor {
     cursor: Cursor,
     typing: Option<Typing>,
     typing_proposals: Vec<Proposal>,
-    typing_focus: Option<usize>,
     transcript_words: Vec<Word>,
     transcript_sources: Vec<Option<usize>>,
     timeline: Option<Arc<Timeline>>,
@@ -308,6 +502,10 @@ pub struct Editor {
     token_anchor: Option<f64>,
     token_selection: Option<(usize, usize)>,
     prompt: Option<String>,
+    modify_scope: Option<Range<usize>>,
+    open_rewrite: bool,
+    rewrite_scope: Option<Range<usize>>,
+    rewrite_modify_button: Option<egui::Id>,
     prompt_error: Option<&'static str>,
     focus_prompt: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -441,6 +639,16 @@ impl Editor {
             words,
             suggestions,
             session,
+            suggestion_after: None,
+            suggestion_spot: None,
+            suggestion_idle_until: None,
+            suggestion_ready: false,
+            suggestion_visible: None,
+            jump_suggestion: None,
+            suggestion_snoozed_until: None,
+            suggestion_collapsed: false,
+            suggestion_menu: None,
+            suggestion_feedback: None,
             save,
             save_key,
             feedback: Dataset::new(),
@@ -459,7 +667,6 @@ impl Editor {
             cursor: Cursor::default(),
             typing: None,
             typing_proposals,
-            typing_focus: None,
             timeline: None,
             #[cfg(target_arch = "wasm32")]
             speech: None,
@@ -486,6 +693,10 @@ impl Editor {
             token_anchor: None,
             token_selection: None,
             prompt: None,
+            modify_scope: None,
+            open_rewrite: false,
+            rewrite_scope: None,
+            rewrite_modify_button: None,
             prompt_error: None,
             focus_prompt: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -668,6 +879,10 @@ impl Editor {
     }
 
     fn stage_typing(&mut self, visible: std::ops::Range<usize>, trailing: bool, text: String) {
+        self.suggestion_spot = None;
+        self.suggestion_idle_until = None;
+        self.suggestion_ready = false;
+        self.suggestion_menu = None;
         let mut sources = self.transcript_sources[visible.clone()]
             .iter()
             .flatten()
@@ -679,12 +894,14 @@ impl Editor {
         let range = sources.next().map_or(boundary..boundary, |first| {
             first..sources.next_back().unwrap_or(first) + 1
         });
-        self.typing_focus = None;
         self.typing = Some(Typing {
             range,
             visible,
             trailing,
             text,
+            initialize_caret: true,
+            completion: None,
+            complete_after: None,
         });
     }
 
@@ -694,6 +911,7 @@ impl Editor {
             visible,
             trailing,
             text,
+            ..
         }) = self.typing.take()
         {
             let clip = Clip {
@@ -745,8 +963,6 @@ impl Editor {
             }
             self.typing_proposals.push(proposal);
             self.typing_proposals.len() - 1
-        } else if let Some(index) = self.typing_focus.take() {
-            index
         } else {
             return false;
         };
@@ -803,6 +1019,115 @@ impl Editor {
             "Skipped transcript edit".into()
         };
         true
+    }
+
+    fn valid_suggestion(&self, index: usize, cuts: &[Cut]) -> bool {
+        let cut = self.display_cut(self.suggestions[index].cut);
+        cut.end > cut.start && !cuts.iter().any(|&applied| cut.overlaps(applied))
+    }
+
+    fn refresh_suggestion(&mut self) {
+        let was_ready = self.suggestion_ready;
+        let previous = self.session.focus;
+        self.refresh_reviews();
+        self.keep_review_focus();
+        if was_ready && previous != self.session.focus {
+            self.suggestion_ready = false;
+        }
+    }
+
+    fn inline_suggestion(&self) -> Option<usize> {
+        self.session.focus.filter(|_| {
+            self.suggestion_ready
+                && self.suggestion_after.is_none()
+                && self.suggestion_snoozed_until.is_none()
+                && self.typing.is_none()
+        })
+    }
+
+    fn watch_suggestion(&mut self, spot: Option<usize>, restart: bool, ctx: &Context) {
+        if !restart && self.suggestion_spot == spot {
+            return;
+        }
+        self.suggestion_spot = spot;
+        self.suggestion_ready = false;
+        self.suggestion_menu = None;
+        self.suggestion_idle_until =
+            spot.map(|_| Self::suggestion_time(ctx) + SUGGESTION_IDLE.as_secs_f64());
+        if spot.is_some() {
+            ctx.request_repaint_after(SUGGESTION_IDLE);
+        }
+    }
+
+    fn watch_caret_suggestion(&mut self, ctx: &Context) {
+        let spot = self
+            .cursor
+            .target(self.transcript_words.len())
+            .filter(|_| self.cursor.selection().is_none())
+            .map(|word| word.index);
+        self.watch_suggestion(spot, true, ctx);
+    }
+
+    fn watch_hover_suggestion(&mut self, spot: Option<usize>, ctx: &Context) {
+        if self.inline_suggestion().is_none() {
+            self.watch_suggestion(spot, false, ctx);
+        }
+    }
+
+    fn delay_suggestion(&mut self, ctx: &Context) {
+        self.suggestion_after = Some(Self::suggestion_time(ctx) + SUGGESTION_DELAY.as_secs_f64());
+        ctx.request_repaint_after(SUGGESTION_DELAY);
+    }
+
+    fn suggestion_time(
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] ctx: &Context,
+    ) -> f64 {
+        #[cfg(target_arch = "wasm32")]
+        return js_sys::Date::now() / 1000.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        ctx.input(|i| i.time)
+    }
+
+    fn advance_suggestion(&mut self, now: f64, ctx: &Context) {
+        if let Some(until) = self.suggestion_snoozed_until {
+            if now >= until {
+                self.suggestion_snoozed_until = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+            }
+        }
+        if let Some(after) = self.suggestion_after {
+            let remaining = after - now;
+            if remaining <= 0.0 {
+                self.suggestion_after = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+            }
+        }
+        if let Some(until) = self.suggestion_idle_until {
+            if now < until {
+                ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+            } else if self.suggestion_after.is_none()
+                && self.suggestion_snoozed_until.is_none()
+                && self.typing.is_none()
+            {
+                self.suggestion_idle_until = None;
+                if let Some(spot) = self.suggestion_spot {
+                    self.session.focus = self
+                        .pending_reviews
+                        .iter()
+                        .copied()
+                        .filter_map(|index| {
+                            self.suggestion_anchor(self.suggestions[index])
+                                .map(|anchor| (index, anchor.abs_diff(spot)))
+                        })
+                        .min_by_key(|&(_, distance)| distance)
+                        .map(|(index, _)| index);
+                    self.suggestion_ready = self.session.focus.is_some();
+                    self.queue();
+                }
+            }
+        }
     }
 
     fn checkpoint(&self) -> Checkpoint {
@@ -1387,14 +1712,20 @@ impl Editor {
     }
 
     fn refresh_reviews(&mut self) {
+        let cuts = self.playback_cuts();
         if !self.decision_model.has_feedback() {
-            self.pending_reviews = self.session.pending_from(0).collect();
+            self.pending_reviews = self
+                .session
+                .pending_from(0)
+                .filter(|&index| self.valid_suggestion(index, &cuts))
+                .collect();
             return;
         }
         let prior_cuts = self.cuts().len();
         let mut ranked: Vec<_> = self
             .session
             .pending_from(0)
+            .filter(|&index| self.valid_suggestion(index, &cuts))
             .filter_map(|index| {
                 let candidate = self.candidate(index)?;
                 let edit = self.edit_context(
@@ -1441,6 +1772,7 @@ impl Editor {
             prioritize_agent_reviews(&mut self.session, previous, |i| {
                 self.agent_edits.contains_key(i)
             });
+            self.keep_review_focus();
         }
     }
 
@@ -1460,15 +1792,23 @@ impl Editor {
         self.queue();
     }
 
-    fn decide(&mut self, decision: Decision) {
+    fn decide(&mut self, decision: Decision, ctx: &Context) {
         if self.decide_typing(decision) {
+            self.refresh_suggestion();
+            if decision == Decision::Accepted {
+                self.delay_suggestion(ctx);
+            }
             return;
         }
-        self.decide_suggestion(decision);
+        self.decide_suggestion(decision, ctx);
     }
 
-    fn decide_suggestion(&mut self, decision: Decision) {
-        let Some(index) = self.session.focus else {
+    fn decide_suggestion(&mut self, decision: Decision, ctx: &Context) {
+        let Some(index) = self
+            .session
+            .focus
+            .filter(|_| self.suggestion_after.is_none() && self.suggestion_snoozed_until.is_none())
+        else {
             return;
         };
         let s = self.suggestions[index];
@@ -1500,6 +1840,7 @@ impl Editor {
         );
         let label = candidate.kind.label();
         if decision == Decision::Accepted {
+            self.delay_suggestion(ctx);
             self.status = format!(
                 "Applied {} • {}",
                 label.to_lowercase(),
@@ -1520,7 +1861,318 @@ impl Editor {
         self.token_anchor = None;
         self.refresh_reviews();
         self.next_review(index);
+        let spot = self
+            .cursor
+            .target(self.transcript_words.len())
+            .map(|word| word.index)
+            .or(self.suggestion_spot);
+        self.watch_suggestion(spot, true, ctx);
         self.queue();
+    }
+
+    fn suggestion_feedback_edit(&self, index: usize) -> Option<(u64, feedback::Edit)> {
+        let s = self.suggestions[index];
+        if let Some(review) = self.agent_edits.get(&index) {
+            Some((
+                review.proposal_id,
+                self.feedback_edit(
+                    s.cut,
+                    Source::Agent,
+                    Some(Kind::Agent),
+                    Some((review.planner, review.edit.warning.is_some())),
+                ),
+            ))
+        } else {
+            Some((
+                *self.detector_proposals.get(index)?,
+                self.feedback_edit(s.cut, Source::Detector, Some(s.kind), None),
+            ))
+        }
+    }
+
+    fn suggestion_feedback_prompt(&mut self, ctx: &Context) {
+        let Some(draft) = &mut self.suggestion_feedback else {
+            return;
+        };
+        let mut open = true;
+        let mut submit = false;
+        egui::Window::new("Suggestion feedback")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("Saved locally in the edit dataset.");
+                if let Some(error) = &draft.error {
+                    ui.label(RichText::new(error).color(REMOVAL));
+                }
+                ui.add(
+                    egui::TextEdit::multiline(&mut draft.note)
+                        .hint_text("What should this suggestion do differently?")
+                        .desired_width(280.0)
+                        .desired_rows(3)
+                        .char_limit(500),
+                );
+                ui.horizontal(|ui| {
+                    submit = ui
+                        .add_enabled(
+                            !draft.note.trim().is_empty(),
+                            egui::Button::new("Save feedback"),
+                        )
+                        .clicked();
+                });
+            });
+        if submit {
+            match self.feedback.note(
+                draft.proposal_id,
+                draft.edit.clone(),
+                draft.note.trim().to_owned(),
+            ) {
+                Ok(()) => {
+                    self.suggestion_feedback = None;
+                    self.status = "Suggestion feedback recorded".into();
+                }
+                Err(error) => {
+                    draft.error = Some(format!("Could not save feedback: {error}"));
+                }
+            }
+        } else if !open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.suggestion_feedback = None;
+        }
+    }
+
+    fn suggestion_anchor(&self, mut s: Suggestion) -> Option<usize> {
+        s.cut = self.display_cut(s.cut);
+        let cuts = self.timeline_cuts(false);
+        let anchor = self
+            .transcript_sources
+            .iter()
+            .enumerate()
+            .position(|(n, source)| {
+                !transcript::is_removed(&self.transcript_words[n], &cuts)
+                    && source.is_some_and(|i| {
+                        gap_tag_after(&self.words, i, &s)
+                            || transcript::is_cut(&self.words[i], &[s.cut])
+                    })
+            });
+        anchor.or_else(|| {
+            let time = self.source_to_timeline(s.cut.start);
+            let visible = || {
+                self.transcript_words
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, word)| !transcript::is_removed(word, &cuts))
+            };
+            visible()
+                .find(|(_, word)| word.start >= time)
+                .or_else(|| visible().next_back())
+                .map(|(index, _)| index)
+        })
+    }
+
+    fn suggestion_preview(
+        &self,
+        ui: &mut Ui,
+        suggestion: Suggestion,
+        anchor: usize,
+        tail: usize,
+        cuts: &[Cut],
+    ) {
+        let words = sentence_range(&self.transcript_words, anchor, tail.max(anchor))
+            .filter(|&i| !transcript::is_removed(&self.transcript_words[i], cuts))
+            .map(|i| {
+                let source = self.transcript_sources[i].map(|i| &self.words[i]);
+                let affected = source.is_some_and(|w| transcript::is_cut(w, &[suggestion.cut]));
+                let removed = source.is_some_and(|w| transcript::is_removed(w, &[suggestion.cut]));
+                (&self.transcript_words[i].text, affected, removed)
+            })
+            .collect::<Vec<_>>();
+        let gap = !words.iter().any(|(_, affected, _)| *affected);
+        let first_changed = words.iter().position(|(_, affected, _)| *affected);
+        let last_changed = words.iter().rposition(|(_, affected, _)| *affected);
+        ui.columns(2, |columns| {
+            columns[0].horizontal_wrapped(|ui| {
+                for (text, affected, _) in &words {
+                    let label = RichText::new(text.as_str());
+                    ui.label(if *affected {
+                        label
+                            .color(REMOVAL)
+                            .background_color(REMOVAL_BG)
+                            .strikethrough()
+                    } else {
+                        label
+                    });
+                }
+                if gap {
+                    ui.label(
+                        RichText::new(format!("{:.1}s gap", suggestion.cut.duration()))
+                            .color(REMOVAL)
+                            .background_color(REMOVAL_BG)
+                            .strikethrough(),
+                    );
+                }
+            });
+            Frame::new()
+                .fill(REPLACEMENT_BG)
+                .stroke(Stroke::new(1.0_f32, MINT))
+                .corner_radius(4.0)
+                .inner_margin(6.0)
+                .show(&mut columns[1], |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, (text, affected, removed)) in words.iter().enumerate() {
+                            if !removed {
+                                let joined = first_changed == i.checked_add(1)
+                                    || last_changed.is_some_and(|last| last + 1 == i);
+                                let label = RichText::new(text.as_str());
+                                ui.label(if *affected || joined {
+                                    label.color(BG).background_color(MINT)
+                                } else {
+                                    label
+                                });
+                            }
+                        }
+                        if gap || words.iter().all(|(_, _, removed)| *removed) {
+                            let label = if gap {
+                                "Shorter gap"
+                            } else {
+                                "Sentence removed"
+                            };
+                            ui.label(RichText::new(label).color(BG).background_color(MINT));
+                        }
+                    });
+                });
+        });
+    }
+
+    fn suggestion_action(&mut self, action: SuggestionAction, ctx: &Context) {
+        if matches!(action, SuggestionAction::Resume) {
+            self.suggestion_snoozed_until = None;
+            return;
+        }
+        let Some(index) = self.inline_suggestion() else {
+            return;
+        };
+        match action {
+            SuggestionAction::GoToOrAccept => {
+                if let Some(anchor) = self.suggestion_anchor(self.suggestions[index])
+                    && (self.suggestion_visible != Some(index)
+                        || self
+                            .cursor
+                            .target(self.transcript_words.len())
+                            .map(|word| word.index)
+                            != Some(anchor)
+                        || self.cursor.selection().is_some())
+                {
+                    self.cursor.place(anchor, false);
+                    self.token_anchor = None;
+                    self.token_selection = None;
+                    self.transport.lock().unwrap().playing = false;
+                    self.jump_suggestion = Some(index);
+                    ctx.request_repaint();
+                } else {
+                    self.decide_suggestion(Decision::Accepted, ctx);
+                }
+            }
+            SuggestionAction::Reject => self.decide_suggestion(Decision::Skipped, ctx),
+            SuggestionAction::ToggleCollapsed => {
+                self.suggestion_collapsed = !self.suggestion_collapsed
+            }
+            SuggestionAction::Snooze => {
+                self.suggestion_snoozed_until =
+                    Some(Self::suggestion_time(ctx) + SUGGESTION_SNOOZE.as_secs_f64());
+                ctx.request_repaint_after(SUGGESTION_SNOOZE);
+            }
+            SuggestionAction::Resume => {}
+            SuggestionAction::Feedback => {
+                if self.suggestion_feedback.is_none()
+                    && let Some((proposal_id, edit)) = self.suggestion_feedback_edit(index)
+                {
+                    self.suggestion_feedback = Some(SuggestionFeedback {
+                        proposal_id,
+                        edit,
+                        note: String::new(),
+                        error: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn suggestion_badge(
+        &mut self,
+        ui: &mut Ui,
+        rect: egui::Rect,
+        index: usize,
+    ) -> Option<SuggestionAction> {
+        let snoozed = self.suggestion_snoozed_until.is_some();
+        let badge = ui
+            .interact(rect, ui.id().with("inline-suggestion"), Sense::click())
+            .on_hover_text(if snoozed {
+                "Resume suggestions"
+            } else {
+                "Inline Suggestion (Tab)"
+            });
+        ui.painter().rect_filled(
+            rect,
+            5.0,
+            if snoozed {
+                BORDER
+            } else if badge.hovered() {
+                ACTION_BLUE
+            } else {
+                Color32::from_rgb(39, 115, 156)
+            },
+        );
+        let painter = ui.painter();
+        let center = rect.center();
+        let stroke = Stroke::new(1.2_f32, TEXT);
+        if snoozed {
+            for x in [-2.0, 2.0] {
+                painter.line_segment([center + vec2(x, -4.0), center + vec2(x, 4.0)], stroke);
+            }
+            return badge.clicked().then_some(SuggestionAction::Resume);
+        }
+        let label = painter.layout_no_wrap("Tab".into(), egui::FontId::proportional(11.0), TEXT);
+        let left = center.x - (label.size().x + 12.0) * 0.5;
+        let icon = pos2(left + label.size().x + 3.0, center.y);
+        let tip = icon + vec2(6.0, 0.0);
+        painter.galley(pos2(left, center.y - label.size().y * 0.5), label, TEXT);
+        painter.line_segment([icon, tip], stroke);
+        for y in [-2.5, 2.5] {
+            painter.line_segment([tip + vec2(-2.5, y), tip], stroke);
+        }
+        painter.line_segment([icon + vec2(9.0, -4.0), icon + vec2(9.0, 4.0)], stroke);
+        let mut open = self.suggestion_menu == Some(index);
+        if badge.clicked() {
+            open = !open;
+        }
+        let action = egui::Popup::new(badge.id.with("menu"), ui.ctx().clone(), rect, ui.layer_id())
+            .open_bool(&mut open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(panel().fill(BG))
+            .show(|ui| {
+                ui.set_min_width(175.0);
+                ui.label(RichText::new("Inline Suggestion").color(MUTED).strong());
+                [
+                    ("Go To / Accept    Tab", SuggestionAction::GoToOrAccept),
+                    ("Reject    Escape", SuggestionAction::Reject),
+                    (
+                        if self.suggestion_collapsed {
+                            "Show Expanded"
+                        } else {
+                            "Show Collapsed"
+                        },
+                        SuggestionAction::ToggleCollapsed,
+                    ),
+                    ("Snooze", SuggestionAction::Snooze),
+                    ("Feedback", SuggestionAction::Feedback),
+                ]
+                .into_iter()
+                .find_map(|(label, action)| ui.button(label).clicked().then_some(action))
+            })
+            .and_then(|response| response.inner);
+        self.suggestion_menu = (open && action.is_none()).then_some(index);
+        action
     }
 
     fn history(&mut self, redo: bool) {
@@ -1530,22 +2182,14 @@ impl Editor {
                 return;
             };
             redo_change = Some(change);
-            if let Change::Typing(index, _) = change
-                && self.typing_focus == Some(index)
-            {
-                self.typing_focus = None;
-            }
             self.feedback.redo();
             self.decision_model.redo();
         } else {
             if self.typing.take().is_some() {
                 return;
             }
-            let Some(change) = self.session.undo_change() else {
+            if self.session.undo_change().is_none() {
                 return;
-            };
-            if let Change::Typing(index, _) = change {
-                self.typing_focus = Some(index);
             }
             self.feedback.undo();
             self.decision_model.undo();
@@ -1557,6 +2201,7 @@ impl Editor {
         let cleared = self.clear_stale_agent_reviews(true);
         #[cfg(target_arch = "wasm32")]
         let cleared = false;
+        self.suggestion_after = None;
         self.refresh_reviews();
         match (redo_change, self.session.focus) {
             (Some(Change::Decision(index, _)), _) => self.next_review(index),
@@ -1578,7 +2223,7 @@ impl Editor {
         };
     }
 
-    fn manual(&mut self, backward: bool, selection_only: bool) {
+    fn manual(&mut self, backward: bool, selection_only: bool, ctx: &Context) {
         if let Some((a, b)) = self.token_selection.take()
             && let Some(track) = &self.codec_track
         {
@@ -1590,7 +2235,7 @@ impl Editor {
                 "Cut {} selected token frame(s) • decoding…",
                 a.abs_diff(b) + 1
             );
-            self.manual_cut(cut, Source::ManualToken);
+            self.manual_cut(cut, Source::ManualToken, ctx);
             return;
         }
         if !self.cursor.active {
@@ -1699,13 +2344,18 @@ impl Editor {
         }
     }
 
-    fn manual_cut(&mut self, cut: Cut, source: Source) {
+    fn manual_cut(&mut self, cut: Cut, source: Source, ctx: &Context) {
+        let previous = self.session.focus;
         let edit = self.feedback_edit(cut, source, None, None);
         self.session.add_manual(cut);
         self.edits_changed();
         self.record_feedback(Action::Manual, None, edit);
         self.update_plan(Some(cut));
         self.refresh_after_manual();
+        if self.session.focus != previous {
+            self.delay_suggestion(ctx);
+            self.watch_caret_suggestion(ctx);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1780,6 +2430,15 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
+        if let Some(id) = self.rewrite_modify_button.take()
+            && let Some(scope) = self.rewrite_scope.clone()
+            && ctx.read_response(id).is_some_and(|button| button.clicked())
+        {
+            self.open_modify(scope, ctx);
+        }
+        if self.suggestion_feedback.is_some() {
+            return;
+        }
         if self.typing.is_some() {
             let (decision, save) = ctx.input_mut(|input| {
                 let mut decision = None;
@@ -1797,7 +2456,16 @@ impl Editor {
                 (decision, save)
             });
             if let Some(decision) = decision {
-                self.decide_typing(decision);
+                if let Some(typing) = &mut self.typing
+                    && let Some(suffix) = typing.completion.take()
+                {
+                    if decision == Decision::Skipped {
+                        return;
+                    }
+                    typing.text.push_str(&suffix);
+                }
+                self.decide(decision, ctx);
+                self.watch_caret_suggestion(ctx);
             }
             if save {
                 self.request_save(ctx);
@@ -1815,7 +2483,9 @@ impl Editor {
                             close |= !repeat;
                             false
                         }
-                        Some((Shortcut::Accept | Shortcut::Previous, _)) => false,
+                        Some((Shortcut::Accept | Shortcut::Previous | Shortcut::Rewrite, _)) => {
+                            false
+                        }
                         Some((Shortcut::Save, repeat)) => {
                             save |= !repeat;
                             false
@@ -1829,6 +2499,7 @@ impl Editor {
             }
             if close {
                 self.prompt = None;
+                self.modify_scope = None;
                 self.prompt_error = None;
             }
             return;
@@ -1838,7 +2509,7 @@ impl Editor {
             let mut text = String::new();
             input.events.retain(|event| {
                 if let egui::Event::Text(value) | egui::Event::Paste(value) = event
-                    && !value.trim().is_empty()
+                    && (!text.is_empty() || !value.trim().is_empty())
                 {
                     text.push_str(value);
                     false
@@ -1850,30 +2521,50 @@ impl Editor {
         });
         if !text.is_empty() {
             self.begin_typing(text);
+            if let Some(typing) = &mut self.typing {
+                typing.complete_after =
+                    Some(ctx.input(|i| i.time) + COMPLETION_DELAY.as_secs_f64());
+            }
             return;
         }
         for action in ctx.input_mut(|i| Shortcut::consume(&mut i.events)) {
             match action {
-                Shortcut::Accept => self.decide(Decision::Accepted),
-                Shortcut::Previous => self.previous_suggestion(),
-                Shortcut::Skip => self.decide(Decision::Skipped),
-                Shortcut::Undo => self.history(false),
-                Shortcut::Redo => self.history(true),
+                Shortcut::Accept => {
+                    self.suggestion_menu = None;
+                    self.suggestion_action(SuggestionAction::GoToOrAccept, ctx);
+                }
+                Shortcut::Previous => {
+                    self.previous_suggestion();
+                }
+                Shortcut::Skip => {
+                    self.suggestion_menu = None;
+                    if self.rewrite_scope.take().is_none() {
+                        self.suggestion_action(SuggestionAction::Reject, ctx);
+                    }
+                }
+                Shortcut::Undo | Shortcut::Redo => {
+                    self.history(matches!(action, Shortcut::Redo));
+                    self.watch_caret_suggestion(ctx);
+                }
                 Shortcut::Play => self.toggle(),
-                Shortcut::Delete => self.manual(false, false),
-                Shortcut::Backspace => self.manual(true, false),
+                Shortcut::Delete => self.manual(false, false, ctx),
+                Shortcut::Backspace => self.manual(true, false, ctx),
                 Shortcut::SelectAll => {
                     self.select_all();
+                    self.watch_caret_suggestion(ctx);
                 }
                 Shortcut::Copy => self.copy_selection(ctx),
                 Shortcut::Cut => {
                     self.copy_selection(ctx);
                     if self.cursor.selection().is_some() {
-                        self.manual(false, true);
+                        self.manual(false, true, ctx);
                     }
                 }
                 Shortcut::Save => self.request_save(ctx),
-                Shortcut::Move(key, extend, jump) => self.move_caret(key, extend, jump),
+                Shortcut::Move(key, extend, jump) => {
+                    self.move_caret(key, extend, jump);
+                    self.watch_caret_suggestion(ctx);
+                }
                 Shortcut::Agent => {
                     if !self.agent_busy() {
                         self.prompt = Some(String::new());
@@ -1881,11 +2572,17 @@ impl Editor {
                         break;
                     }
                 }
+                Shortcut::Rewrite => {
+                    self.open_rewrite = self.cursor.selection().is_some() && !self.agent_busy();
+                }
             }
         }
     }
 
     fn previous_suggestion(&mut self) {
+        if self.inline_suggestion().is_none() {
+            return;
+        }
         if self.decision_model.has_feedback() {
             if let Some(position) = self
                 .pending_reviews
@@ -1898,7 +2595,10 @@ impl Editor {
                     .or_else(|| self.pending_reviews.last().copied());
             }
         } else {
-            self.session.previous();
+            let cuts = self.playback_cuts();
+            self.session.focus = self
+                .session
+                .previous_matching(|i| self.valid_suggestion(i, &cuts));
         }
         self.token_anchor = None;
         self.token_selection = None;
@@ -1918,26 +2618,44 @@ impl Editor {
         self.agent_job.is_some()
     }
 
-    fn submit_agent(&mut self, #[cfg(not(target_arch = "wasm32"))] ctx: &Context) {
-        let selection = self.cursor.selection();
-        let scope = if let Some(range) = &selection {
-            let mut sources = self.transcript_sources[range.clone()].iter().flatten();
-            let Some(&first) = sources.next() else {
-                self.prompt_error =
-                    Some("Select at least one original transcript word for the agent.");
-                return;
-            };
-            first..sources.next_back().copied().unwrap_or(first) + 1
-        } else {
-            0..self.words.len()
-        };
-        let Some(goal) = self.prompt.take() else {
+    fn submit_agent(&mut self, ctx: &Context) {
+        let selection = self
+            .modify_scope
+            .clone()
+            .or_else(|| self.cursor.selection());
+        let Some((scope, selected)) = self.agent_scope(selection) else {
+            self.prompt_error = Some("Select at least one original transcript word for the agent.");
             return;
         };
-        self.prompt_error = None;
-        let request = self.agent_request(goal, scope, selection.is_some());
+        if let Some(goal) = self.prompt.take() {
+            self.modify_scope = None;
+            self.prompt_error = None;
+            let request = self.agent_request(goal, scope, selected);
+            self.run_agent(ctx, request, false);
+        }
+    }
+
+    fn agent_scope(&self, selection: Option<Range<usize>>) -> Option<(Range<usize>, bool)> {
+        if let Some(range) = selection {
+            let mut sources = self.transcript_sources.get(range)?.iter().flatten();
+            let &first = sources.next()?;
+            Some((
+                first..sources.next_back().copied().unwrap_or(first) + 1,
+                true,
+            ))
+        } else {
+            Some((0..self.words.len(), false))
+        }
+    }
+
+    fn run_agent(
+        &mut self,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] ctx: &Context,
+        request: agent::Request,
+        local_only: bool,
+    ) {
         #[cfg(target_arch = "wasm32")]
-        self.apply_review(agent::run(request).map_err(|error| error.to_string()));
+        self.apply_review(agent::run(request, local_only).map_err(|error| error.to_string()));
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (send, receive) = mpsc::channel();
@@ -1945,7 +2663,8 @@ impl Editor {
             let ctx = ctx.clone();
             self.status = "Agent is planning and checking joins…".into();
             std::thread::spawn(move || {
-                let _ = send.send(agent::run(request).map_err(|error| error.to_string()));
+                let _ =
+                    send.send(agent::run(request, local_only).map_err(|error| error.to_string()));
                 ctx.request_repaint();
             });
         }
@@ -2059,6 +2778,13 @@ impl Editor {
         };
         if let Some(first) = first {
             self.session.focus = Some(first);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.suggestion_ready = true;
+                self.suggestion_idle_until = None;
+                self.suggestion_after = None;
+                self.suggestion_menu = None;
+            }
             if self.cursor.active {
                 self.cursor.place(self.cursor.caret, false);
             }
@@ -2080,7 +2806,9 @@ impl Editor {
         if self.agent_busy() {
             ui.label(caption("AGENT / PLANNING AND CHECKING JOINS…", VIOLET));
             ui.add_space(12.0);
-        } else if let Some(goal) = &mut self.prompt {
+        } else if self.modify_scope.is_none()
+            && let Some(goal) = &mut self.prompt
+        {
             ui.label(caption(
                 if self.cursor.selection().is_some() {
                     "AGENT / SELECTED WORDS"
@@ -2115,15 +2843,199 @@ impl Editor {
             }).small().color(MUTED));
             ui.add_space(12.0);
             if submit {
-                self.submit_agent(
-                    #[cfg(not(target_arch = "wasm32"))]
-                    ui.ctx(),
-                );
+                self.submit_agent(ui.ctx());
             }
             if let Some(error) = self.prompt_error {
                 ui.label(RichText::new(error).small().color(Color32::LIGHT_YELLOW));
             }
         }
+    }
+
+    fn modify_prompt(
+        ui: &mut Ui,
+        goal: &mut String,
+        focus_prompt: &mut bool,
+        error: Option<&str>,
+    ) -> (bool, bool) {
+        let line = |ui: &mut Ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, ACTION_BLUE);
+        };
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            line(ui);
+            let (send, close) = ui.horizontal(|ui| {
+                let id = ui.make_persistent_id("modify-instruction");
+                let focus = std::mem::take(focus_prompt);
+                if focus {
+                    egui::text_edit::TextEditState::default().store(ui.ctx(), id);
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
+                let field = ui.add(
+                    egui::TextEdit::singleline(goal)
+                        .id(id)
+                        .hint_text("Modify selected code")
+                        .desired_width((ui.available_width() - 70.0).max(50.0))
+                        .char_limit(1000),
+                );
+                if focus {
+                    field.request_focus();
+                    ui.scroll_to_rect(field.rect, None);
+                    if ui.ctx().output(|output| output.ime.is_none()) {
+                        *focus_prompt = true;
+                        ui.ctx().request_discard("Focus the visible Modify field");
+                    }
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let send = ui
+                    .add_enabled(!goal.trim().is_empty(), egui::Button::new("").min_size(vec2(20.0, 18.0)))
+                    .on_hover_text("Send instruction");
+                send.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, send.enabled(), "Send instruction"));
+                ui.painter().arrow(
+                    send.rect.center() + vec2(0.0, 4.0),
+                    vec2(0.0, -8.0),
+                    ui.style().interact(&send).fg_stroke,
+                );
+                let close = ui.button("×").on_hover_text("Close Modify").clicked();
+                ((send.clicked() || enter) && !goal.trim().is_empty(), close)
+            }).inner;
+            ui.horizontal(|ui| {
+                ui.label(caption("+  ◈  Auto  |  Balance", MUTED));
+                if agent::is_online() {
+                    ui.label(RichText::new("Sends the instruction and selected transcript to the configured planner.").small().color(MUTED));
+                }
+            });
+            if let Some(error) = error {
+                ui.label(RichText::new(error).color(REMOVAL));
+            }
+            line(ui);
+            (send, close)
+        }).inner
+    }
+
+    fn rewrite_menu(&mut self, ui: &mut Ui, anchor: egui::Pos2, scope: Range<usize>) {
+        let rect = egui::Rect::from_center_size(anchor, vec2(22.0, 22.0));
+        let button = ui.interact(rect, ui.id().with(("rewrite", scope.start)), Sense::click());
+        let shortcut = if ui.ctx().os() == egui::os::OperatingSystem::Mac {
+            "⌘."
+        } else {
+            "Ctrl+."
+        };
+        let button = button
+            .on_hover_text(format!("Show Code Actions ({shortcut})"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if button.hovered() {
+            ui.painter().rect_filled(rect, 4.0, BORDER);
+        }
+        for (offset, radius) in [((-2.0, -2.0), 6.0), ((5.0, 4.0), 3.5)] {
+            let center = anchor + vec2(offset.0, offset.1);
+            let arm = radius * 0.32;
+            let points = [
+                (0.0, -radius),
+                (arm, -arm),
+                (radius, 0.0),
+                (arm, arm),
+                (0.0, radius),
+                (-arm, arm),
+                (-radius, 0.0),
+                (-arm, -arm),
+            ];
+            ui.painter().add(egui::Shape::convex_polygon(
+                points
+                    .into_iter()
+                    .map(|(x, y)| center + vec2(x, y))
+                    .collect(),
+                Color32::from_rgb(255, 205, 63),
+                Stroke::NONE,
+            ));
+        }
+        let keyboard_open = std::mem::take(&mut self.open_rewrite);
+        let mut open = self.rewrite_scope.as_ref() == Some(&scope);
+        if keyboard_open {
+            open = true;
+        } else if button.clicked() {
+            open = !open;
+        }
+        let action = egui::Popup::new(
+            button.id.with("actions"),
+            ui.ctx().clone(),
+            rect,
+            ui.layer_id(),
+        )
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(panel().fill(BG))
+        .width(150.0)
+        .show(|ui| {
+            ui.set_min_width(150.0);
+            ui.label(RichText::new("Rewrite").color(MUTED).strong());
+            ui.add_space(5.0);
+            let modify = ui.add_sized([150.0, 25.0], egui::Button::new("Modify"));
+            self.rewrite_modify_button = Some(modify.id);
+            if modify.clicked() {
+                ui.close();
+                Some(true)
+            } else if ui
+                .add_sized([150.0, 25.0], egui::Button::new("Review"))
+                .clicked()
+            {
+                ui.close();
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .and_then(|result| result.inner);
+        self.rewrite_scope = open.then(|| scope.clone());
+        match action {
+            Some(true) => {
+                self.open_modify(scope, ui.ctx());
+                ui.ctx()
+                    .request_discard("Lay out and focus the Modify prompt");
+            }
+            Some(false) => {
+                if let Some((scope, selected)) = self.agent_scope(Some(scope)) {
+                    let mut request = self.agent_request(
+                        "remove fillers, pauses, retakes, and breaths".into(),
+                        scope,
+                        selected,
+                    );
+                    request.suggestions = self
+                        .session
+                        .pending_from(0)
+                        .map(|i| self.suggestions[i])
+                        .collect();
+                    self.run_agent(ui.ctx(), request, true);
+                } else {
+                    self.status =
+                        "Select at least one original transcript word for the agent.".into();
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn open_modify(&mut self, scope: Range<usize>, ctx: &Context) {
+        let mut goal = String::new();
+        let mut remaining = 1000;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Text(text) | egui::Event::Paste(text) = event {
+                    for ch in text.chars().filter(|ch| !ch.is_control()).take(remaining) {
+                        goal.push(ch);
+                        remaining -= 1;
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        self.rewrite_scope = None;
+        self.modify_scope = Some(scope);
+        self.prompt = Some(goal);
+        self.prompt_error = None;
+        self.focus_prompt = true;
     }
 
     fn display_cut(&self, cut: Cut) -> Cut {
@@ -2191,8 +3103,7 @@ impl Editor {
         }
         let cuts: Vec<_> = self.cuts().into_iter().map(|c| track.range(c)).collect();
         let focus = self
-            .session
-            .focus
+            .inline_suggestion()
             .map(|i| track.range(self.suggestions[i].cut));
         let center = self.token_anchor.unwrap_or_else(|| {
             focus
@@ -2368,7 +3279,7 @@ impl Editor {
         let duration = duration.max(0.001);
         let mid = rect.center().y;
         let cuts = self.timeline_cuts(false);
-        let focus = self.session.focus.map(|i| {
+        let focus = self.inline_suggestion().map(|i| {
             let cut = self.display_cut(self.suggestions[i].cut);
             Cut {
                 start: self.source_to_timeline(cut.start),
@@ -2406,20 +3317,73 @@ impl Editor {
         playing_word: Option<usize>,
         height: f32,
     ) -> Option<usize> {
+        let active_index = self.inline_suggestion();
+        let badge_index = active_index.or_else(|| {
+            self.suggestion_snoozed_until
+                .and(self.session.focus)
+                .filter(|_| self.typing.is_none())
+        });
+        let anchor = badge_index.and_then(|i| self.suggestion_anchor(self.suggestions[i]));
+        let jump = active_index.is_some() && self.jump_suggestion.take() == active_index;
+        let mut action = None;
+        self.suggestion_visible = None;
         let mut typing = self.typing.take();
         let cuts = self.timeline_cuts(false);
         let mut last = None;
         let mut click = None;
         let mut drag_start = None;
-        let mut focus = None;
+        let mut hover = None;
+        let moved = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerGone
+                )
+            })
+        });
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let mut over_controls = false;
+        let active = active_index.map(|i| {
+            let mut s = self.suggestions[i];
+            s.cut = self.display_cut(s.cut);
+            s
+        });
+        let active = active.filter(|_| !self.suggestion_collapsed);
+        let tail = active
+            .and_then(|s| {
+                self.transcript_sources
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(n, source)| {
+                        (!transcript::is_removed(&self.transcript_words[n], &cuts)
+                            && source.is_some_and(|i| transcript::is_cut(&self.words[i], &[s.cut])))
+                        .then_some(n)
+                    })
+            })
+            .or(anchor);
+        let mut suggestion_marker = None;
         let mut word_rects = Vec::with_capacity(self.transcript_words.len());
-        let selection = self.cursor.selection();
+        let selection = self
+            .modify_scope
+            .clone()
+            .or_else(|| self.cursor.selection());
+        let modify_at = self.modify_scope.as_ref().and_then(|range| {
+            range.clone().find(|&i| {
+                self.transcript_words
+                    .get(i)
+                    .is_some_and(|word| !transcript::is_removed(word, &cuts))
+            })
+        });
+        let mut modify_action = (false, false);
+        let mut modify_prompt = if modify_at.is_some() {
+            self.prompt.take()
+        } else {
+            None
+        };
+        let mut focus_prompt = self.focus_prompt;
         let caret_word = self.cursor.target(self.transcript_words.len());
         let reveal_caret = std::mem::take(&mut self.reveal_caret);
-        let mut pending = vec![false; self.suggestions.len()];
-        for &i in &self.pending_reviews {
-            pending[i] = true;
-        }
         egui::ScrollArea::vertical()
             .id_salt("transcript")
             .max_height(height)
@@ -2429,168 +3393,216 @@ impl Editor {
                 ..Default::default()
             })
             .show(ui, |ui| {
-                if self.transcript_words.is_empty()
-                    && let Some(typing) = &mut typing
-                {
-                    ui.horizontal(|ui| typing_field(ui, typing));
-                }
-                for (i, w) in self.transcript_words.iter().enumerate() {
-                    if last == Some(w.paragraph) {
-                        continue;
-                    }
-                    last = Some(w.paragraph);
-                    let group = self.transcript_words[i..]
-                        .iter()
-                        .take_while(|w| w.paragraph == last.unwrap());
-                    let paragraph = i..i + group.clone().count();
-                    if group.clone().all(|w| transcript::is_removed(w, &cuts))
-                        && !typing.as_ref().is_some_and(|typing| {
-                            paragraph.contains(&typing.visible.start)
-                                || typing.visible.start == paragraph.end && typing.trailing
-                        })
-                        && !self.suggestions.iter().enumerate().any(|(j, s)| {
-                            (self.session.decisions[j] == Decision::Accepted || pending[j])
-                                && paragraph
-                                    .clone()
-                                    .filter_map(|k| self.transcript_sources[k])
-                                    .any(|k| gap_tag_after(&self.words, k, s))
-                        })
-                    {
-                        continue;
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(5.0, 10.0);
-                        for (i, w) in (i..).zip(group) {
-                            if let Some(typing) = &mut typing
-                                && typing.visible.start == i
-                                && (!typing.trailing || !typing.visible.is_empty() || i == 0)
-                            {
-                                typing_field(ui, typing);
+                let gutter = ui.cursor().left();
+                ui.horizontal_top(|ui| {
+                    ui.add_space(62.0);
+                    ui.vertical(|ui| {
+                        if self.transcript_words.is_empty()
+                            && let Some(typing) = &mut typing
+                        {
+                            ui.horizontal(|ui| typing_field(ui, typing, &self.words));
+                        }
+                        for (i, w) in self.transcript_words.iter().enumerate() {
+                            if last == Some(w.paragraph) {
+                                continue;
                             }
-                            let source = self.transcript_sources[i].map(|i| &self.words[i]);
-                            let accepted = transcript::is_cut(w, &cuts);
-                            let removed = transcript::is_removed(w, &cuts);
-                            let overlaps = |s: &Suggestion| {
-                                source.is_some_and(|word| {
-                                    s.cut.overlaps(Cut {
-                                        start: word.start,
-                                        end: word.end,
-                                    })
+                            last = Some(w.paragraph);
+                            let group = self.transcript_words[i..]
+                                .iter()
+                                .take_while(|w| w.paragraph == last.unwrap());
+                            let paragraph = i..i + group.clone().count();
+                            if group.clone().all(|w| transcript::is_removed(w, &cuts))
+                                && !anchor.is_some_and(|i| paragraph.contains(&i))
+                                && !typing.as_ref().is_some_and(|typing| {
+                                    paragraph.contains(&typing.visible.start)
+                                        || typing.visible.start == paragraph.end && typing.trailing
                                 })
-                            };
-                            let focused = self
-                                .session
-                                .focus
-                                .is_some_and(|j| overlaps(&self.suggestions[j]));
-                            let ghost = focused
-                                || self
-                                    .pending_reviews
-                                    .iter()
-                                    .any(|&j| overlaps(&self.suggestions[j]));
-                            let selected =
-                                selection.as_ref().is_some_and(|range| range.contains(&i));
-                            let color = if accepted {
-                                MINT
-                            } else if ghost || selected {
-                                VIOLET
-                            } else {
-                                TEXT
-                            };
-                            if !removed {
-                                let mut label = RichText::new(&w.text).size(19.0).color(color);
-                                let pending = self.pending_span(w).is_some();
-                                if pending {
-                                    label =
-                                        label.underline().color(Color32::from_rgb(245, 186, 103));
-                                }
-                                if accepted
-                                    || ghost
-                                    || typing
-                                        .as_ref()
-                                        .is_some_and(|typing| typing.visible.contains(&i))
-                                {
-                                    label = label.strikethrough();
-                                }
-                                if playing_word == Some(i) {
-                                    label = label.color(BG).background_color(MINT);
-                                } else if focused || selected {
-                                    label = label.background_color(GHOST);
-                                }
-                                if audition_position
-                                    .is_some_and(|time| w.start <= time && time < w.end)
-                                {
-                                    label = label.underline();
-                                }
-                                let response = ui
-                                    .add(
-                                        egui::Label::new(label)
-                                            .extend()
-                                            .sense(Sense::click_and_drag()),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::Text);
-                                if pending {
-                                    response
-                                        .clone()
-                                        .on_hover_text("Pending infill · omitted from WAV export");
-                                }
-                                word_rects.push((i, response.rect));
-                                if response.clicked_by(egui::PointerButton::Primary) {
-                                    let after = response
-                                        .interact_pointer_pos()
-                                        .is_some_and(|p| p.x > response.rect.center().x);
-                                    click = Some((i, after));
-                                }
-                                if response.drag_started_by(egui::PointerButton::Primary) {
-                                    let after = ui
-                                        .input(|input| input.pointer.press_origin())
-                                        .is_some_and(|p| p.x > response.rect.center().x);
-                                    drag_start = Some(i + usize::from(after));
-                                }
-                            }
-                            if let Some(typing) = &mut typing
-                                && typing.visible.start == i + 1
-                                && typing.visible.is_empty()
-                                && (typing.trailing || i + 1 == self.transcript_words.len())
                             {
-                                typing_field(ui, typing);
+                                continue;
                             }
-                            for (j, s) in self.suggestions.iter().enumerate() {
-                                if self.transcript_sources[i]
-                                    .is_some_and(|source| gap_tag_after(&self.words, source, s))
-                                {
-                                    let state = self.session.decisions[j];
-                                    if state == Decision::Accepted || pending[j] {
-                                        let caption = if self.agent_edits.contains_key(&j) {
-                                            "agent"
-                                        } else if s.kind == Kind::Pause {
-                                            "pause"
-                                        } else {
-                                            "breath"
-                                        };
-                                        let tag = RichText::new(format!(
-                                            "  {caption} {:.1}s  ",
-                                            s.cut.duration()
-                                        ))
-                                        .size(11.0)
-                                        .color(if state == Decision::Accepted {
-                                            MINT
-                                        } else {
-                                            VIOLET
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(5.0, 10.0);
+                                for (i, w) in (i..).zip(group) {
+                                    if let Some(typing) = &mut typing
+                                        && typing.visible.start == i
+                                        && (!typing.trailing
+                                            || !typing.visible.is_empty()
+                                            || i == 0)
+                                    {
+                                        typing_field(ui, typing, &self.words);
+                                    }
+                                    if modify_at == Some(i)
+                                        && let Some(goal) = &mut modify_prompt
+                                    {
+                                        if i != paragraph.start {
+                                            ui.end_row();
+                                        }
+                                        modify_action = Self::modify_prompt(
+                                            ui,
+                                            goal,
+                                            &mut focus_prompt,
+                                            self.prompt_error,
+                                        );
+                                        ui.end_row();
+                                    }
+                                    let accepted = transcript::is_cut(w, &cuts);
+                                    let removed = transcript::is_removed(w, &cuts);
+                                    let source = self.transcript_sources[i];
+                                    let ghost = active.is_some_and(|s| {
+                                        source.is_some_and(|i| {
+                                            transcript::is_cut(&self.words[i], &[s.cut])
                                         })
-                                        .background_color(GHOST);
-                                        if ui
-                                            .add(egui::Label::new(tag).sense(Sense::click()))
-                                            .clicked()
-                                            && state == Decision::Pending
+                                    });
+                                    let selected =
+                                        selection.as_ref().is_some_and(|range| range.contains(&i));
+                                    let color = if ghost {
+                                        REMOVAL
+                                    } else if accepted {
+                                        MINT
+                                    } else if selected {
+                                        VIOLET
+                                    } else {
+                                        TEXT
+                                    };
+                                    if !removed {
+                                        let mut label =
+                                            RichText::new(&w.text).size(19.0).color(color);
+                                        let pending = self.pending_span(w).is_some();
+                                        if pending {
+                                            label = label
+                                                .underline()
+                                                .color(Color32::from_rgb(245, 186, 103));
+                                        }
+                                        if accepted
+                                            || ghost
+                                            || typing
+                                                .as_ref()
+                                                .is_some_and(|typing| typing.visible.contains(&i))
                                         {
-                                            focus = Some(j);
+                                            label = label.strikethrough();
+                                        }
+                                        if ghost {
+                                            label = label.background_color(REMOVAL_BG);
+                                        } else if playing_word == Some(i) {
+                                            label = label.color(BG).background_color(MINT);
+                                        } else if selected {
+                                            label = label.background_color(GHOST);
+                                        }
+                                        if audition_position
+                                            .is_some_and(|time| w.start <= time && time < w.end)
+                                        {
+                                            label = label.underline();
+                                        }
+                                        let response = ui
+                                            .add(
+                                                egui::Label::new(label)
+                                                    .extend()
+                                                    .sense(Sense::click_and_drag()),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::Text);
+                                        word_rects.push((i, response.rect));
+                                        if ui.is_rect_visible(response.rect)
+                                            && pointer.is_some_and(|pos| {
+                                                ui.clip_rect().contains(pos)
+                                                    && response.rect.contains(pos)
+                                            })
+                                        {
+                                            hover = Some(i);
+                                        }
+                                        if pending {
+                                            response.clone().on_hover_text(
+                                                "Pending infill · omitted from WAV export",
+                                            );
+                                        }
+                                        if response.clicked_by(egui::PointerButton::Primary) {
+                                            let after = response
+                                                .interact_pointer_pos()
+                                                .is_some_and(|p| p.x > response.rect.center().x);
+                                            click = Some((i, after));
+                                        }
+                                        if response.drag_started_by(egui::PointerButton::Primary) {
+                                            let after = ui
+                                                .input(|input| input.pointer.press_origin())
+                                                .is_some_and(|p| p.x > response.rect.center().x);
+                                            drag_start = Some(i + usize::from(after));
                                         }
                                     }
+                                    if let Some(typing) = &mut typing
+                                        && typing.visible.start == i + 1
+                                        && typing.visible.is_empty()
+                                        && (typing.trailing || i + 1 == self.transcript_words.len())
+                                    {
+                                        typing_field(ui, typing, &self.words);
+                                    }
+                                    if anchor == Some(i) {
+                                        let gap = active.filter(|s| {
+                                            source.is_some_and(|i| gap_tag_after(&self.words, i, s))
+                                        });
+                                        let marker = if let Some(s) = gap {
+                                            let label = match s.kind {
+                                                Kind::Pause => "pause",
+                                                Kind::Breath => "breath",
+                                                _ => "audio",
+                                            };
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "  {label} {:.1}s  ",
+                                                    s.cut.duration()
+                                                ))
+                                                .color(REMOVAL)
+                                                .background_color(REMOVAL_BG),
+                                            )
+                                            .rect
+                                        } else {
+                                            word_rects
+                                                .last()
+                                                .filter(|(index, _)| *index == i)
+                                                .map_or(ui.cursor(), |(_, rect)| *rect)
+                                        };
+                                        suggestion_marker = Some(marker);
+                                    }
+                                    if tail == Some(i)
+                                        && let Some(s) = active
+                                    {
+                                        ui.end_row();
+                                        if let Some(anchor) = anchor {
+                                            self.suggestion_preview(ui, s, anchor, i, &cuts);
+                                        }
+                                        ui.end_row();
+                                    }
                                 }
-                            }
+                            });
+                            ui.add_space(18.0);
                         }
                     });
-                    ui.add_space(18.0);
+                });
+                if let Some((marker, index)) = suggestion_marker.zip(badge_index) {
+                    if ui.clip_rect().contains_rect(marker) {
+                        self.suggestion_visible = active_index;
+                    }
+                    let hint = egui::Rect::from_center_size(
+                        pos2(gutter + 19.0, marker.center().y),
+                        vec2(38.0, 22.0),
+                    );
+                    if ui.is_rect_visible(hint) {
+                        over_controls |= pointer.is_some_and(|pos| hint.contains(pos));
+                        action = self.suggestion_badge(ui, hint, index);
+                    }
+                }
+                if typing.is_none()
+                    && self.prompt.is_none()
+                    && modify_prompt.is_none()
+                    && !self.agent_busy()
+                    && let Some(scope) = selection.clone()
+                    && let Some((_, rect)) = word_rects.iter().find(|(i, _)| scope.contains(i))
+                {
+                    if self.open_rewrite {
+                        ui.scroll_to_rect(*rect, None);
+                    }
+                    self.rewrite_menu(ui, pos2(gutter + 50.0, rect.center().y), scope);
+                } else {
+                    self.open_rewrite = false;
+                    self.rewrite_scope = None;
                 }
                 let caret_rect = caret_word
                     .and_then(|target| transcript::visible_rect(&word_rects, target.index));
@@ -2612,7 +3624,9 @@ impl Editor {
                         Stroke::new(1.5_f32, VIOLET),
                     );
                 }
-                if let Some((_, rect)) = playing_word
+                if jump && let Some(marker) = suggestion_marker {
+                    ui.scroll_to_rect(marker, Some(Align::Center));
+                } else if let Some((_, rect)) = playing_word
                     .or_else(|| caret_word.map(|target| target.index))
                     .and_then(|index| transcript::visible_rect(&word_rects, index))
                     && (reveal_caret
@@ -2623,16 +3637,35 @@ impl Editor {
             });
         self.typing = typing;
         self.word_rects = word_rects;
-        if let Some(j) = focus {
-            self.session.focus = Some(j);
-            self.token_anchor = None;
-            self.token_selection = None;
-            self.queue();
+        if moved
+            && action.is_none()
+            && !over_controls
+            && self.suggestion_menu.is_none()
+            && self.typing.is_none()
+            && self.prompt.is_none()
+            && self.cursor.selection().is_none()
+        {
+            self.watch_hover_suggestion(hover, ui.ctx());
+        }
+        if let Some(action) = action {
+            self.suggestion_action(action, ui.ctx());
+        }
+        if let Some(goal) = modify_prompt {
+            self.prompt = Some(goal);
+            self.focus_prompt = focus_prompt;
+        }
+        if modify_action.1 {
+            self.prompt = None;
+            self.modify_scope = None;
+            self.prompt_error = None;
+        } else if modify_action.0 {
+            self.submit_agent(ui.ctx());
         }
         let shift = ui.input(|input| input.modifiers.shift);
         if let Some(start) = drag_start {
             self.transport.lock().unwrap().scrub = None;
             self.cursor.place(start, shift);
+            self.watch_suggestion(None, true, ui.ctx());
             self.drag_selecting = true;
             self.token_selection = None;
             self.token_anchor = None;
@@ -2655,6 +3688,7 @@ impl Editor {
             self.token_selection = None;
             self.cursor
                 .place_with_affinity(i + usize::from(after), shift, after);
+            self.watch_caret_suggestion(ui.ctx());
             ui.ctx().request_repaint();
             if shift {
                 self.transport.lock().unwrap().scrub = None;
@@ -2679,7 +3713,7 @@ impl Editor {
             ui.add_space(12.0);
             ui.separator();
             ui.add_space(13.0);
-            if let Some(i) = self.session.focus {
+            if let Some(i) = self.inline_suggestion() {
                 let s = self.suggestions[i];
                 let agent = self.agent_edits.get(&i).map(|review| &review.edit);
                 ui.label(caption(format!("NEXT FIX  /  {:02}", i + 1), MUTED));
@@ -2719,7 +3753,7 @@ impl Editor {
                     )
                     .clicked()
                 {
-                    self.decide_suggestion(Decision::Accepted);
+                    self.decide_suggestion(Decision::Accepted, ui.ctx());
                 }
                 ui.add_space(5.0);
                 if ui
@@ -2729,7 +3763,7 @@ impl Editor {
                     )
                     .clicked()
                 {
-                    self.decide_suggestion(Decision::Skipped);
+                    self.decide_suggestion(Decision::Skipped, ui.ctx());
                 }
                 #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
                 if s.kind == Kind::Retake
@@ -2743,6 +3777,12 @@ impl Editor {
                 {
                     self.fish_infill(ui.ctx(), s.cut);
                 }
+            } else if self.suggestion_snoozed_until.is_some() {
+                if ui.button("Snoozed · Resume suggestions").clicked() {
+                    self.suggestion_action(SuggestionAction::Resume, ui.ctx());
+                }
+            } else if pending > 0 {
+                ui.label(RichText::new("Pause over the transcript for a suggestion.").color(MUTED));
             } else {
                 ui.label(
                     RichText::new("Queue complete")
@@ -2809,7 +3849,10 @@ impl eframe::App for Editor {
             self.fish = None;
         }
         let playback_word = self.follow_playback();
+        self.refresh_suggestion();
+        self.advance_suggestion(Self::suggestion_time(ctx), ctx);
         self.shortcuts(ctx);
+        self.suggestion_feedback_prompt(ctx);
         #[cfg(target_arch = "wasm32")]
         let speech_word = self.poll_speech(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -3187,7 +4230,24 @@ mod tests {
             start: 0.25,
             end: 0.75,
         };
-        editor.suggestions = kinds.iter().map(|&kind| Suggestion { kind, cut }).collect();
+        editor.suggestions = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| {
+                let shift = if kinds.len() == 4 && i == 3 {
+                    0.5
+                } else {
+                    i as f64 * 0.5
+                };
+                Suggestion {
+                    kind,
+                    cut: Cut {
+                        start: cut.start + shift,
+                        end: cut.end + shift,
+                    },
+                }
+            })
+            .collect();
         editor.session = Session::new(kinds.len());
         editor.detector_proposals = kinds
             .iter()
@@ -3201,12 +4261,28 @@ mod tests {
     }
 
     #[test]
+    fn shown_suggestion_survives_hovering_away_from_the_transcript() {
+        let mut editor = detector_reviews(&[Kind::Filler]);
+        let ctx = Context::default();
+        editor.watch_hover_suggestion(Some(0), &ctx);
+        editor.advance_suggestion(SUGGESTION_IDLE.as_secs_f64(), &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.watch_hover_suggestion(None, &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.watch_caret_suggestion(&ctx);
+        assert_eq!(editor.inline_suggestion(), None);
+    }
+
+    #[test]
     fn tab_ranking_uses_live_feedback_and_preserves_original_order_for_ties() {
         let mut editor = detector_reviews(&[Kind::Pause, Kind::Filler, Kind::Pause, Kind::Filler]);
+        let ctx = Context::default();
         assert_eq!(editor.pending_reviews, [0, 1, 2, 3]);
-        editor.decide(Decision::Accepted);
+        editor.decide(Decision::Accepted, &ctx);
         assert_eq!(editor.pending_reviews, [2, 1, 3]);
         assert_eq!(editor.session.focus, Some(2));
+        editor.advance_suggestion(SUGGESTION_DELAY.as_secs_f64(), &ctx);
+        editor.suggestion_ready = true;
         editor.previous_suggestion();
         assert_eq!(editor.session.focus, Some(3));
         editor.history(false);
@@ -3220,14 +4296,15 @@ mod tests {
     #[test]
     fn suppressed_reviews_stay_pending_and_return_on_undo() {
         let mut editor = detector_reviews(&[Kind::Breath; 6]);
+        let ctx = Context::default();
         for _ in 0..5 {
-            editor.decide(Decision::Skipped);
+            editor.decide(Decision::Skipped, &ctx);
         }
         assert!(editor.pending_reviews.is_empty());
         assert_eq!(editor.session.focus, None);
         assert_eq!(editor.session.decisions[5], Decision::Pending);
         assert!(editor.cuts().is_empty());
-        editor.decide(Decision::Accepted);
+        editor.decide(Decision::Accepted, &ctx);
         editor.history(false);
         assert_eq!(editor.pending_reviews, [4, 5]);
         assert_eq!(editor.session.focus, Some(4));
@@ -3251,6 +4328,65 @@ mod tests {
     }
 
     #[test]
+    fn explicit_review_shows_its_first_result_without_waiting_for_idle() {
+        let mut editor = detector_reviews(&[Kind::Filler, Kind::Pause]);
+        let ctx = Context::default();
+        editor.watch_suggestion(Some(0), true, &ctx);
+        editor.delay_suggestion(&ctx);
+        editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "Offline planner",
+            edits: vec![agent::Edit {
+                cut: editor.suggestions[1].cut,
+                reason: "test".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        assert_eq!(editor.inline_suggestion(), Some(1));
+        editor.advance_suggestion(SUGGESTION_IDLE.as_secs_f64(), &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(1));
+    }
+
+    #[test]
+    fn selecting_all_hides_an_explicit_review_without_rejecting_it() {
+        let mut editor = detector_reviews(&[Kind::Filler]);
+        editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "Offline planner",
+            edits: vec![agent::Edit {
+                cut: editor.suggestions[0].cut,
+                reason: "test".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        assert_eq!(editor.suggestion_spot, None);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        let ctx = Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: [(Key::A, Modifiers::COMMAND), (Key::Escape, Modifiers::NONE)]
+                    .into_iter()
+                    .map(|(key, modifiers)| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| editor.shortcuts(ctx),
+        );
+        assert_eq!(editor.inline_suggestion(), None);
+        assert_eq!(editor.session.decisions[0], Decision::Pending);
+    }
+
+    #[test]
     fn manual_cut_updates_the_model_even_without_pending_suggestions() {
         let mut editor = detector_reviews(&[]);
         let cut = Cut {
@@ -3259,7 +4395,7 @@ mod tests {
         };
         let edit = editor.feedback_edit(cut, Source::ManualTranscript, None, None);
         let before = editor.decision_model.score(&edit);
-        editor.manual_cut(cut, Source::ManualTranscript);
+        editor.manual_cut(cut, Source::ManualTranscript, &Context::default());
         let after = editor.decision_model.score(&edit);
         assert!(after > before);
         assert_eq!(editor.session.focus, None);
@@ -3337,7 +4473,7 @@ mod tests {
         editor.choose_codec(Codec::SpeechTokenizer);
         assert!(editor.agent_edits.contains_key(&1));
         editor.session.focus = Some(1);
-        editor.decide_suggestion(Decision::Accepted);
+        editor.decide_suggestion(Decision::Accepted, &Context::default());
         let [cut] = editor.cuts()[..] else {
             panic!("expected one accepted cut")
         };
@@ -3368,7 +4504,7 @@ mod tests {
         editor.session = Session::new(1);
         editor.detector_proposals.push(0);
         editor.begin_typing("draft".into());
-        editor.decide_suggestion(Decision::Skipped);
+        editor.decide_suggestion(Decision::Skipped, &Context::default());
         assert_eq!(editor.session.decisions[0], Decision::Skipped);
         assert_eq!(editor.typing.as_ref().unwrap().text, "draft");
         assert!(editor.session.typing.is_empty());
@@ -3385,9 +4521,67 @@ mod tests {
         editor.begin_typing("draft".into());
         let ctx = Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| editor.transcript(ui, None, None, 300.0));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.transcript(ui, None, None, 300.0);
+            });
         });
         assert!(ctx.memory(|memory| memory.focused().is_some()));
+    }
+
+    #[test]
+    fn typing_from_a_closed_draft_preserves_key_order_even_with_old_widget_state() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place_with_affinity(3, false, true);
+        let ctx = Context::default();
+        let mut frame = |events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    editor.shortcuts(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        editor.transcript(ui, None, None, 300.0);
+                    });
+                },
+            );
+            editor.typing.as_ref().map(|typing| typing.text.clone())
+        };
+        assert_eq!(
+            frame(vec![egui::Event::Text("old".into())]).as_deref(),
+            Some("old")
+        );
+        let key = |key| {
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect()
+        };
+        frame(key(Key::Home));
+        assert_eq!(frame(key(Key::Escape)), None);
+        for (letter, expected) in [("m", "m"), ("a", "ma"), ("y", "may")] {
+            assert_eq!(
+                frame(vec![egui::Event::Text(letter.into())]).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(frame(key(Key::Escape)), None);
+        assert_eq!(
+            frame(
+                ["M", "a", "y"]
+                    .map(|ch| egui::Event::Text(ch.into()))
+                    .to_vec()
+            )
+            .as_deref(),
+            Some("May")
+        );
     }
 
     #[test]
@@ -3425,6 +4619,387 @@ mod tests {
             editor.prompt_error,
             Some("Select at least one original transcript word for the agent.")
         );
+    }
+
+    #[test]
+    fn inline_review_waits_after_edits_and_revalidates_pending_suggestions() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.suggestions = editor
+            .words
+            .iter()
+            .map(|word| Suggestion {
+                cut: Cut {
+                    start: word.start,
+                    end: word.end,
+                },
+                kind: Kind::Filler,
+            })
+            .collect();
+        editor.session = Session::new(editor.suggestions.len());
+        editor.detector_proposals = vec![0; editor.suggestions.len()];
+        let ctx = Context::default();
+        editor.refresh_suggestion();
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.watch_suggestion(Some(2), false, &ctx);
+        editor.advance_suggestion(0.9, &ctx);
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.advance_suggestion(1.0, &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(2));
+        editor.watch_suggestion(None, false, &ctx);
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.cursor.place(0, false);
+        editor.watch_caret_suggestion(&ctx);
+        editor.advance_suggestion(1.0, &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        editor.suggestion_visible = Some(0);
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        let next = editor.session.focus.unwrap();
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.decide(Decision::Accepted, &ctx);
+        assert_eq!(editor.session.decisions[next], Decision::Pending);
+
+        editor.advance_suggestion(SUGGESTION_DELAY.as_secs_f64(), &ctx);
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.advance_suggestion(1.0, &ctx);
+        let near = editor.inline_suggestion().unwrap();
+        editor.manual_cut(editor.suggestions[near].cut, Source::ManualTranscript, &ctx);
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.advance_suggestion(1.0, &ctx);
+        assert!(
+            editor
+                .inline_suggestion()
+                .is_some_and(|index| index != near)
+        );
+        editor.history(false);
+        editor.previous_suggestion();
+        assert_eq!(editor.inline_suggestion(), Some(near));
+        editor.begin_typing("new".into());
+        assert_eq!(editor.inline_suggestion(), None);
+    }
+
+    #[test]
+    fn rewrite_shortcut_requires_the_platform_command_modifier() {
+        for (modifiers, expected) in [
+            (Modifiers::COMMAND, Some((Shortcut::Rewrite, false))),
+            (Modifiers::NONE, None),
+            (Modifiers::COMMAND.plus(Modifiers::SHIFT), None),
+        ] {
+            assert_eq!(
+                Shortcut::from_event(&egui::Event::Key {
+                    key: Key::Period,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn modify_receives_text_arriving_in_the_same_frame_as_the_click() {
+        let ctx = Context::default();
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place(0, false);
+        editor.cursor.place(1, true);
+        editor.open_rewrite = true;
+        let mut frame = |events| {
+            let output = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    editor.shortcuts(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        editor.transcript(ui, None, None, 300.0);
+                    });
+                },
+            );
+            (
+                editor
+                    .rewrite_modify_button
+                    .and_then(|id| ctx.read_response(id))
+                    .map(|response| response.rect.center()),
+                editor.prompt.clone(),
+                editor.typing.is_some(),
+                output.platform_output.ime.is_some(),
+            )
+        };
+        frame(vec![]);
+        let (button, _, _, _) = frame(vec![]);
+        let pos = button.unwrap();
+        let mouse = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), mouse(true)]);
+        let (_, prompt, typing, ime) = frame(vec![mouse(false), egui::Event::Text("T".into())]);
+        assert_eq!(prompt.as_deref(), Some("T"));
+        assert!(!typing);
+        assert!(ime);
+        let (_, prompt, _, _) = frame(vec![egui::Event::Text("ighten".into())]);
+        assert_eq!(prompt.as_deref(), Some("Tighten"));
+    }
+
+    #[test]
+    fn modify_publishes_ime_in_the_click_frame_when_opened_during_layout() {
+        let ctx = Context::default();
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place(0, false);
+        editor.cursor.place(1, true);
+        editor.open_rewrite = true;
+        let mut frame = |events| {
+            let output = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        editor.transcript(ui, None, None, 300.0);
+                    });
+                },
+            );
+            (
+                editor.rewrite_modify_button,
+                editor.prompt.clone(),
+                output.platform_output.ime,
+            )
+        };
+        frame(vec![]);
+        let (button, _, _) = frame(vec![]);
+        let pos = ctx.read_response(button.unwrap()).unwrap().rect.center();
+        let mouse = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), mouse(true)]);
+        let (_, prompt, ime) = frame(vec![mouse(false)]);
+        assert_eq!(prompt.as_deref(), Some(""));
+        assert!(
+            ime.is_some(),
+            "the web text agent needs IME output before the click returns"
+        );
+        let (_, prompt, _) = frame(vec![egui::Event::Text("Tighten".into())]);
+        assert_eq!(prompt.as_deref(), Some("Tighten"));
+    }
+
+    #[test]
+    fn staged_deletion_does_not_open_rewrite_for_its_previous_selection() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place(2, false);
+        editor.cursor.place(3, true);
+        editor.stage_typing(2..3, false, String::new());
+        editor.open_rewrite = true;
+        let ctx = Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.transcript(ui, None, None, 300.0);
+            });
+        });
+        assert!(editor.rewrite_scope.is_none());
+        assert!(!editor.open_rewrite);
+        assert!(editor.prompt.is_none());
+    }
+
+    #[test]
+    fn undoing_a_typed_edit_returns_tab_to_the_visible_suggestion() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.suggestions.push(Suggestion {
+            kind: Kind::Filler,
+            cut: Cut {
+                start: 2.25,
+                end: 2.75,
+            },
+        });
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(0);
+        let ctx = Context::default();
+        editor.begin_typing("draft".into());
+        editor.decide(Decision::Accepted, &ctx);
+        editor.history(false);
+        editor.watch_suggestion(Some(2), true, &ctx);
+        editor.advance_suggestion(1.0, &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.history(true);
+        assert_eq!(editor.session.typing[0], Decision::Accepted);
+        editor.history(false);
+        editor.decide(Decision::Accepted, &ctx);
+        assert_eq!(editor.session.decisions[0], Decision::Accepted);
+        assert_eq!(editor.session.typing[0], Decision::Pending);
+    }
+
+    #[test]
+    fn gutter_jumps_before_accepting_and_snooze_blocks_decisions() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.suggestions.push(Suggestion {
+            kind: Kind::Filler,
+            cut: Cut {
+                start: 2.25,
+                end: 2.75,
+            },
+        });
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(0);
+        let ctx = Context::default();
+        editor.suggestion_ready = true;
+        editor.token_anchor = Some(0.25);
+        editor.token_selection = Some((1, 3));
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        assert_eq!(editor.cursor.caret, 2);
+        assert_eq!(editor.token_anchor, None);
+        assert_eq!(editor.token_selection, None);
+        assert_eq!(editor.jump_suggestion, Some(0));
+        assert_eq!(editor.session.decisions[0], Decision::Pending);
+        editor.suggestion_action(SuggestionAction::Snooze, &ctx);
+        editor.decide_suggestion(Decision::Skipped, &ctx);
+        assert_eq!(editor.session.decisions[0], Decision::Pending);
+        editor.advance_suggestion(SUGGESTION_SNOOZE.as_secs_f64(), &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.suggestion_visible = Some(0);
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        assert_eq!(editor.session.decisions[0], Decision::Accepted);
+    }
+
+    #[test]
+    fn gutter_badge_paints_icons_without_font_glyphs() {
+        let mut editor = editor_with_wrapped_transcript();
+        let ctx = Context::default();
+        for (snoozed, strokes, text) in [(false, 4, vec!["Tab"]), (true, 2, vec![])] {
+            editor.suggestion_snoozed_until = snoozed.then_some(5.0);
+            let frame = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::hover());
+                    editor.suggestion_badge(ui, rect, 0);
+                });
+            });
+            let mut painted_text = Vec::new();
+            let mut line_count = 0;
+            for shape in &frame.shapes {
+                match &shape.shape {
+                    egui::Shape::Text(shape) => painted_text.push(shape.galley.text()),
+                    egui::Shape::LineSegment { .. } => line_count += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!(painted_text, text);
+            assert_eq!(line_count, strokes);
+        }
+    }
+
+    #[test]
+    fn feedback_keeps_original_proposal_after_accepting_or_reopening() {
+        let mut editor = editor_with_wrapped_transcript();
+        let ctx = Context::default();
+        editor.suggestions.push(Suggestion {
+            kind: Kind::Filler,
+            cut: Cut {
+                start: 0.25,
+                end: 0.75,
+            },
+        });
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(9);
+        editor.suggestion_ready = true;
+        editor.suggestion_action(SuggestionAction::Feedback, &ctx);
+        editor.decide_suggestion(Decision::Accepted, &ctx);
+        editor.history(false);
+        editor.detector_proposals[0] = 10;
+        editor.suggestion_ready = true;
+        editor.suggestion_action(SuggestionAction::Feedback, &ctx);
+        assert_eq!(editor.suggestion_feedback.as_ref().unwrap().proposal_id, 9);
+    }
+
+    #[test]
+    fn pause_after_a_cut_jumps_to_the_next_visible_word_before_accepting() {
+        let mut editor = editor_with_wrapped_transcript();
+        let ctx = Context::default();
+        let pause = Suggestion {
+            kind: Kind::Pause,
+            cut: Cut {
+                start: 0.8,
+                end: 1.2,
+            },
+        };
+        editor.suggestions.push(pause);
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(0);
+        assert_eq!(editor.suggestion_anchor(pause), Some(0));
+        editor.session.add_manual(Cut {
+            start: 0.25,
+            end: 0.75,
+        });
+        editor.refresh_suggestion();
+        assert_eq!(editor.suggestion_anchor(pause), Some(1));
+        editor.suggestion_ready = true;
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        assert_eq!(editor.cursor.caret, 1);
+        assert_eq!(editor.session.decisions[0], Decision::Pending);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.transcript(ui, None, None, 300.0);
+            });
+        });
+        assert_eq!(editor.suggestion_visible, Some(0));
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        assert_eq!(editor.session.decisions[0], Decision::Accepted);
+    }
+
+    #[test]
+    fn suggestion_preview_uses_the_affected_sentence() {
+        let words = ["First.", "Then", "um,", "go!", "Another."]
+            .into_iter()
+            .map(|text| Word {
+                text: text.into(),
+                start: 0.0,
+                end: 0.0,
+                paragraph: 0,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sentence_range(&words, 2, 2), 1..4);
+        assert_eq!(sentence_range(&words, 2, 4), 1..5);
+    }
+
+    #[test]
+    fn prediction_prefers_transcript_context_and_never_crosses_paragraphs() {
+        let words = [
+            "I", "heard", "birds", "here", "They", "heard", "bells", "too",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| Word {
+            text: text.into(),
+            start: i as f64,
+            end: i as f64 + 0.5,
+            paragraph: i / 4,
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(
+            predict_suffix(&words, "They heard ").as_deref(),
+            Some("bells too")
+        );
+        assert_eq!(
+            predict_suffix(&words, "I heard b").as_deref(),
+            Some("irds here")
+        );
+        assert_eq!(predict_suffix(&words, "here "), None);
+        assert_eq!(predict_suffix(&words, "unseen "), None);
+    }
+
+    #[test]
+    fn ghost_completion_fits_without_accepting_hidden_or_partial_words() {
+        let fits = |limit| move |text: &str| text.chars().count() <= limit;
+        assert_eq!(fitting_completion(" birds flew", fits(9)), Some(" birds"));
+        assert_eq!(fitting_completion("irds flew", fits(5)), Some("irds"));
+        assert_eq!(fitting_completion(" birds flew", fits(5)), None);
+        assert_eq!(fitting_completion(" 鳥 flew", fits(2)), Some(" 鳥"));
     }
 
     #[test]
@@ -3556,6 +5131,7 @@ mod tests {
 
     #[test]
     fn undo_redo_through_a_codec_change_keeps_the_agent_cut_review() {
+        let ctx = Context::default();
         for decision in [Decision::Accepted, Decision::Skipped] {
             let mut editor = editor_with_wrapped_transcript();
             editor.begin_typing("pending".into());
@@ -3578,7 +5154,7 @@ mod tests {
             }));
             let index = editor.session.focus.unwrap();
             let proposal_id = editor.agent_edits[&index].proposal_id;
-            editor.decide_suggestion(Decision::Accepted);
+            editor.decide_suggestion(Decision::Accepted, &ctx);
             editor.history(false);
             editor.history(false);
             assert_eq!(editor.effective_codec(), Codec::SpeechTokenizer);
@@ -3590,12 +5166,12 @@ mod tests {
             editor.history(false);
             assert_eq!(editor.session.focus, Some(index));
             assert_eq!(editor.agent_edits[&index].proposal_id, proposal_id);
-            editor.decide_suggestion(decision);
+            editor.decide_suggestion(decision, &ctx);
             assert_eq!(editor.session.decisions[index], decision);
 
             editor.history(false);
             editor.agent_edits.remove(&index);
-            editor.decide_suggestion(decision);
+            editor.decide_suggestion(decision, &ctx);
             assert_eq!(editor.session.decisions[index], Decision::Skipped);
             assert_eq!(editor.session.focus, None);
         }
@@ -3612,7 +5188,7 @@ mod tests {
         assert!(editor.restoring_codec);
         editor.cursor.place(0, false);
         editor.cursor.place(1, true);
-        editor.manual(false, true);
+        editor.manual(false, true, &Context::default());
         editor.decide_typing(Decision::Accepted);
         assert!(editor.timeline.is_none());
         assert!(editor.codec_busy);

@@ -32,6 +32,12 @@ test("save uses the platform shortcut without extra modifiers", () => {
   assert.equal(editorShortcut({ key: "s", ctrlKey: true, metaKey: true }, true, false), null);
 });
 
+test("Rewrite uses the platform command-period shortcut", () => {
+  assert.equal(editorShortcut({ key: ".", ctrlKey: true }, false, false), "rewrite");
+  assert.equal(editorShortcut({ key: ".", metaKey: true }, false, true), "rewrite");
+  assert.equal(editorShortcut({ key: "." }, false, false), null);
+});
+
 test("transcript drafts take plain Tab and Escape and accept printable text", () => {
   assert.equal(typingShortcut({ key: "Tab" }, true, false), "applyTyping");
   assert.equal(typingShortcut({ key: "Escape" }, false, true), "skipTyping");
