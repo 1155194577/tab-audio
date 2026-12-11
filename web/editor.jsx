@@ -116,16 +116,22 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
   const pointerDown = (event) => {
     const word = atWord(event.target, event.clientX);
     if (!word || event.button !== 0 || pointer.current) return;
+    const touch = event.pointerType === "touch";
+    pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey, touch };
+    if (touch) return;
     event.preventDefault();
     root.current.focus({ preventScroll: true });
     root.current.setPointerCapture(event.pointerId);
-    pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey };
     onDragState(true);
   };
   const pointerMove = (event) => {
     const start = pointer.current;
     if (!start || start.id !== event.pointerId) return;
-    if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) return;
+    if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < (start.touch ? 8 : 4)) return;
+    if (start.touch) {
+      start.moved = true;
+      return;
+    }
     const { clientX, clientY } = event;
     let word = atWord(document.elementFromPoint(clientX, clientY), clientX);
     if (!word) {
@@ -155,8 +161,11 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     const start = pointer.current;
     if (!start || start.id !== event.pointerId) return;
     pointer.current = null;
-    onDragState(false);
-    if (click && !start.moved) onPlaceWord(start.index, start.after, start.extend, true);
+    if (!start.touch) onDragState(false);
+    if (click && !start.moved) {
+      if (start.touch) root.current.focus({ preventScroll: true });
+      onPlaceWord(start.index, start.after, start.extend, true);
+    }
   };
 
   return (
@@ -202,7 +211,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
                   <Box component="span" key={index} sx={{ whiteSpace: "normal" }}>
                     <Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
                       data-caret={marker ? (caret.after ? "after" : "before") : undefined} sx={(theme) => ({
-                      position: "relative", display: "inline-block", cursor: "text", touchAction: "none", px: 0.2,
+                      position: "relative", display: "inline-block", cursor: "text", px: 0.2,
                       borderRadius: 0.25,
                       color: spoken ? "success.contrastText" : cut ? "text.secondary" : ghost ? "primary.main" : "text.primary",
                       bgcolor: spoken ? "success.main" : selected || focused ? alpha(theme.palette.primary.main, selected ? 0.28 : 0.16) : "transparent",
