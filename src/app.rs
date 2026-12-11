@@ -1483,6 +1483,16 @@ impl Editor {
         })
     }
 
+    fn preview_clicked_word(&mut self, index: usize) {
+        let target = transcript::CaretWord {
+            index,
+            after: false,
+        };
+        if !self.try_scrub_word(target, &self.timeline_cuts(false)) {
+            self.seek(self.transcript_words[index].start);
+        }
+    }
+
     fn try_scrub_word(&mut self, target: transcript::CaretWord, cuts: &[Cut]) -> bool {
         if !self.can_preview() || !self.ensure_playback() {
             return false;
@@ -2753,14 +2763,8 @@ impl eframe::App for Editor {
                                         .or(preview_word)
                                         .or(playback_word.filter(|_| playing && !auditioning)),
                                     (bottom - 65.0).max(70.0),
-                                ) && !self.try_scrub_word(
-                                    transcript::CaretWord {
-                                        index,
-                                        after: false,
-                                    },
-                                    &self.timeline_cuts(false),
                                 ) {
-                                    self.seek(self.transcript_words[index].start);
+                                    self.preview_clicked_word(index);
                                 }
                             });
                         },

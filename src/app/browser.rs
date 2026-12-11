@@ -200,17 +200,17 @@ impl BrowserEditor {
         self.editor.drag_selecting = dragging;
     }
 
-    pub fn place_word(&mut self, index: usize, after: bool, extend: bool, seek: bool) {
+    pub fn place_word(&mut self, index: usize, after: bool, extend: bool, preview: bool) {
         let e = &mut self.editor;
-        let Some(word) = e.transcript_words.get(index) else {
+        if index >= e.transcript_words.len() {
             return;
-        };
+        }
         e.token_anchor = e.transcript_sources[index].map(|source| e.words[source].start);
         e.token_selection = None;
         e.cursor
             .place_with_affinity(index + usize::from(after), extend, after);
-        if seek && !extend {
-            e.seek(word.start);
+        if preview && !extend {
+            e.preview_clicked_word(index);
         } else {
             e.transport.lock().unwrap().scrub = None;
         }
