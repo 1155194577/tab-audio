@@ -212,7 +212,9 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
         <Divider sx={{ mt: visible.length === 0 ? 2 : 0 }} />
         <Box ref={root} tabIndex={0} aria-label="Transcript editor" role="group"
           onFocus={(event) => {
-            if (event.target === event.currentTarget && !draft) typingInput.current?.focus({ preventScroll: true });
+            if (event.target === event.currentTarget && !draft && event.relatedTarget !== typingInput.current) {
+              typingInput.current?.focus({ preventScroll: true });
+            }
           }}
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
           onPointerCancel={endPointer} onLostPointerCapture={endPointer}
