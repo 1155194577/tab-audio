@@ -31,7 +31,7 @@ export function alignTranscript(words, text, reference = words) {
     return /^[\r\n]/.test(text) ? { ...span, newline: true } : { ...span, text };
   });
   const covered = new Uint8Array(tokens.length);
-  for (const leadingPunctuation of [true, false]) {
+  for (const [multiline, leadingPunctuation] of [[false, true], [false, false], [true, true], [true, false]]) {
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i];
       if (covered[i] || unspokenToken.test(token.text ?? "") !== leadingPunctuation) continue;
@@ -41,7 +41,8 @@ export function alignTranscript(words, text, reference = words) {
       let next;
       for (const candidate of candidates) {
         const end = token.start + candidate.length;
-        if ((longest && candidate.length <= longest.length) || !text.startsWith(candidate, token.start) ||
+        if (candidate.includes("\n") !== multiline ||
+            (longest && candidate.length <= longest.length) || !text.startsWith(candidate, token.start) ||
             (end !== text.length && !/\s/.test(text[end]))) continue;
         let j = i + 1;
         while (!covered[j] && tokens[j]?.start < end) j++;
@@ -61,12 +62,29 @@ export function alignTranscript(words, text, reference = words) {
   const available = new Set(words.map((word) => word.source));
   const sourceKeys = reference.map((word) => wordKey(word.text));
   const targetKeys = target.map((token) => wordKey(token.text));
+  const sourceForms = new Map();
+  const targetCounts = new Map();
+  sourceKeys.forEach((key, i) => {
+    if (!sourceForms.has(key)) sourceForms.set(key, { count: 0, texts: new Set() });
+    const forms = sourceForms.get(key);
+    forms.count++;
+    forms.texts.add(reference[i].text);
+  });
+  for (const key of targetKeys) targetCounts.set(key, (targetCounts.get(key) ?? 0) + 1);
   const used = new Set();
   const matched = new Set();
   let sourceIndex = 0;
   let targetIndex = 0;
   // Bound the diff cost for large replacements; unmatched tokens still reuse source clips.
-  const changes = diffArrays(sourceKeys, targetKeys, { maxEditLength: 1024 }) ?? [];
+  const changes = diffArrays(reference.map(({ text }, i) => ({ text, key: sourceKeys[i] })),
+    target.map(({ text }, i) => ({ text, key: targetKeys[i] })), {
+      maxEditLength: 1024,
+      comparator: (source, target) => {
+        if (source.key !== target.key) return false;
+        const forms = sourceForms.get(source.key);
+        return source.text === target.text || forms.count <= targetCounts.get(target.key) || !forms.texts.has(target.text);
+      },
+    }) ?? [];
   for (const { count, added, removed } of changes) {
     if (added) targetIndex += count;
     else if (removed) sourceIndex += count;
