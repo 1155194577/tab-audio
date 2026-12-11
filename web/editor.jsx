@@ -275,7 +275,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
           </Stack>
         </Stack>
         {visible.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
-          Click a word to seek. Type or paste to edit, or press Delete to propose a cut.
+          Click a word to play it. Type or paste to edit, or press Delete to propose a cut.
         </Typography>}
         {draft && <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
           <Button size="small" variant="contained" onClick={() => onDecideTyping("applyTyping")}>Apply edit · Tab</Button>

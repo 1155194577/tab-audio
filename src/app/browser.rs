@@ -67,6 +67,10 @@ impl BrowserEditor {
         let draft = e.typing.as_ref().map(|typing| {
             json!({ "range": typing.visible, "trailing": typing.trailing, "text": typing.text })
         });
+        let mut pending = vec![false; e.suggestions.len()];
+        for &index in &e.pending_reviews {
+            pending[index] = true;
+        }
         let suggestions: Vec<_> = e
             .suggestions
             .iter()
@@ -105,7 +109,8 @@ impl BrowserEditor {
                     "warning": agent.and_then(|edit| edit.warning),
                     "anchor": anchor, "preview": preview,
                     "decision": match decision {
-                        Decision::Pending => "pending",
+                        Decision::Pending if pending[i] => "pending",
+                        Decision::Pending => "suppressed",
                         Decision::Accepted => "accepted",
                         Decision::Skipped => "skipped",
                     },
@@ -175,7 +180,9 @@ impl BrowserEditor {
             "cancelFeedback" => e.suggestion_feedback = None,
             "snooze" => e.suggestion_action(SuggestionAction::Snooze, &self.ctx),
             "applyTyping" => {
-                e.decide_typing(Decision::Accepted);
+                if e.decide_typing(Decision::Accepted) {
+                    e.delay_suggestion(&self.ctx);
+                }
             }
             "skipTyping" => {
                 e.decide_typing(Decision::Skipped);
@@ -226,17 +233,17 @@ impl BrowserEditor {
         self.editor.drag_selecting = dragging;
     }
 
-    pub fn place_word(&mut self, index: usize, after: bool, extend: bool, seek: bool) {
+    pub fn place_word(&mut self, index: usize, after: bool, extend: bool, preview: bool) {
         let e = &mut self.editor;
-        let Some(word) = e.transcript_words.get(index) else {
+        if index >= e.transcript_words.len() {
             return;
-        };
+        }
         e.token_anchor = e.transcript_sources[index].map(|source| e.words[source].start);
         e.token_selection = None;
         e.cursor
             .place_with_affinity(index + usize::from(after), extend, after);
-        if seek && !extend {
-            e.seek(word.start);
+        if preview && !extend {
+            e.preview_clicked_word(index);
         } else {
             e.transport.lock().unwrap().scrub = None;
         }
@@ -267,7 +274,7 @@ impl BrowserEditor {
 
     pub fn focus_suggestion(&mut self, index: usize) {
         let e = &mut self.editor;
-        if e.session.decisions.get(index) == Some(&Decision::Pending) {
+        if e.pending_reviews.contains(&index) {
             e.session.focus = Some(index);
             if let Some(anchor) = e.suggestion_anchor(e.suggestions[index]) {
                 e.cursor.place(anchor, false);
