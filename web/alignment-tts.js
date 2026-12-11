@@ -32,7 +32,11 @@ export function ttsText(words) {
     if (!/[a-z0-9]/i.test(spoken) || /[^a-z0-9\s\p{P}\p{S}]/iu.test(spoken)) {
       throw new Error("Local speech synthesis supports English text only");
     }
-    return spoken.replace(/[^a-z0-9\s'.,-]/gi, "");
+    return spoken
+      .replace(/\b(\d{1,2}):([0-5]\d)\b/g, (_, hour, minute) =>
+        minute === "00" ? `${hour} o'clock` : `${hour} ${minute[0] === "0" ? `oh ${minute[1]}` : minute}`)
+      .replace(/(\d)%/g, "$1 percent")
+      .replace(/[^a-z0-9\s'.,-]/gi, "");
   });
 }
 

@@ -23,6 +23,11 @@ test("local alignment skips quiet steady hum at both recording edges", () => {
   assert.ok(Math.abs(last.end - 1.6) <= 0.02, `last word ends at ${last.end}`);
 });
 
+test("speech synthesis expands clock times and percentages without splitting transcript words", () => {
+  const words = ["Meet", "10:00", "at", "9:05,", "or", "12:30.", "50%", "2.5%."].map(text => ({ text }));
+  assert.deepEqual(ttsText(words), ["Meet", "10 o'clock", "at", "9 oh 5,", "or", "12 30.", "50 percent", "2.5 percent."]);
+});
+
 test("local synthesis aligns the diary fixture to its known word boundaries", async (t) => {
   const read = (path) => readFile(new URL(path, import.meta.url));
   const [wave, timedWords, wasm] = await Promise.all([
