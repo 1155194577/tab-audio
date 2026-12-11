@@ -60,6 +60,12 @@ async function api(path, method = "GET") {
   return { ok: response.ok, status: response.status, body };
 }
 
+export async function mcpKey(method) {
+  const result = await api("/api/mcp/key", method);
+  if (!result.ok) throw new Error("Could not manage the MCP key. Try again.");
+  return result.body;
+}
+
 export function useAccount(confirmNavigation) {
   const [user, setUser] = useState(null);
   const [usage, setUsage] = useState(null);

@@ -7,7 +7,7 @@
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/mcp"]
   },
   "d1_databases": [
     {
@@ -15,5 +15,11 @@
       "database_name": "tab-audio-accounts",
       "database_id": "3395c535-3c3d-4a71-ba51-754f972d9c1d"
     }
-  ]
+  ],
+  "r2_buckets": [{ "binding": "VOICE", "bucket_name": "tab-audio-voice" }],
+  "ai": { "binding": "AI" },
+  "queues": {
+    "producers": [{ "binding": "VOICE_JOBS", "queue": "tab-audio-voice-jobs" }],
+    "consumers": [{ "queue": "tab-audio-voice-jobs", "max_batch_size": 1, "max_retries": 3 }]
+  }
 }
