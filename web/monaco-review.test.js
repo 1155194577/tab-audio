@@ -56,3 +56,19 @@ test("moving the caret closes the gutter menu and allows another proposal", (t) 
   t.mock.timers.tick(1000);
   assert.deepEqual(proposals, [0, null, 0]);
 });
+
+test("a proposal stays available when the pointer moves to the side queue", (t) => {
+  const { editor, events, proposals } = reviewEditor(t);
+  const hover = (column) => events.onMouseMove({ target: { type: 1, position: { column } } });
+  hover(2);
+  events.onMouseLeave();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(proposals, []);
+
+  hover(2);
+  t.mock.timers.tick(1000);
+  hover(3);
+  events.onMouseLeave();
+  assert.ok(editor.pill);
+  assert.deepEqual(proposals, [0]);
+});

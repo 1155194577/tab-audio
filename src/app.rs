@@ -1068,6 +1068,12 @@ impl Editor {
         self.watch_suggestion(spot, true, ctx);
     }
 
+    fn watch_hover_suggestion(&mut self, spot: Option<usize>, ctx: &Context) {
+        if self.inline_suggestion().is_none() {
+            self.watch_suggestion(spot, false, ctx);
+        }
+    }
+
     fn delay_suggestion(&mut self, ctx: &Context) {
         self.suggestion_after = Some(Self::suggestion_time(ctx) + SUGGESTION_DELAY.as_secs_f64());
         ctx.request_repaint_after(SUGGESTION_DELAY);
@@ -3623,7 +3629,7 @@ impl Editor {
             && self.prompt.is_none()
             && self.cursor.selection().is_none()
         {
-            self.watch_suggestion(hover, false, ui.ctx());
+            self.watch_hover_suggestion(hover, ui.ctx());
         }
         if let Some(action) = action {
             self.suggestion_action(action, ui.ctx());
@@ -4185,6 +4191,19 @@ mod tests {
             .collect();
         editor.refresh_reviews();
         editor
+    }
+
+    #[test]
+    fn shown_suggestion_survives_hovering_away_from_the_transcript() {
+        let mut editor = detector_reviews(&[Kind::Filler]);
+        let ctx = Context::default();
+        editor.watch_hover_suggestion(Some(0), &ctx);
+        editor.advance_suggestion(SUGGESTION_IDLE.as_secs_f64(), &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.watch_hover_suggestion(None, &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.watch_caret_suggestion(&ctx);
+        assert_eq!(editor.inline_suggestion(), None);
     }
 
     #[test]

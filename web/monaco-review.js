@@ -3,7 +3,7 @@ import { nearestReview } from "./transcript-edit.js";
 export function installInlineReview(monaco, editor, model, { proposed, current, review }) {
   const marks = editor.createDecorationsCollection();
   const reviewVisible = editor.createContextKey("tabAudioReviewVisible", false);
-  let timer, leaveTimer, snoozeTimer, active, pill, menu, spot;
+  let timer, snoozeTimer, active, pill, menu, spot;
   let jumped = false, collapsed = false, snoozed = false;
   const caret = () => model.getOffsetAt(editor.getPosition());
   const position = () => model.getPositionAt(active.start);
@@ -137,14 +137,12 @@ export function installInlineReview(monaco, editor, model, { proposed, current, 
       if (!(jumped && caret() === active?.start)) watch(selection.isEmpty() ? caret() : null, true);
     }),
     editor.onMouseMove(({ target }) => {
-      clearTimeout(leaveTimer);
-      if (!available() || !editor.getSelection().isEmpty() || target.element?.closest(".tab-audio-pill")) return;
+      if (active || !available() || !editor.getSelection().isEmpty()) return;
       if (target.type === monaco.editor.MouseTargetType.CONTENT_TEXT) watch(model.getOffsetAt(target.position));
-      else leaveTimer = setTimeout(() => watch(null), 180);
+      else watch(null);
     }),
     editor.onMouseLeave(() => {
-      clearTimeout(leaveTimer);
-      if (!menu && !jumped) watch(null);
+      if (!active) watch(null);
     }),
   ];
   return {
@@ -165,7 +163,6 @@ export function installInlineReview(monaco, editor, model, { proposed, current, 
     },
     dispose() {
       clearTimeout(timer);
-      clearTimeout(leaveTimer);
       clearTimeout(snoozeTimer);
       subscriptions.forEach((subscription) => subscription.dispose());
     },
