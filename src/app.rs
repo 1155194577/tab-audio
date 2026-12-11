@@ -1471,25 +1471,23 @@ impl Editor {
 
     fn submit_agent(&mut self, #[cfg(not(target_arch = "wasm32"))] ctx: &Context) {
         let goal = self.prompt.take().unwrap_or_default();
-        let (scope, selection) =
-            self.cursor
-                .selection()
-                .map_or((0..self.words.len(), false), |range| {
-                    let mut sources = self.transcript_sources[range].iter().flatten();
-                    let Some(&first) = sources.next() else {
-                        return (0..self.words.len(), false);
-                    };
-                    (
-                        first..sources.next_back().copied().unwrap_or(first) + 1,
-                        true,
-                    )
-                });
+        let selection = self.cursor.selection();
+        let scope = if let Some(range) = &selection {
+            let mut sources = self.transcript_sources[range.clone()].iter().flatten();
+            let Some(&first) = sources.next() else {
+                self.status = "Select at least one original transcript word for the agent.".into();
+                return;
+            };
+            first..sources.next_back().copied().unwrap_or(first) + 1
+        } else {
+            0..self.words.len()
+        };
         let request = agent::Request {
             goal,
             audio: self.audio.clone(),
             words: self.words.clone(),
             scope,
-            selection,
+            selection: selection.is_some(),
             suggestions: self.suggestions.clone(),
             applied: self.cuts(),
             codec: self.codec,
@@ -2595,6 +2593,23 @@ mod tests {
             })
             .collect();
         editor
+    }
+
+    #[test]
+    fn agent_refuses_selection_containing_only_inserted_words() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.begin_typing("novel".into());
+        editor.decide_typing(Decision::Accepted);
+        editor.cursor.place(0, false);
+        editor.cursor.place(1, true);
+        assert_eq!(editor.transcript_sources[0], None);
+        editor.prompt = Some("remove filler".into());
+        editor.submit_agent(&Context::default());
+        assert!(editor.agent_job.is_none());
+        assert_eq!(
+            editor.status,
+            "Select at least one original transcript word for the agent."
+        );
     }
 
     #[test]
