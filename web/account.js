@@ -55,6 +55,7 @@ async function api(path, method = "GET", options = {}) {
     idToken = authgear.getIDTokenHint();
   }
   const headers = { Authorization: `Bearer ${authgear.accessToken}`, "X-Authgear-ID-Token": idToken, ...options.headers };
+  if (options.signal?.aborted) throw options.signal.reason;
   const response = await fetch(path, { ...options, method, headers });
   const body = await response.json();
   return { ok: response.ok, status: response.status, body };
@@ -136,10 +137,10 @@ export function useAccount(confirmNavigation, enabled = true) {
     }
   };
 
-  const requestPlan = async body => {
+  const requestPlan = async (body, signal) => {
     const latest = ++requestNumber.current;
     const result = await api("/api/plan", "POST", {
-      body, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(30_000),
+      body, headers: { "Content-Type": "application/json" }, signal,
     });
     const usage = result.status === 429 ? result.body : result.body?.usage;
     if (usage && latest === requestNumber.current) {

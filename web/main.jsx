@@ -95,6 +95,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const [planError, setPlanError] = useState(null);
+  const [planCount, setPlanCount] = useState(null);
   const [proposal, setProposal] = useState(null);
   const [feedback, setFeedback] = useState(null);
   const [feedbackError, setFeedbackError] = useState(null);
@@ -325,6 +326,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   const prompting = goal !== null;
   useEffect(() => {
     if (!prompting) setPlanError(null);
+    else setPlanCount(null);
   }, [prompting]);
 
   useEffect(() => {
@@ -479,6 +481,9 @@ function App({ engine, initial, initialTransport, startupError }) {
               {session.agentBusy ? "Planning…" : "Ask agent"}
             </Button>}
           </Stack>
+          {planCount > 0 && <Alert severity="success" role="status">
+            {planCount} {planCount === 1 ? "suggestion" : "suggestions"} to review. Look for sparkle actions in the transcript.
+          </Alert>}
           <Box ref={splitGrid} style={{ "--editor-fr": `${splitRatio}fr`, "--playback-fr": `${100 - splitRatio}fr` }} sx={{
             display: "grid", alignItems: "start", gap: 1.5,
             gridTemplateColumns: layout === "split" ? { xs: "minmax(0, 1fr)", md: "minmax(0, var(--editor-fr)) auto minmax(0, var(--playback-fr))" }
@@ -538,7 +543,10 @@ function App({ engine, initial, initialTransport, startupError }) {
           event.preventDefault();
           if (!goal?.trim() || planning) return;
           setPlanning(true);
+          setPlanError(null);
+          setPlanCount(null);
           let error;
+          let count;
           try {
             if (desktop) {
               error = await engine.plan(goal);
@@ -547,15 +555,19 @@ function App({ engine, initial, initialTransport, startupError }) {
               const indexes = await planSuggestion(engine, goal, account.user ? account.requestPlan : null,
                 () => (scope = monacoActions.current?.planningScope()));
               monacoActions.current?.trackPlan(indexes, scope?.span);
+              count = indexes.length;
             }
+            await refresh();
           } catch (reason) {
             error = String(reason);
           } finally {
             setPlanning(false);
           }
           setPlanError(error ?? null);
-          await refresh();
-          if (!error) setGoal(null);
+          if (!error) {
+            setPlanCount(count ?? null);
+            if (count !== 0) setGoal(null);
+          }
         }}>
           <DialogTitle id="agent-title"><Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <AutoAwesomeIcon color="primary" /><span>Plan edits with the agent</span>
@@ -569,9 +581,16 @@ function App({ engine, initial, initialTransport, startupError }) {
                 : "The offline agent reviews the selection, or the whole transcript if nothing is selected. Sign in to use Workers AI."}
               {" "}You decide which suggestions to apply.
             </DialogContentText>
+            {planError && <Alert severity="error" sx={{ mb: 2 }}>{planError}</Alert>}
+            {planCount === 0 && <Alert severity="info" role="status" sx={{ mb: 2 }}>
+              No suggestions found. Try a different goal or select another part of the transcript.
+            </Alert>}
             <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"
-              error={!!planError} helperText={planError}
-              value={goal ?? ""} onChange={(event) => setGoal(event.target.value)} />
+              value={goal ?? ""} onChange={(event) => {
+                setPlanCount(null);
+                setPlanError(null);
+                setGoal(event.target.value);
+              }} />
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setGoal(null)} disabled={planning}>Cancel</Button>
