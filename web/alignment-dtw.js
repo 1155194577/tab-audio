@@ -19,7 +19,18 @@ const reverseBits = Array.from({ length: fftSize }, (_, i) => {
 const cos = Float32Array.from({ length: fftSize / 2 }, (_, i) => Math.cos(-2 * Math.PI * i / fftSize));
 const sin = Float32Array.from({ length: fftSize / 2 }, (_, i) => Math.sin(-2 * Math.PI * i / fftSize));
 
-function mfcc(audio, hop) {
+function skipEdgeNoise(levels, peak, fromEnd) {
+  const levelAt = (i) => levels[fromEnd ? levels.length - 1 - i : i];
+  if (levels.length < 10) return 0;
+  const edge = Array.from({ length: 5 }, (_, i) => levelAt(i));
+  const noise = edge.reduce((sum, level) => sum + level, 0) / edge.length;
+  if (!(noise > 0) || noise >= peak * 0.25 || Math.max(...edge) - Math.min(...edge) > noise * 0.25) return 0;
+  let skipped = edge.length;
+  while (skipped < levels.length && levelAt(skipped) <= noise * 1.5) skipped++;
+  return skipped;
+}
+
+function mfcc(audio, hop, trimEdges = false) {
   const re = new Float32Array(fftSize);
   const im = new Float32Array(fftSize);
   const power = new Float32Array(fftSize / 2 + 1);
@@ -36,8 +47,10 @@ function mfcc(audio, hop) {
   }
   const sorted = [...levels].sort((a, b) => a - b);
   const threshold = Math.max(0.0001, peak * 0.025, Math.min(peak * 0.12, sorted[Math.floor(sorted.length * 0.2)] * 2));
+  const first = trimEdges ? skipEdgeNoise(levels, peak, false) : 0;
+  const last = levels.length - (trimEdges ? skipEdgeNoise(levels, peak, true) : 0);
   const frames = [];
-  for (let frame = 0; frame < levels.length; frame++) {
+  for (let frame = first; frame < last; frame++) {
     if (levels[frame] < threshold) continue;
     const start = frame * hop;
     const end = Math.min(start + hop, audio.length);
@@ -152,7 +165,7 @@ export function dtw(reference, recording) {
 
 export function alignSynthesized(words, chunks, audio, duration) {
   const hop = Math.max(320, Math.ceil(audio.length / 4800), Math.ceil(chunks.reduce((sum, chunk) => sum + chunk.length, 0) / 4800));
-  const recording = mfcc(audio, hop);
+  const recording = mfcc(audio, hop, true);
   const ranges = [];
   const reference = [];
   for (const chunk of chunks) {

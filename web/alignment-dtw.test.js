@@ -12,6 +12,17 @@ test("DTW maps repeated recording frames to the same reference frame", () => {
   assert.throws(() => dtw([], [[0]]), /Not enough speech/);
 });
 
+test("local alignment skips quiet steady hum at both recording edges", () => {
+  const tone = (hz, amplitude, seconds) => Float32Array.from({ length: seconds * sampleRate },
+    (_, i) => amplitude * Math.sin(2 * Math.PI * hz * i / sampleRate));
+  const chunks = [tone(500, 0.4, 0.5), tone(1300, 0.6, 0.5)];
+  const hum = tone(60, 0.085, 0.6);
+  const audio = Float32Array.from([...hum, ...chunks[0], ...chunks[1], ...hum]);
+  const [first, last] = alignSynthesized([{ text: "Hello" }, { text: "world" }], chunks, audio, audio.length / sampleRate);
+  assert.ok(Math.abs(first.start - 0.6) <= 0.02, `first word starts at ${first.start}`);
+  assert.ok(Math.abs(last.end - 1.6) <= 0.02, `last word ends at ${last.end}`);
+});
+
 test("local synthesis aligns the diary fixture to its known word boundaries", async (t) => {
   const read = (path) => readFile(new URL(path, import.meta.url));
   const [wave, timedWords, wasm] = await Promise.all([
