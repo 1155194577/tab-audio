@@ -6,6 +6,7 @@ use wasm_bindgen::prelude::*;
 pub struct BrowserEditor {
     editor: Editor,
     preview: Option<Editor>,
+    preview_sources: Vec<Option<usize>>,
     pending_words: Vec<bool>,
     deleted_words: usize,
     source_revision: u32,
@@ -34,6 +35,7 @@ impl BrowserEditor {
         Ok(Self {
             editor,
             preview: None,
+            preview_sources: Vec::new(),
             pending_words: Vec::new(),
             deleted_words: 0,
             source_revision: 0,
@@ -49,6 +51,7 @@ impl BrowserEditor {
             e.poll_source(&self.ctx);
             if !Arc::ptr_eq(&old_audio, &e.audio) {
                 self.preview = None;
+                self.preview_sources.clear();
                 self.pending_words.clear();
                 self.deleted_words = 0;
                 self.source_revision += 1;
@@ -292,11 +295,31 @@ impl BrowserEditor {
     }
 
     pub fn plan(&mut self, goal: String) -> Option<String> {
-        if !goal.trim().is_empty() {
+        if goal.trim().is_empty() {
+            return self.editor.prompt_error.map(str::to_owned);
+        }
+        if let Some(preview) = &self.preview {
+            let scope = if let Some(selection) = preview.cursor.selection() {
+                let scope =
+                    crate::transcript_edit::selected_source_scope(&self.preview_sources, selection);
+                match scope {
+                    Ok(scope) => Some(scope),
+                    Err(error) => return Some(error.to_owned()),
+                }
+            } else {
+                None
+            };
+            let selection = scope.is_some();
+            let scope = scope.unwrap_or(0..self.editor.words.len());
+            let request = self.editor.agent_request(goal, scope, selection);
+            self.editor
+                .apply_review(agent::run(request).map_err(|error| error.to_string()));
+            None
+        } else {
             self.editor.prompt = Some(goal);
             self.editor.submit_agent();
+            self.editor.prompt_error.map(str::to_owned)
         }
-        self.editor.prompt_error.map(str::to_owned)
     }
 
     pub fn pause(&mut self) {
@@ -315,7 +338,7 @@ impl BrowserEditor {
     }
 
     pub fn set_transcript(&mut self, parts: Option<String>) -> Result<(), JsValue> {
-        let (preview, pending, deleted) = if let Some(parts) = parts {
+        let (preview, sources, pending, deleted) = if let Some(parts) = parts {
             let e = &self.editor;
             let parts = serde_json::from_str(&parts)
                 .map_err(|error| JsValue::from_str(&error.to_string()))?;
@@ -332,6 +355,11 @@ impl BrowserEditor {
                 parts,
             )
             .map_err(JsValue::from_str)?;
+            let sources = arranged
+                .sources
+                .iter()
+                .map(|source| source.and_then(|index| e.transcript_sources[index]))
+                .collect();
             let preview = Editor::new(
                 &self.ctx,
                 Arc::new(arranged.audio),
@@ -340,12 +368,13 @@ impl BrowserEditor {
                 e.title.clone(),
                 false,
             );
-            (Some(preview), arranged.pending, arranged.deleted)
+            (Some(preview), sources, arranged.pending, arranged.deleted)
         } else {
-            (None, Vec::new(), 0)
+            (None, Vec::new(), Vec::new(), 0)
         };
         self.pause();
         self.preview = preview;
+        self.preview_sources = sources;
         self.pending_words = pending;
         self.deleted_words = deleted;
         Ok(())

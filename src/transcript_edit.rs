@@ -4,6 +4,7 @@ use crate::{
     transcript,
 };
 use serde::Deserialize;
+use std::ops::Range;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -16,6 +17,7 @@ pub struct Arrangement {
     pub audio: Audio,
     pub words: Vec<Word>,
     pub pending: Vec<bool>,
+    pub sources: Vec<Option<usize>>,
     pub deleted: usize,
 }
 
@@ -39,6 +41,7 @@ pub fn arrange(
     let mut frames = Vec::new();
     let mut arranged_words = Vec::new();
     let mut pending = Vec::new();
+    let mut sources = Vec::new();
     let mut paragraph = 0;
     let mut breaks = 0;
     let mut previous: Option<(usize, usize)> = None;
@@ -116,6 +119,7 @@ pub fn arrange(
             append(&mut frames, audio.at(word.start), audio.at(word.end))?;
         }
         pending.push(needs_infill);
+        sources.push(source);
         arranged_words.push(Word {
             text,
             start: audio.time(start),
@@ -140,8 +144,26 @@ pub fn arrange(
         },
         words: arranged_words,
         pending,
+        sources,
         deleted: kept.into_iter().filter(|keep| !keep).count(),
     })
+}
+
+pub fn selected_source_scope(
+    sources: &[Option<usize>],
+    selection: Range<usize>,
+) -> Result<Range<usize>, &'static str> {
+    let mut selected: Vec<_> = sources[selection].iter().flatten().copied().collect();
+    selected.sort_unstable();
+    selected.dedup();
+    let Some(&first) = selected.first() else {
+        return Err("Select at least one original transcript word for the agent.");
+    };
+    let last = *selected.last().unwrap();
+    if last - first + 1 != selected.len() {
+        return Err("Select a continuous range of original transcript words for the agent.");
+    }
+    Ok(first..last + 1)
 }
 
 fn reserve(frames: &mut Vec<Frame>, count: usize, limit: usize) -> Result<(), &'static str> {
@@ -241,6 +263,10 @@ mod tests {
         .unwrap();
         assert_eq!(rendered.deleted, 1);
         assert_eq!(rendered.pending, [false, false, true, false]);
+        assert_eq!(rendered.sources, [Some(2), Some(0), None, Some(2)]);
+        assert_eq!(selected_source_scope(&rendered.sources, 0..1), Ok(2..3));
+        assert!(selected_source_scope(&rendered.sources, 0..2).is_err());
+        assert!(selected_source_scope(&rendered.sources, 2..3).is_err());
         assert_eq!(
             rendered
                 .words
