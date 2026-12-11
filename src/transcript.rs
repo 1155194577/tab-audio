@@ -82,7 +82,7 @@ impl Cursor {
         let caret = self.caret;
         let len = words.len();
         let boundary_word = self.boundary_word(len);
-        let rect = rects.get(boundary_word);
+        let rect = visible_rect(rects, boundary_word);
         let on_row = |a: Rect, b: Rect| (a.center().y - b.center().y).abs() < 4.0;
         let mut trailing = false;
         let mut column = None;
@@ -151,19 +151,50 @@ impl Cursor {
             }),
             _ => return false,
         };
+        let mut next = next;
+        if key == Key::ArrowRight && !extend && !trailing {
+            while next < len && is_removed(&words[next], cuts) {
+                next += 1;
+            }
+        }
         let changed = self.place_with_affinity(next, extend, trailing);
         self.column = column;
         changed || previous != self.target(len)
     }
 
     pub fn adjacent(&self, words: &[Word], cuts: &[Cut], backward: bool) -> Option<usize> {
-        let available = |&i: &usize| !is_cut(&words[i], cuts);
+        let available = |&i: &usize| !is_removed(&words[i], cuts);
         if backward {
             (0..self.caret).rev().find(available)
         } else {
             (self.caret..words.len()).find(available)
         }
     }
+}
+
+/// The rendered rect of word `index`, or of the nearest visible word when it is cut and hidden.
+pub fn visible_rect(rects: &[(usize, Rect)], index: usize) -> Option<&(usize, Rect)> {
+    rects
+        .iter()
+        .find(|(i, _)| *i >= index)
+        .or_else(|| rects.last())
+}
+
+/// Whether cuts cover the whole word, so the transcript hides it.
+pub fn is_removed(word: &Word, cuts: &[Cut]) -> bool {
+    let mut spans: Vec<_> = cuts
+        .iter()
+        .filter(|cut| cut.end > word.start && cut.start < word.end)
+        .collect();
+    spans.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut covered = word.start;
+    for cut in spans {
+        if cut.start > covered {
+            return false;
+        }
+        covered = covered.max(cut.end);
+    }
+    covered >= word.end
 }
 
 pub fn is_cut(word: &Word, cuts: &[Cut]) -> bool {
@@ -228,7 +259,7 @@ pub fn selection_cut(words: &[Word], range: Range<usize>) -> Option<Cut> {
 pub fn selection_text(words: &[Word], range: Range<usize>, cuts: &[Cut]) -> String {
     let mut last = None;
     let mut text = String::new();
-    for word in words[range].iter().filter(|word| !is_cut(word, cuts)) {
+    for word in words[range].iter().filter(|word| !is_removed(word, cuts)) {
         if let Some(paragraph) = last {
             text.push(if paragraph == word.paragraph {
                 ' '
@@ -461,7 +492,8 @@ mod tests {
         cursor.place(1, false);
         cursor.navigate(Key::ArrowRight, false, false, &words, &cuts, &rects);
         let target = cursor.target(words.len()).unwrap();
-        assert!(is_cut(&words[target.index], &cuts));
+        assert_eq!(target.index, 3);
+        assert!(!is_cut(&words[target.index], &cuts));
     }
 
     #[test]
@@ -615,5 +647,59 @@ mod tests {
         cursor.place(2, false);
         assert!(cursor.selection().is_none());
         assert!(selection_cut(&words, 2..2).is_none());
+    }
+
+    #[test]
+    fn hidden_words_resolve_to_the_next_visible_rect() {
+        let rect = |x: f32| {
+            Rect::from_min_size(eframe::egui::pos2(x, 0.0), eframe::egui::vec2(10.0, 10.0))
+        };
+        let rects = [(0, rect(0.0)), (3, rect(20.0))];
+        assert_eq!(visible_rect(&rects, 0).map(|r| r.0), Some(0));
+        assert_eq!(visible_rect(&rects, 1).map(|r| r.0), Some(3));
+        assert_eq!(visible_rect(&rects, 5).map(|r| r.0), Some(3));
+        assert!(visible_rect(&[], 0).is_none());
+    }
+
+    #[test]
+    fn only_fully_cut_words_are_removed() {
+        let word = Word {
+            text: "word".into(),
+            start: 1.0,
+            end: 2.0,
+            paragraph: 0,
+        };
+        let cut = |start, end| Cut { start, end };
+        assert!(is_removed(&word, &[cut(0.5, 2.0)]));
+        assert!(is_removed(&word, &[cut(1.5, 2.5), cut(1.0, 1.5)]));
+        assert!(!is_removed(&word, &[cut(1.2, 1.4)]));
+        assert!(!is_removed(&word, &[cut(1.0, 1.4), cut(1.5, 2.0)]));
+        assert!(is_cut(&word, &[cut(1.2, 1.4)]));
+        let words = [word];
+        let partial = [cut(1.2, 1.4)];
+        let mut cursor = Cursor::default();
+        cursor.place(0, false);
+        assert_eq!(cursor.adjacent(&words, &partial, false), Some(0));
+        assert_eq!(selection_text(&words, 0..1, &partial), "word");
+    }
+
+    #[test]
+    fn right_arrow_lands_past_removed_words() {
+        let words: Vec<_> = (0..4)
+            .map(|i| Word {
+                text: format!("w{i}"),
+                start: f64::from(i),
+                end: f64::from(i) + 0.5,
+                paragraph: 0,
+            })
+            .collect();
+        let cuts = [Cut {
+            start: 1.0,
+            end: 2.5,
+        }];
+        let mut cursor = Cursor::default();
+        cursor.place(0, false);
+        cursor.navigate(Key::ArrowRight, false, false, &words, &cuts, &[]);
+        assert_eq!(cursor.target(words.len()).map(|t| t.index), Some(3));
     }
 }
