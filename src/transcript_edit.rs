@@ -79,17 +79,26 @@ pub fn arrange(
         let gap = match (previous, original) {
             (Some((before, a)), Some((after, b)))
                 if a + 1 == b
-                    && breaks == usize::from(words[before].paragraph != words[after].paragraph) =>
+                    && breaks >= usize::from(words[before].paragraph != words[after].paragraph) =>
             {
-                Some((audio.at(words[before].end), audio.at(words[after].start)))
+                let added_breaks =
+                    breaks - usize::from(words[before].paragraph != words[after].paragraph);
+                Some((
+                    audio.at(words[before].end),
+                    audio.at(words[after].start),
+                    added_breaks,
+                ))
             }
             (None, Some((index, 0))) if arranged_words.is_empty() && breaks == 0 => {
-                Some((0, audio.at(words[index].start)))
+                Some((0, audio.at(words[index].start), 0))
             }
             _ => None,
         };
-        if let Some((start, end)) = gap {
+        if let Some((start, end, added_breaks)) = gap {
+            let before = frames.len();
             append(&mut frames, start, end)?;
+            let padding = (pause * added_breaks).saturating_sub(frames.len() - before);
+            silence(&mut frames, padding, limit)?;
         } else {
             silence(&mut frames, pause * breaks, limit)?;
         }
@@ -158,6 +167,41 @@ mod tests {
         Part::Word {
             text: text.into(),
             source,
+        }
+    }
+
+    #[test]
+    fn adding_a_line_break_does_not_shorten_an_existing_gap() {
+        for (gap, expected) in [(10, 40), (75, 75)] {
+            let audio = Audio::mono(vec![1.; gap + 20], 100);
+            let words = [
+                Word {
+                    text: "one".into(),
+                    start: 0.,
+                    end: 0.1,
+                    paragraph: 0,
+                },
+                Word {
+                    text: "two".into(),
+                    start: audio.time(10 + gap),
+                    end: audio.time(20 + gap),
+                    paragraph: 0,
+                },
+            ];
+            let rendered = arrange(
+                &audio,
+                &words,
+                &[],
+                &[],
+                vec![
+                    word("one", Some(0)),
+                    Part::Break { newline: true },
+                    word("two", Some(1)),
+                ],
+            )
+            .unwrap();
+            assert_eq!(rendered.words[1].start, audio.time(10 + expected));
+            assert_eq!(rendered.audio.frames[10..10 + gap], [[1.; 2]].repeat(gap));
         }
     }
 
