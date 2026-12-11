@@ -6,6 +6,7 @@ use crate::{
     codec::{Codec, TokenTrack},
     edit::{Cut, Kind, Suggestion, Word},
     feedback::{self, Action, Dataset, Source},
+    input,
     playback::{self, Transport},
     session::{Change, Decision, Session},
     transcript::{self, Cursor},
@@ -14,15 +15,15 @@ use eframe::egui::{
     self, Align, Color32, Context, Frame, Key, Layout, Margin, Modifiers, RichText, Sense, Stroke,
     Ui, pos2, vec2,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs::File;
 #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
 use std::io::Write;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use std::{fs::File, sync::mpsc};
 
 const BG: Color32 = Color32::from_rgb(20, 20, 29);
 const SURFACE: Color32 = Color32::from_rgb(29, 29, 41);
@@ -32,6 +33,11 @@ const MUTED: Color32 = Color32::from_rgb(166, 161, 190);
 const VIOLET: Color32 = Color32::from_rgb(195, 176, 255);
 const MINT: Color32 = Color32::from_rgb(128, 235, 194);
 const GHOST: Color32 = Color32::from_rgb(64, 51, 92);
+const WAVEFORM_BUCKETS: usize = 220;
+
+fn waveform_boundary(frames: usize, bucket: usize) -> usize {
+    (frames / WAVEFORM_BUCKETS) * bucket + (frames % WAVEFORM_BUCKETS) * bucket / WAVEFORM_BUCKETS
+}
 
 struct ReviewedEdit {
     #[cfg(not(target_arch = "wasm32"))]
@@ -161,6 +167,31 @@ impl Shortcut {
     }
 }
 
+#[derive(Default)]
+enum AudioInput {
+    #[default]
+    Idle,
+    Pending(input::Job, AudioAction),
+    Recording(input::Recorder),
+}
+
+#[derive(Clone, Copy)]
+enum AudioAction {
+    Import,
+    Start,
+    Finish,
+}
+
+impl AudioAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Import => "Import audio",
+            Self::Start => "Start recording",
+            Self::Finish => "Finish recording",
+        }
+    }
+}
+
 pub struct Editor {
     audio: Arc<Audio>,
     words: Vec<Word>,
@@ -172,6 +203,8 @@ pub struct Editor {
     transport: Arc<Mutex<Transport>>,
     stream: Option<cpal::Stream>,
     status: String,
+    source_input: AudioInput,
+    source_error: Option<String>,
     cursor: Cursor,
     drag_selecting: bool,
     reveal_caret: bool,
@@ -208,7 +241,7 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &Context,
         audio: Arc<Audio>,
         words: Vec<Word>,
         suggestions: Vec<Suggestion>,
@@ -225,7 +258,7 @@ impl Editor {
         visuals.widgets.hovered.bg_fill = GHOST;
         visuals.widgets.active.bg_fill = GHOST;
         visuals.selection.bg_fill = GHOST;
-        cc.egui_ctx.set_visuals(visuals);
+        ctx.set_visuals(visuals);
         let transport = Arc::new(Mutex::new(Transport {
             plan: Plan(vec![]),
             decoded: None,
@@ -235,7 +268,7 @@ impl Editor {
             scrub: None,
         }));
         #[cfg(not(target_arch = "wasm32"))]
-        let (stream, status) = match playback::start(audio.clone(), transport.clone()) {
+        let (stream, status) = match playback::start(&audio, &transport) {
             Ok(stream) => (Some(stream), "Original audio stays untouched.".to_owned()),
             Err(error) => (None, format!("Audio output unavailable: {error}")),
         };
@@ -246,7 +279,7 @@ impl Editor {
             let (prepare, jobs) = mpsc::channel::<Vec<Cut>>();
             let (results, prepared) = mpsc::channel();
             let worker_audio = audio.clone();
-            let ctx = cc.egui_ctx.clone();
+            let ctx = ctx.clone();
             std::thread::spawn(move || {
                 while let Ok(request) = jobs.recv() {
                     let request = jobs.try_iter().last().unwrap_or(request);
@@ -262,10 +295,10 @@ impl Editor {
             });
             (prepare, prepared)
         };
-        let peaks = (0..220)
+        let peaks = (0..WAVEFORM_BUCKETS)
             .map(|i| {
-                let start = audio.frames.len() * i / 220;
-                let end = audio.frames.len() * (i + 1) / 220;
+                let start = waveform_boundary(audio.frames.len(), i);
+                let end = waveform_boundary(audio.frames.len(), i + 1);
                 audio.frames[start..end]
                     .iter()
                     .fold(0.0_f32, |max, f| max.max(f[0].abs().max(f[1].abs())))
@@ -273,7 +306,7 @@ impl Editor {
             .collect();
         let session = Session::new(suggestions.len());
         #[cfg(not(target_arch = "wasm32"))]
-        let codec_worker = codec::Worker::start(audio.clone(), bundled, cc.egui_ctx.clone());
+        let codec_worker = codec::Worker::start(audio.clone(), bundled, ctx.clone());
         let mut editor = Self {
             audio,
             words,
@@ -285,6 +318,8 @@ impl Editor {
             transport,
             stream,
             status,
+            source_input: AudioInput::Idle,
+            source_error: None,
             cursor: Cursor::default(),
             drag_selecting: false,
             reveal_caret: false,
@@ -331,6 +366,84 @@ impl Editor {
         }
         editor.queue();
         editor
+    }
+
+    fn poll_source(&mut self, ctx: &Context) {
+        let AudioInput::Pending(job, action) = &self.source_input else {
+            return;
+        };
+        let result = match job.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("Audio input stopped unexpectedly.".into())
+            }
+        };
+        let label = action.label();
+        self.source_input = AudioInput::Idle;
+        match result {
+            Ok(input::Event::Cancelled) => {}
+            Ok(input::Event::Recording(recorder)) => {
+                self.source_input = AudioInput::Recording(recorder);
+            }
+            Ok(input::Event::Ready(take)) => {
+                drop(self.stream.take());
+                *self = Self::new(
+                    ctx,
+                    Arc::new(take.audio),
+                    Vec::new(),
+                    Vec::new(),
+                    take.title,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    false,
+                    #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
+                    self.whisper_model.clone(),
+                );
+            }
+            Err(error) => self.source_error = Some(format!("{label}: {error}")),
+        }
+    }
+
+    fn source_controls(&mut self, ui: &mut Ui) {
+        ui.label(caption("01  /  RECORDING", MINT));
+        match &self.source_input {
+            AudioInput::Idle => {
+                if ui
+                    .button("Import audio file")
+                    .on_hover_text("Open a file in a new editing session")
+                    .clicked()
+                {
+                    self.source_error = None;
+                    self.source_input =
+                        AudioInput::Pending(input::import(ui.ctx()), AudioAction::Import);
+                }
+                if ui
+                    .button("Record voice")
+                    .on_hover_text("Record from your microphone in a new editing session")
+                    .clicked()
+                {
+                    let mut transport = self.transport.lock().unwrap();
+                    transport.playing = false;
+                    transport.scrub = None;
+                    drop(transport);
+                    self.source_error = None;
+                    self.source_input =
+                        AudioInput::Pending(input::record(ui.ctx()), AudioAction::Start);
+                }
+            }
+            AudioInput::Recording(_) => {
+                ui.label(caption("●  RECORDING", Color32::LIGHT_RED));
+                if ui.button("Stop recording").clicked()
+                    && let AudioInput::Recording(recorder) = std::mem::take(&mut self.source_input)
+                {
+                    self.source_input =
+                        AudioInput::Pending(recorder.finish(ui.ctx()), AudioAction::Finish);
+                }
+            }
+            AudioInput::Pending(_, action) => {
+                ui.label(caption(format!("{}…", action.label()), MUTED));
+            }
+        }
     }
 
     fn queue(&self) {
@@ -478,13 +591,20 @@ impl Editor {
     }
 
     fn playback_available(&self) -> bool {
-        cfg!(target_arch = "wasm32") || self.stream.is_some()
+        !matches!(
+            self.source_input,
+            AudioInput::Recording(_)
+                | AudioInput::Pending(_, AudioAction::Start | AudioAction::Finish)
+        ) && (cfg!(target_arch = "wasm32") || self.stream.is_some())
     }
 
     fn ensure_playback(&mut self) -> bool {
+        if !self.playback_available() {
+            return false;
+        }
         #[cfg(target_arch = "wasm32")]
         if self.stream.is_none() {
-            match playback::start(self.audio.clone(), self.transport.clone()) {
+            match playback::start(&self.audio, &self.transport) {
                 Ok(stream) => self.stream = Some(stream),
                 Err(error) => self.status = format!("Audio output unavailable: {error}"),
             }
@@ -1619,6 +1739,7 @@ impl Editor {
 
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.poll_source(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(joins) = self.prepared.try_iter().last() {
@@ -1684,7 +1805,10 @@ impl eframe::App for Editor {
                 ui.add_space(16.0);
                 ui.separator();
                 ui.add_space(13.0);
-                ui.label(caption("01  /  RECORDING", MINT));
+                ui.horizontal_wrapped(|ui| self.source_controls(ui));
+                if let Some(error) = &self.source_error {
+                    ui.label(RichText::new(error).color(Color32::LIGHT_YELLOW));
+                }
                 ui.label(RichText::new(&self.title).size(34.0).strong());
                 ui.add_space(12.0);
                 panel().show(ui, |ui| {
@@ -1748,12 +1872,18 @@ impl eframe::App for Editor {
                                 self.agent_prompt(ui);
                                 ui.label(caption("TRANSCRIPT  /  CLICK ANY WORD TO SEEK", MUTED));
                                 ui.add_space(16.0);
-                                self.transcript(
-                                    ui,
-                                    position,
-                                    preview_word,
-                                    (bottom - 65.0).max(70.0),
-                                );
+                                if self.words.is_empty() {
+                                    ui.label(
+                                        RichText::new("No transcript for this audio.").color(MUTED),
+                                    );
+                                } else {
+                                    self.transcript(
+                                        ui,
+                                        position,
+                                        preview_word,
+                                        (bottom - 65.0).max(70.0),
+                                    );
+                                }
                             });
                         },
                     );
@@ -1812,6 +1942,64 @@ fn clock(seconds: f64) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_boundaries_cover_long_clips_in_order() {
+        let frames = 408 * 48_000 + 1;
+        let boundaries: Vec<_> = (0..=WAVEFORM_BUCKETS)
+            .map(|i| waveform_boundary(frames, i))
+            .collect();
+        assert_eq!(boundaries[0], 0);
+        assert_eq!(boundaries[WAVEFORM_BUCKETS], frames);
+        assert!(boundaries.windows(2).all(|pair| pair[1] > pair[0]));
+        for (i, boundary) in boundaries.into_iter().enumerate() {
+            assert_eq!(
+                boundary as u64,
+                frames as u64 * i as u64 / WAVEFORM_BUCKETS as u64
+            );
+        }
+    }
+
+    #[test]
+    fn opening_audio_replaces_the_current_session_only_on_success() {
+        let ctx = Context::default();
+        let mut editor = Editor::new(
+            &ctx,
+            Arc::new(Audio::mono(vec![0.0; 48_000], 48_000)),
+            vec![],
+            vec![],
+            "Before".into(),
+            false,
+            #[cfg(feature = "whisper")]
+            None,
+        );
+        editor.session.add_manual(Cut {
+            start: 0.0,
+            end: 0.1,
+        });
+        editor.seek(0.5);
+        let (send, job) = mpsc::channel();
+        send.send(Ok(input::Event::Cancelled)).ok().unwrap();
+        editor.source_input = AudioInput::Pending(job, AudioAction::Import);
+        editor.poll_source(&ctx);
+        assert_eq!(editor.title, "Before");
+        assert_eq!(editor.cuts().len(), 1);
+
+        let (send, job) = mpsc::channel();
+        send.send(Ok(input::Event::Ready(input::Take {
+            audio: Audio::mono(vec![0.5; 24_000], 48_000),
+            title: "After".into(),
+        })))
+        .ok()
+        .unwrap();
+        editor.source_input = AudioInput::Pending(job, AudioAction::Import);
+        editor.poll_source(&ctx);
+        assert_eq!(editor.title, "After");
+        assert_eq!(editor.audio.duration(), 0.5);
+        assert_eq!(editor.transport.lock().unwrap().position, 0.0);
+        assert!(editor.cuts().is_empty());
+        assert!(!editor.session.undo());
+    }
 
     #[test]
     fn redo_of_agent_decision_preserves_agent_review_order() {

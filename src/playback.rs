@@ -7,7 +7,7 @@ use cpal::{
     FromSample, SampleFormat, SizedSample,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, TryLockError, Weak};
 
 pub struct Transport {
     pub plan: Plan,
@@ -99,7 +99,7 @@ impl Transport {
     }
 }
 
-pub fn start(audio: Arc<Audio>, state: Arc<Mutex<Transport>>) -> Result<cpal::Stream, String> {
+pub fn start(audio: &Arc<Audio>, state: &Arc<Mutex<Transport>>) -> Result<cpal::Stream, String> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("No default audio output")?;
@@ -118,46 +118,87 @@ pub fn start(audio: Arc<Audio>, state: Arc<Mutex<Transport>>) -> Result<cpal::St
     Ok(stream)
 }
 
-fn build<T: SizedSample + FromSample<f32>>(
+fn build<T: SizedSample + FromSample<f32> + 'static>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    audio: Arc<Audio>,
-    state: Arc<Mutex<Transport>>,
+    audio: &Arc<Audio>,
+    state: &Arc<Mutex<Transport>>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError> {
     let channels = config.channels as usize;
     let step = audio.rate as f64 / config.sample_rate as f64;
+    let mut render = output_callback(Arc::downgrade(audio), Arc::downgrade(state), channels, step);
     device.build_output_stream(
         config,
-        move |out: &mut [T], _| {
-            let mut t = match state.try_lock() {
-                Ok(t) => t,
-                Err(TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(TryLockError::WouldBlock) => {
-                    out.fill(T::EQUILIBRIUM);
-                    return;
-                }
-            };
-            for frame in out.chunks_mut(channels) {
-                let signal = t.next_frame(&audio, step);
-                for (channel, sample) in frame.iter_mut().enumerate() {
-                    *sample = T::from_sample(if channels == 1 {
-                        (signal[0] + signal[1]) * 0.5
-                    } else if channel < 2 {
-                        signal[channel]
-                    } else {
-                        0.0
-                    });
-                }
-            }
-        },
+        move |out: &mut [T], _| render(out),
         |e| eprintln!("Audio stream error: {e}"),
         None,
     )
 }
 
+fn output_callback<T: SizedSample + FromSample<f32>>(
+    audio: Weak<Audio>,
+    state: Weak<Mutex<Transport>>,
+    channels: usize,
+    step: f64,
+) -> impl FnMut(&mut [T]) {
+    move |out| {
+        let (Some(audio), Some(state)) = (audio.upgrade(), state.upgrade()) else {
+            out.fill(T::EQUILIBRIUM);
+            return;
+        };
+        let mut t = match state.try_lock() {
+            Ok(t) => t,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                out.fill(T::EQUILIBRIUM);
+                return;
+            }
+        };
+        for frame in out.chunks_mut(channels) {
+            let signal = t.next_frame(&audio, step);
+            for (channel, sample) in frame.iter_mut().enumerate() {
+                *sample = T::from_sample(if channels == 1 {
+                    (signal[0] + signal[1]) * 0.5
+                } else if channel < 2 {
+                    signal[channel]
+                } else {
+                    0.0
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_output_callback_releases_session_and_falls_silent() {
+        let audio = Arc::new(Audio::mono(vec![0.5; 8], 48_000));
+        let state = Arc::new(Mutex::new(Transport {
+            plan: Plan(vec![]),
+            decoded: None,
+            position: 0.0,
+            playing: true,
+            stop: None,
+            scrub: None,
+        }));
+        let weak_audio = Arc::downgrade(&audio);
+        let weak_state = Arc::downgrade(&state);
+        let mut render = output_callback(weak_audio.clone(), weak_state.clone(), 2, 1.0);
+        let mut samples = [0.0_f32; 4];
+        render(&mut samples);
+        assert_eq!(samples, [0.5; 4]);
+
+        drop(audio);
+        drop(state);
+        assert!(weak_audio.upgrade().is_none());
+        assert!(weak_state.upgrade().is_none());
+        render(&mut samples);
+        assert_eq!(samples, [0.0; 4]);
+    }
+
     #[test]
     fn scrub_plays_only_the_landing_word_and_parks_at_either_edge() {
         let audio = Audio::mono(

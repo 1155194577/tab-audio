@@ -54,7 +54,7 @@ async fn mount(document: &Document) -> Result<(), JsValue> {
                     audio.breath_in(gap, |gap| audio.energy_speech(gap))
                 });
                 Ok(Box::new(Editor::new(
-                    cc,
+                    &cc.egui_ctx,
                     Arc::new(audio),
                     words,
                     suggestions,
