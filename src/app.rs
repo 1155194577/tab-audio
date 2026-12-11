@@ -2551,7 +2551,7 @@ impl Editor {
                 Shortcut::Backspace => self.manual(true, false, ctx),
                 Shortcut::SelectAll => {
                     self.select_all();
-                    self.watch_suggestion(None, false, ctx);
+                    self.watch_caret_suggestion(ctx);
                 }
                 Shortcut::Copy => self.copy_selection(ctx),
                 Shortcut::Cut => {
@@ -3665,7 +3665,7 @@ impl Editor {
         if let Some(start) = drag_start {
             self.transport.lock().unwrap().scrub = None;
             self.cursor.place(start, shift);
-            self.watch_suggestion(None, false, ui.ctx());
+            self.watch_suggestion(None, true, ui.ctx());
             self.drag_selecting = true;
             self.token_selection = None;
             self.token_anchor = None;
@@ -3688,9 +3688,7 @@ impl Editor {
             self.token_selection = None;
             self.cursor
                 .place_with_affinity(i + usize::from(after), shift, after);
-            if !shift {
-                self.watch_caret_suggestion(ui.ctx());
-            }
+            self.watch_caret_suggestion(ui.ctx());
             ui.ctx().request_repaint();
             if shift {
                 self.transport.lock().unwrap().scrub = None;
@@ -4349,6 +4347,43 @@ mod tests {
         assert_eq!(editor.inline_suggestion(), Some(1));
         editor.advance_suggestion(SUGGESTION_IDLE.as_secs_f64(), &ctx);
         assert_eq!(editor.inline_suggestion(), Some(1));
+    }
+
+    #[test]
+    fn selecting_all_hides_an_explicit_review_without_rejecting_it() {
+        let mut editor = detector_reviews(&[Kind::Filler]);
+        editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "Offline planner",
+            edits: vec![agent::Edit {
+                cut: editor.suggestions[0].cut,
+                reason: "test".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        assert_eq!(editor.suggestion_spot, None);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        let ctx = Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: [(Key::A, Modifiers::COMMAND), (Key::Escape, Modifiers::NONE)]
+                    .into_iter()
+                    .map(|(key, modifiers)| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| editor.shortcuts(ctx),
+        );
+        assert_eq!(editor.inline_suggestion(), None);
+        assert_eq!(editor.session.decisions[0], Decision::Pending);
     }
 
     #[test]
