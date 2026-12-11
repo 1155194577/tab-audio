@@ -445,7 +445,15 @@ impl UiEditor {
         if accept {
             e.cursor
                 .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
+            #[cfg(target_arch = "wasm32")]
             self.pause();
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(preview) = &self.preview {
+                let mut t = preview.transport.lock().unwrap();
+                t.playing = false;
+                t.stop = None;
+                t.scrub = None;
+            }
         }
         true
     }
