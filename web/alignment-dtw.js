@@ -110,35 +110,44 @@ export function dtw(reference, recording) {
   const back = new Uint8Array(n * width);
   let previous = new Float32Array(m).fill(Infinity);
   let next = new Float32Array(m).fill(Infinity);
+  let previousStarts = new Int32Array(m);
+  let nextStarts = new Int32Array(m);
+  const skipCost = 2;
   for (let i = 0; i < n; i++) {
     const center = n === 1 ? 0 : Math.round(i * (m - 1) / (n - 1));
     const low = Math.max(0, Math.min(m - width, center - radius));
     const high = low + width;
     offsets[i] = low;
-    if (low) next[low - 1] = Infinity;
     const prior = i ? offsets[i - 1] : 0;
     for (let j = low; j < high; j++) {
-      let score = i === 0 ? 0 : j > prior && j <= prior + width ? previous[j - 1] : Infinity;
-      let step = 0;
-      if (j >= prior && j < prior + width && previous[j] + 3 < score) {
-        score = previous[j] + 3;
-        step = 1;
-      }
-      if (j && next[j - 1] + 3 < score) {
-        score = next[j - 1] + 3;
-        step = 2;
-      }
       let distance = 0;
       for (let k = 0; k < reference[i].length; k++) distance += (reference[i][k] - recording[j][k]) ** 2 / (1 + k / 4);
-      next[j] = score + distance;
+      let score = i === 0 ? distance + skipCost * j
+        : j > prior && j <= prior + width ? previous[j - 1] + distance : Infinity;
+      let start = i === 0 ? j : previousStarts[j - 1];
+      let step = 0;
+      if (i && j >= prior && j < prior + width && previous[j] + distance + 3 < score) {
+        score = previous[j] + distance + 3;
+        start = previousStarts[j];
+        step = 1;
+      }
+      if (j > low && next[j - 1] + distance + 1 < score) {
+        score = next[j - 1] + distance + 1;
+        start = nextStarts[j - 1];
+        step = 2;
+      }
+      next[j] = score;
+      nextStarts[j] = start;
       back[i * width + j - low] = step;
     }
     [previous, next] = [next, previous];
+    [previousStarts, nextStarts] = [nextStarts, previousStarts];
   }
   const low = offsets[n - 1];
   let end = low + width - 1;
+  const normalizedCost = (j) => (previous[j] + skipCost * (m - 1 - j)) / (n + j - previousStarts[j] + 1);
   for (let j = end - 1; j >= low; j--) {
-    if (previous[j] < previous[end]) end = j;
+    if (normalizedCost(j) < normalizedCost(end)) end = j;
   }
   if (!Number.isFinite(previous[end])) throw new Error("Could not match local speech features");
   const first = new Int32Array(n);
@@ -146,7 +155,7 @@ export function dtw(reference, recording) {
   let i = n - 1;
   let j = end;
   last[i] = j;
-  while (i) {
+  while (i || back[j - offsets[0]] === 2) {
     const step = back[i * width + j - offsets[i]];
     if (step !== 2) first[i--] = j;
     if (step !== 1) j--;

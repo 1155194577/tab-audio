@@ -24,6 +24,16 @@ test("local alignment skips quiet steady hum at both recording edges", () => {
   assert.ok(Math.abs(last.end - 1.6) <= 0.02, `last word ends at ${last.end}`);
 });
 
+test("local alignment keeps both ends of speech at 0.6 times the reference rate", () => {
+  const words = ["one", "two", "three"].map(text => ({ text }));
+  const frequencies = [500, 1300, 820];
+  const chunks = frequencies.map(hz => tone(hz, 0.4, 0.3));
+  const audio = Float32Array.from(frequencies.flatMap(hz => [...tone(hz, 0.4, 0.5)]));
+  const [first, , last] = alignSynthesized(words, chunks, audio, audio.length / sampleRate);
+  assert.ok(first.start <= 0.02, `first word starts at ${first.start}`);
+  assert.ok(last.end >= 1.48, `last word ends at ${last.end}`);
+});
+
 test("local alignment keeps quiet matching speech at both recording edges", () => {
   const chunks = [tone(500, 0.4, 0.4), tone(1300, 0.6, 0.6), tone(820, 0.4, 0.4)];
   const audio = Float32Array.from([...tone(500, 0.085, 0.4), ...chunks[1], ...tone(820, 0.085, 0.4)]);
