@@ -695,6 +695,7 @@ impl Editor {
         self.token_selection = None;
         let caret = self.cursor.caret;
         let len = self.words.len();
+        let previous_word = self.cursor.display_word(len);
         let boundary_word = self.cursor.boundary_word(len);
         let rect = self.word_rects.get(boundary_word);
         let on_row = |a: egui::Rect, b: egui::Rect| (a.center().y - b.center().y).abs() < 4.0;
@@ -751,13 +752,14 @@ impl Editor {
             }),
             _ => return,
         };
-        self.cursor.place_with_affinity(next, extend, trailing);
+        let changed = self.cursor.place_with_affinity(next, extend, trailing);
         self.cursor.column = column;
         self.reveal_caret = true;
         if matches!(
             key,
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
         ) && let Some(i) = self.cursor.display_word(len)
+            && (changed || previous_word != Some(i))
             && self.can_preview()
             && self.ensure_playback()
         {
