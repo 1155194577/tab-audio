@@ -9,6 +9,7 @@ use crate::{
     infill::{Clip, Proposal, Timeline},
     input,
     playback::{self, Transport},
+    save::{self, Checkpoint, Save},
     session::{Change, Decision, Session},
     transcript::{self, Cursor},
 };
@@ -268,6 +269,7 @@ enum Shortcut {
     SelectAll,
     Copy,
     Cut,
+    Save,
     Move(Key, bool, bool),
     Agent,
     Rewrite,
@@ -304,6 +306,7 @@ impl Shortcut {
             Key::X if modifiers.matches_exact(Modifiers::COMMAND) => Self::Cut,
             Key::I if modifiers.matches_exact(Modifiers::COMMAND) => Self::Agent,
             Key::Period if modifiers.matches_exact(Modifiers::COMMAND) => Self::Rewrite,
+            Key::S if modifiers.matches_exact(Modifiers::COMMAND) => Self::Save,
             Key::Space if modifiers.is_none() => Self::Play,
             Key::Delete if modifiers.is_none() => Self::Delete,
             Key::Backspace if modifiers.is_none() => Self::Backspace,
@@ -370,6 +373,8 @@ pub struct Editor {
     session: Session,
     suggestion_after: Option<f64>,
     revealed_suggestion: Option<usize>,
+    save: Save,
+    save_key: String,
     feedback: Dataset,
     detector_proposals: Vec<u64>,
     title: String,
@@ -401,6 +406,8 @@ pub struct Editor {
     codec_track: Option<Arc<TokenTrack>>,
     #[cfg(not(target_arch = "wasm32"))]
     codec_revision: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    restoring_codec: bool,
     codec_busy: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pending_audition: Option<Cut>,
@@ -484,7 +491,30 @@ impl Editor {
             (prepare, prepared)
         };
         let peaks = waveform_peaks(&audio);
-        let session = Session::new(suggestions.len());
+        let detector_count = suggestions.len();
+        let mut session = Session::new(detector_count);
+        let save_key = save::key(&audio);
+        let restored = save::load(&save_key).and_then(|checkpoint| match checkpoint {
+            Some(checkpoint) => checkpoint
+                .restore(&mut session, &audio, &suggestions)
+                .map(|typing| Some((checkpoint.codec, typing))),
+            None => Ok(None),
+        });
+        let codec = restored
+            .as_ref()
+            .ok()
+            .and_then(|state| state.as_ref().map(|(codec, _)| *codec))
+            .filter(|codec| codec.available())
+            .unwrap_or_default();
+        let typing_proposals = restored
+            .as_ref()
+            .ok()
+            .and_then(|state| state.as_ref())
+            .map_or_else(Vec::new, |(_, typing)| typing.clone());
+        let save = Save::new(
+            Checkpoint::capture(&session, &suggestions, detector_count, codec)
+                .with_typing(typing_proposals.iter().enumerate()),
+        );
         #[cfg(not(target_arch = "wasm32"))]
         let codec_worker = codec::Worker::start(audio.clone(), bundled, ctx.clone());
         let mut editor = Self {
@@ -496,6 +526,8 @@ impl Editor {
             session,
             suggestion_after: None,
             revealed_suggestion: None,
+            save,
+            save_key,
             feedback: Dataset::new(),
             detector_proposals: Vec::new(),
             title,
@@ -506,7 +538,7 @@ impl Editor {
             source_error: None,
             cursor: Cursor::default(),
             typing: None,
-            typing_proposals: Vec::new(),
+            typing_proposals,
             timeline: None,
             #[cfg(target_arch = "wasm32")]
             speech: None,
@@ -519,12 +551,14 @@ impl Editor {
             prepare,
             #[cfg(not(target_arch = "wasm32"))]
             prepared,
-            codec: Codec::Crossfade,
+            codec,
             #[cfg(not(target_arch = "wasm32"))]
             codec_worker,
             codec_track: None,
             #[cfg(not(target_arch = "wasm32"))]
             codec_revision: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            restoring_codec: codec != Codec::Crossfade,
             codec_busy: false,
             #[cfg(not(target_arch = "wasm32"))]
             pending_audition: None,
@@ -556,6 +590,17 @@ impl Editor {
             editor
                 .detector_proposals
                 .push(editor.feedback.suggest(edit));
+        }
+        match restored {
+            Ok(Some((saved_codec, _))) => {
+                if saved_codec != codec {
+                    editor.status =
+                        format!("Saved engine {saved_codec} unavailable; using {codec}");
+                }
+                editor.update_plan(None);
+            }
+            Ok(None) => {}
+            Err(error) => editor.status = format!("Could not restore saved edits: {error}"),
         }
         editor.queue();
         editor
@@ -783,6 +828,7 @@ impl Editor {
             edit,
         );
         let at = proposal.at;
+        self.edits_changed();
         self.reveal_caret = true;
         self.update_plan(None);
         #[cfg(not(target_arch = "wasm32"))]
@@ -854,6 +900,57 @@ impl Editor {
         }
     }
 
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint::capture(
+            &self.session,
+            &self.suggestions,
+            self.detector_proposals.len(),
+            self.codec,
+        )
+        .with_typing(self.accepted_typing())
+    }
+
+    fn edits_changed(&mut self) {
+        self.save.edited(&self.checkpoint());
+    }
+
+    fn request_save(&mut self, ctx: &Context) {
+        if self.save.can_save() {
+            self.save.request(self.checkpoint());
+            ctx.request_repaint();
+        }
+    }
+
+    fn finish_save(&mut self) {
+        if matches!(self.save.state, save::State::Saving(_)) {
+            self.save.finish(&self.checkpoint(), |pending| {
+                save::store(&self.save_key, pending)
+            });
+        }
+    }
+
+    fn save_controls(&mut self, ui: &mut Ui) {
+        let shortcut = ui
+            .ctx()
+            .format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::S));
+        if ui
+            .add_enabled(self.save.can_save(), egui::Button::new("Save edits"))
+            .on_hover_text(shortcut)
+            .clicked()
+        {
+            self.request_save(ui.ctx());
+        }
+        match &self.save.state {
+            save::State::Clean => ui.label("No unsaved changes"),
+            save::State::Dirty => ui.label("Unsaved changes"),
+            save::State::Saving(_) => ui.label("Saving…"),
+            save::State::Saved => ui.label(RichText::new("Saved").color(MINT)),
+            save::State::Failed(error) => ui
+                .label(RichText::new("Save failed — retry").color(Color32::LIGHT_YELLOW))
+                .on_hover_text(error),
+        };
+    }
+
     fn update_plan(&mut self, audition: Option<Cut>) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -883,6 +980,7 @@ impl Editor {
         if self.timeline.is_some() {
             self.codec_revision += 1;
             self.codec_busy = false;
+            self.restoring_codec = false;
             self.pending_audition = None;
         }
         let plan = self.timeline.as_ref().map_or_else(
@@ -925,7 +1023,7 @@ impl Editor {
                 for span in timeline
                     .inserts
                     .iter()
-                    .filter(|span| span.boundary == boundary)
+                    .filter(|span| span.boundary.min(self.words.len()) == boundary)
                 {
                     words.push(Word {
                         text: span.text.clone(),
@@ -1112,6 +1210,7 @@ impl Editor {
     #[cfg(not(target_arch = "wasm32"))]
     fn choose_codec(&mut self, codec: Codec) {
         self.codec = codec;
+        self.restoring_codec = false;
         self.codec_track = None;
         self.codec_busy = false;
         self.pending_audition = None;
@@ -1130,6 +1229,7 @@ impl Editor {
             self.status
                 .push_str(" • Pending agent reviews cleared; reopen the agent to replan.");
         }
+        self.edits_changed();
         self.update_plan(None);
         self.queue();
     }
@@ -1155,6 +1255,7 @@ impl Editor {
                 codec::ResultEvent::Ready(decoded) => {
                     self.transport.lock().unwrap().decoded = Some(decoded);
                     self.codec_busy = false;
+                    self.restoring_codec = false;
                     self.status = format!(
                         "{} decoded • preview uses token frames, not fades",
                         self.codec
@@ -1164,9 +1265,17 @@ impl Editor {
                     }
                 }
                 codec::ResultEvent::Error(error) => {
-                    self.pending_audition = None;
-                    self.codec_busy = false;
-                    self.status = format!("{}: {error}", self.codec);
+                    let codec = self.codec;
+                    if self.restoring_codec {
+                        self.choose_codec(Codec::Crossfade);
+                        self.save.codec_fallback(&self.checkpoint());
+                        self.status =
+                            format!("Could not restore {codec}: {error} • Using Crossfade");
+                    } else {
+                        self.pending_audition = None;
+                        self.codec_busy = false;
+                        self.status = format!("{codec}: {error}");
+                    }
                 }
             }
         }
@@ -1347,6 +1456,7 @@ impl Editor {
             )
         };
         self.session.decide(decision);
+        self.edits_changed();
         prioritize_agent_reviews(&mut self.session, index, |i| {
             self.agent_edits.contains_key(i)
         });
@@ -1421,6 +1531,7 @@ impl Editor {
         }
         self.suggestion_after = None;
         self.refresh_suggestion();
+        self.edits_changed();
         self.transport.lock().unwrap().playing = false;
         if let Some(i) = self.session.focus {
             self.seek(self.source_to_timeline(self.suggestions[i].cut.start));
@@ -1546,6 +1657,7 @@ impl Editor {
         let previous = self.session.focus;
         let edit = self.feedback_edit(cut, source, None, None);
         self.session.add_manual(cut);
+        self.edits_changed();
         self.feedback.record(Action::Manual, None, edit);
         self.update_plan(Some(cut));
         self.refresh_suggestion();
@@ -1620,18 +1732,20 @@ impl Editor {
 
     fn shortcuts(&mut self, ctx: &Context) {
         if self.typing.is_some() {
-            let decision = ctx.input_mut(|input| {
+            let (decision, save) = ctx.input_mut(|input| {
                 let mut decision = None;
+                let mut save = false;
                 input.events.retain(|event| {
                     match Shortcut::from_event(event) {
                         Some((Shortcut::Accept, false)) => decision = Some(Decision::Accepted),
                         Some((Shortcut::Skip, false)) => decision = Some(Decision::Skipped),
                         Some((Shortcut::Accept | Shortcut::Skip, true)) => {}
+                        Some((Shortcut::Save, repeat)) => save |= !repeat,
                         _ => return true,
                     }
                     false
                 });
-                decision
+                (decision, save)
             });
             if let Some(decision) = decision {
                 if let Some(typing) = &mut self.typing
@@ -1644,11 +1758,15 @@ impl Editor {
                 }
                 self.decide(decision, ctx);
             }
+            if save {
+                self.request_save(ctx);
+            }
             return;
         }
         if self.prompt.is_some() {
-            let close = ctx.input_mut(|input| {
+            let (close, save) = ctx.input_mut(|input| {
                 let mut close = false;
+                let mut save = false;
                 input
                     .events
                     .retain(|event| match Shortcut::from_event(event) {
@@ -1659,10 +1777,17 @@ impl Editor {
                         Some((Shortcut::Accept | Shortcut::Previous | Shortcut::Rewrite, _)) => {
                             false
                         }
+                        Some((Shortcut::Save, repeat)) => {
+                            save |= !repeat;
+                            false
+                        }
                         _ => true,
                     });
-                close
+                (close, save)
             });
+            if save {
+                self.request_save(ctx);
+            }
             if close {
                 self.prompt = None;
                 self.modify_scope = None;
@@ -1731,6 +1856,7 @@ impl Editor {
                         self.manual(false, true, ctx);
                     }
                 }
+                Shortcut::Save => self.request_save(ctx),
                 Shortcut::Move(key, extend, jump) => self.move_caret(key, extend, jump),
                 Shortcut::Agent => {
                     if !self.agent_busy() {
@@ -2890,6 +3016,7 @@ impl Editor {
 
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.finish_save();
         self.poll_source(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2969,6 +3096,7 @@ impl eframe::App for Editor {
                     ui.label(RichText::new(error).color(Color32::LIGHT_YELLOW));
                 }
                 ui.label(RichText::new(&self.title).size(34.0).strong());
+                ui.horizontal_wrapped(|ui| self.save_controls(ui));
                 ui.add_space(12.0);
                 panel().show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -3470,6 +3598,105 @@ mod tests {
     }
 
     #[test]
+    fn typing_is_dirty_and_saved_splices_and_pending_words_round_trip() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.session = Session::new(0);
+        editor.typing_proposals.clear();
+        editor.update_plan(None);
+        let original = editor.checkpoint();
+        editor.save = Save::new(original.clone());
+        editor.begin_typing("skip".into());
+        editor.decide_typing(Decision::Skipped);
+        assert!(matches!(editor.save.state, save::State::Clean));
+        editor.begin_typing("0 pending".into());
+        editor.decide_typing(Decision::Accepted);
+        editor.cursor.place(1, false);
+        editor.begin_typing("before".into());
+        editor.decide_typing(Decision::Accepted);
+        assert!(matches!(editor.save.state, save::State::Dirty));
+
+        let mut json = String::new();
+        let checkpoint = editor.checkpoint();
+        let ctx = Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::S,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                editor.begin_typing("unaccepted draft".into());
+                editor.shortcuts(ctx);
+            },
+        );
+        assert!(matches!(editor.save.state, save::State::Saving(_)));
+        editor.save.finish(&checkpoint, |pending| {
+            json = serde_json::to_string(pending).unwrap();
+            Ok(())
+        });
+        assert!(matches!(editor.save.state, save::State::Saved));
+        let checkpoint: Checkpoint = serde_json::from_str(&json).unwrap();
+        let mut reopened = Session::new(0);
+        let edits = checkpoint
+            .restore(&mut reopened, &editor.audio, &[])
+            .unwrap();
+        assert_eq!(reopened.typing, [Decision::Accepted; 2]);
+        let timeline = Timeline::new(&editor.audio, edits.iter().enumerate()).unwrap();
+        assert_eq!(
+            timeline
+                .inserts
+                .iter()
+                .map(|span| (span.text.as_str(), span.pending))
+                .collect::<Vec<_>>(),
+            [("0", false), ("before", true), ("pending", true)]
+        );
+
+        editor.typing = None;
+        editor.history(false);
+        assert!(matches!(editor.save.state, save::State::Dirty));
+        editor.history(true);
+        assert!(matches!(editor.save.state, save::State::Clean));
+    }
+
+    #[test]
+    fn restored_codec_error_falls_back_to_crossfade_with_the_saved_cuts() {
+        let mut editor = editor_with_wrapped_transcript();
+        let cut = Cut {
+            start: 0.25,
+            end: 0.75,
+        };
+        editor.session.add_manual(cut);
+        editor.codec = Codec::SpeechTokenizer;
+        editor.restoring_codec = true;
+        editor.codec_busy = true;
+        editor.save = Save::new(editor.checkpoint());
+        let (results, receiver) = mpsc::channel();
+        editor.codec_worker.results = receiver;
+        results
+            .send((
+                editor.codec_revision,
+                codec::ResultEvent::Error("model not found".into()),
+            ))
+            .unwrap();
+
+        editor.poll_codec();
+
+        assert_eq!(editor.codec, Codec::Crossfade);
+        assert!(editor.can_preview());
+        assert!(editor.status.contains("model not found"));
+        assert!(!editor.restoring_codec);
+        assert!(!editor.codec_busy);
+        assert_eq!(editor.cuts(), [cut]);
+        assert_eq!(editor.transport.lock().unwrap().plan.0.len(), 1);
+        assert!(matches!(editor.save.state, save::State::Clean));
+    }
+
+    #[test]
     fn waveform_boundaries_cover_long_clips_in_order() {
         let frames = 408 * 48_000 + 1;
         let boundaries: Vec<_> = (0..=WAVEFORM_BUCKETS)
@@ -3644,6 +3871,27 @@ mod tests {
             );
         }
         assert_eq!(Shortcut::from_event(&event(Modifiers::NONE)), None);
+    }
+
+    #[test]
+    fn save_uses_platform_command_modifier_and_ignores_repeat() {
+        let event = |modifiers, repeat| egui::Event::Key {
+            key: Key::S,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        };
+        let mut events = vec![event(Modifiers::NONE, false)];
+        for modifier in [Modifiers::CTRL, Modifiers::MAC_CMD] {
+            let command = modifier.plus(Modifiers::COMMAND);
+            events.extend([event(command, false), event(command, true)]);
+        }
+        assert_eq!(
+            Shortcut::consume(&mut events),
+            [Shortcut::Save, Shortcut::Save]
+        );
+        assert_eq!(events, [event(Modifiers::NONE, false)]);
     }
 }
 
