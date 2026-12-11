@@ -28,15 +28,22 @@ use std::{
     time::Duration,
 };
 
-const BG: Color32 = Color32::from_rgb(20, 20, 29);
-const SURFACE: Color32 = Color32::from_rgb(29, 29, 41);
-const BORDER: Color32 = Color32::from_rgb(53, 50, 72);
-const TEXT: Color32 = Color32::from_rgb(240, 239, 249);
-const MUTED: Color32 = Color32::from_rgb(166, 161, 190);
-const VIOLET: Color32 = Color32::from_rgb(195, 176, 255);
-const MINT: Color32 = Color32::from_rgb(128, 235, 194);
-const GHOST: Color32 = Color32::from_rgb(64, 51, 92);
-const REMOVAL: Color32 = Color32::from_rgb(255, 183, 181);
+#[cfg(target_arch = "wasm32")]
+pub mod browser;
+
+const BG: Color32 = Color32::from_rgb(20, 18, 24);
+const SURFACE: Color32 = Color32::from_rgb(33, 31, 38);
+const BORDER: Color32 = Color32::from_rgb(73, 69, 79);
+const TEXT: Color32 = Color32::from_rgb(230, 224, 233);
+const MUTED: Color32 = Color32::from_rgb(202, 196, 208);
+const VIOLET: Color32 = Color32::from_rgb(208, 188, 255);
+const MINT: Color32 = Color32::from_rgb(168, 213, 186);
+const GHOST: Color32 = Color32::from_rgb(79, 55, 107);
+const PRIMARY_INK: Color32 = Color32::from_rgb(56, 30, 114);
+const SUCCESS_INK: Color32 = Color32::from_rgb(16, 43, 29);
+const ERROR: Color32 = Color32::from_rgb(242, 184, 181);
+const WARNING: Color32 = Color32::from_rgb(241, 197, 131);
+const REMOVAL: Color32 = ERROR;
 const REMOVAL_BG: Color32 = Color32::from_rgb(94, 49, 54);
 const REPLACEMENT_BG: Color32 = Color32::from_rgb(36, 67, 57);
 const ACTION_BLUE: Color32 = Color32::from_rgb(61, 165, 216);
@@ -513,11 +520,28 @@ impl Editor {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
         visuals.override_text_color = Some(TEXT);
-        visuals.widgets.inactive.bg_fill = SURFACE;
-        visuals.widgets.hovered.bg_fill = GHOST;
-        visuals.widgets.active.bg_fill = GHOST;
+        visuals.window_fill = SURFACE;
+        visuals.extreme_bg_color = BG;
+        visuals.window_corner_radius = 20.into();
+        for (widget, fill, outline) in [
+            (&mut visuals.widgets.inactive, SURFACE, BORDER),
+            (&mut visuals.widgets.hovered, GHOST, VIOLET),
+            (&mut visuals.widgets.active, GHOST, VIOLET),
+            (&mut visuals.widgets.open, GHOST, VIOLET),
+        ] {
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke = Stroke::new(1.0_f32, outline);
+            widget.corner_radius = 16.into();
+            widget.expansion = 0.0;
+        }
         visuals.selection.bg_fill = GHOST;
+        visuals.selection.stroke = Stroke::new(1.0_f32, VIOLET);
         ctx.set_visuals(visuals);
+        ctx.style_mut(|style| {
+            style.spacing.button_padding = vec2(12.0, 5.0);
+            style.spacing.interact_size.y = 26.0;
+        });
         let transport = Arc::new(Mutex::new(Transport {
             timeline: None,
             #[cfg(target_arch = "wasm32")]
@@ -717,6 +741,29 @@ impl Editor {
         }
     }
 
+    fn change_source(&mut self, ctx: &Context, action: AudioAction) {
+        match action {
+            AudioAction::Import if matches!(self.source_input, AudioInput::Idle) => {
+                self.source_error = None;
+                self.source_input = AudioInput::Pending(input::import(ctx), action);
+            }
+            AudioAction::Start if matches!(self.source_input, AudioInput::Idle) => {
+                let mut transport = self.transport.lock().unwrap();
+                transport.playing = false;
+                transport.scrub = None;
+                drop(transport);
+                self.source_error = None;
+                self.source_input = AudioInput::Pending(input::record(ctx), action);
+            }
+            AudioAction::Finish if matches!(self.source_input, AudioInput::Recording(_)) => {
+                if let AudioInput::Recording(recorder) = std::mem::take(&mut self.source_input) {
+                    self.source_input = AudioInput::Pending(recorder.finish(ctx), action);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn source_controls(&mut self, ui: &mut Ui) {
         ui.label(caption("01  /  RECORDING", MINT));
         match &self.source_input {
@@ -726,31 +773,20 @@ impl Editor {
                     .on_hover_text("Open a file in a new editing session")
                     .clicked()
                 {
-                    self.source_error = None;
-                    self.source_input =
-                        AudioInput::Pending(input::import(ui.ctx()), AudioAction::Import);
+                    self.change_source(ui.ctx(), AudioAction::Import);
                 }
                 if ui
                     .button("Record voice")
                     .on_hover_text("Record from your microphone in a new editing session")
                     .clicked()
                 {
-                    let mut transport = self.transport.lock().unwrap();
-                    transport.playing = false;
-                    transport.scrub = None;
-                    drop(transport);
-                    self.source_error = None;
-                    self.source_input =
-                        AudioInput::Pending(input::record(ui.ctx()), AudioAction::Start);
+                    self.change_source(ui.ctx(), AudioAction::Start);
                 }
             }
             AudioInput::Recording(_) => {
-                ui.label(caption("●  RECORDING", Color32::LIGHT_RED));
-                if ui.button("Stop recording").clicked()
-                    && let AudioInput::Recording(recorder) = std::mem::take(&mut self.source_input)
-                {
-                    self.source_input =
-                        AudioInput::Pending(recorder.finish(ui.ctx()), AudioAction::Finish);
+                ui.label(caption("●  RECORDING", ERROR));
+                if ui.button("Stop recording").clicked() {
+                    self.change_source(ui.ctx(), AudioAction::Finish);
                 }
             }
             AudioInput::Pending(_, action) => {
@@ -963,8 +999,17 @@ impl Editor {
     }
 
     fn delay_suggestion(&mut self, ctx: &Context) {
-        self.suggestion_after = Some(ctx.input(|i| i.time) + SUGGESTION_DELAY.as_secs_f64());
+        self.suggestion_after = Some(Self::suggestion_time(ctx) + SUGGESTION_DELAY.as_secs_f64());
         ctx.request_repaint_after(SUGGESTION_DELAY);
+    }
+
+    fn suggestion_time(
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] ctx: &Context,
+    ) -> f64 {
+        #[cfg(target_arch = "wasm32")]
+        return js_sys::Date::now() / 1000.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        ctx.input(|i| i.time)
     }
 
     fn advance_suggestion(&mut self, now: f64, ctx: &Context) {
@@ -1238,13 +1283,15 @@ impl Editor {
             .get_or_insert_with(|| (index, crate::web::speak(&span.text)));
         match result.try_recv() {
             Err(mpsc::TryRecvError::Empty) => {
-                self.reveal_caret |= self.cursor.follow(
-                    transcript::CaretWord {
-                        index: word,
-                        after: false,
-                    },
-                    self.transcript_words.len(),
-                );
+                if !self.drag_selecting && self.typing.is_none() {
+                    self.reveal_caret |= self.cursor.follow(
+                        transcript::CaretWord {
+                            index: word,
+                            after: false,
+                        },
+                        self.transcript_words.len(),
+                    );
+                }
                 ctx.request_repaint_after(Duration::from_millis(24));
                 Some(word)
             }
@@ -1400,7 +1447,19 @@ impl Editor {
         }
     }
 
-    fn follow_playback(&mut self) -> Option<usize> {
+    fn seek_playhead(&mut self, time: f64) {
+        let time = time.clamp(0.0, self.timeline_audio().duration());
+        self.token_anchor = Some(self.timeline_to_source(time));
+        self.token_selection = None;
+        self.cursor = Cursor::default();
+        self.seek(time);
+        let cuts = self.timeline_cuts(false);
+        if let Some(target) = transcript::seek_word(&self.transcript_words, &cuts, time) {
+            self.reveal_caret = self.cursor.follow(target, self.transcript_words.len());
+        }
+    }
+
+    fn playback_target(&self) -> Option<transcript::CaretWord> {
         let time = {
             let mut t = self.transport.lock().unwrap();
             if t.playing {
@@ -1409,8 +1468,11 @@ impl Editor {
                 t.last_played.take()
             }
         }? / f64::from(self.audio.rate);
-        let target =
-            transcript::playback_word(&self.transcript_words, &self.timeline_cuts(true), time)?;
+        transcript::playback_word(&self.transcript_words, &self.timeline_cuts(true), time)
+    }
+
+    fn follow_playback(&mut self) -> Option<usize> {
+        let target = self.playback_target()?;
         self.reveal_caret |= self.cursor.follow(target, self.transcript_words.len());
         (!target.after).then_some(target.index)
     }
@@ -1783,7 +1845,7 @@ impl Editor {
             }
             SuggestionAction::Snooze => {
                 self.suggestion_snoozed_until =
-                    Some(ctx.input(|i| i.time) + SUGGESTION_SNOOZE.as_secs_f64());
+                    Some(Self::suggestion_time(ctx) + SUGGESTION_SNOOZE.as_secs_f64());
                 ctx.request_repaint_after(SUGGESTION_SNOOZE);
             }
             SuggestionAction::Resume => {}
@@ -1961,16 +2023,16 @@ impl Editor {
     }
 
     fn copy_selection(&self, ctx: &Context) {
-        if let Some(range) = self.cursor.selection() {
-            let text = transcript::selection_text(
-                &self.transcript_words,
-                range,
-                &self.timeline_cuts(false),
-            );
-            if !text.is_empty() {
-                ctx.copy_text(text);
-            }
+        let text = self.selection_text();
+        if !text.is_empty() {
+            ctx.copy_text(text);
         }
+    }
+
+    fn selection_text(&self) -> String {
+        self.cursor.selection().map_or_else(String::new, |range| {
+            transcript::selection_text(&self.transcript_words, range, &self.timeline_cuts(false))
+        })
     }
 
     fn move_caret(&mut self, key: Key, extend: bool, jump: bool) {
@@ -2089,6 +2151,14 @@ impl Editor {
         if exported {
             self.warn_pending_export();
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn export_dataset(&mut self) {
+        self.status = match feedback::export() {
+            Ok(()) => "Downloaded tab-audio-feedback.jsonl".into(),
+            Err(error) => format!("Dataset export failed: {error}"),
+        };
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
@@ -2211,17 +2281,7 @@ impl Editor {
                     self.suggestion_action(SuggestionAction::GoToOrAccept, ctx);
                 }
                 Shortcut::Previous => {
-                    if let Some(index) = self.inline_suggestion() {
-                        let cuts = self.playback_cuts();
-                        self.session.focus = self
-                            .session
-                            .previous_matching(|i| self.valid_suggestion(i, &cuts));
-                        if self.session.focus != Some(index) {
-                            self.token_anchor = None;
-                            self.token_selection = None;
-                            self.queue();
-                        }
-                    }
+                    self.previous_suggestion();
                 }
                 Shortcut::Skip => {
                     self.suggestion_menu = None;
@@ -2235,9 +2295,7 @@ impl Editor {
                 Shortcut::Delete => self.manual(false, false, ctx),
                 Shortcut::Backspace => self.manual(true, false, ctx),
                 Shortcut::SelectAll => {
-                    self.token_selection = None;
-                    self.transport.lock().unwrap().scrub = None;
-                    self.cursor.select_all(self.transcript_words.len());
+                    self.select_all();
                 }
                 Shortcut::Copy => self.copy_selection(ctx),
                 Shortcut::Cut => {
@@ -2260,6 +2318,26 @@ impl Editor {
                 }
             }
         }
+    }
+
+    fn previous_suggestion(&mut self) {
+        if let Some(index) = self.inline_suggestion() {
+            let cuts = self.playback_cuts();
+            self.session.focus = self
+                .session
+                .previous_matching(|i| self.valid_suggestion(i, &cuts));
+            if self.session.focus != Some(index) {
+                self.token_anchor = None;
+                self.token_selection = None;
+                self.queue();
+            }
+        }
+    }
+
+    fn select_all(&mut self) {
+        self.token_selection = None;
+        self.transport.lock().unwrap().scrub = None;
+        self.cursor.select_all(self.transcript_words.len());
     }
 
     fn agent_busy(&self) -> bool {
@@ -2916,7 +2994,7 @@ impl Editor {
             } else if focus.is_some_and(within) {
                 VIOLET
             } else {
-                Color32::from_rgb(97, 83, 138)
+                Color32::from_rgb(118, 102, 150)
             };
             painter.line_segment(
                 [pos2(x, mid - h), pos2(x, mid + h)],
@@ -2932,13 +3010,7 @@ impl Editor {
             && let Some(at) = response.interact_pointer_pos()
         {
             let time = f64::from((at.x - rect.left()) / rect.width()) * duration;
-            self.token_anchor = Some(self.timeline_to_source(time));
-            self.token_selection = None;
-            self.cursor = Cursor::default();
-            self.seek(time);
-            if let Some(target) = transcript::seek_word(&self.transcript_words, &cuts, time) {
-                self.reveal_caret = self.cursor.follow(target, self.transcript_words.len());
-            }
+            self.seek_playhead(time);
         }
     }
 
@@ -3335,30 +3407,25 @@ impl Editor {
                 );
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(agent.map_or_else(
-                        || match s.kind {
-                            Kind::Filler => {
-                                "Remove a hesitation without touching the surrounding words."
-                            }
-                            Kind::Pause => "Tighten the gap while keeping a natural beat.",
-                            Kind::Retake => "Drop the first attempt and keep the clean restart.",
-                            Kind::Breath => "Trim low-level noise between spoken words.",
-                            Kind::Agent => "Review the proposed cut.",
-                        },
-                        |edit| edit.reason.as_str(),
-                    ))
+                    RichText::new(
+                        agent.map_or_else(|| s.kind.description(), |edit| edit.reason.as_str()),
+                    )
                     .size(14.0)
                     .color(MUTED),
                 );
                 if let Some(warning) = agent.and_then(|edit| edit.warning) {
-                    ui.label(RichText::new(warning).color(Color32::LIGHT_YELLOW));
+                    ui.label(RichText::new(warning).color(WARNING));
                 }
                 ui.add_space(16.0);
                 if ui
                     .add_sized(
                         [ui.available_width(), 34.0],
-                        egui::Button::new(RichText::new("Tab    Apply & next").strong().color(BG))
-                            .fill(VIOLET),
+                        egui::Button::new(
+                            RichText::new("Tab    Apply & next")
+                                .strong()
+                                .color(PRIMARY_INK),
+                        )
+                        .fill(VIOLET),
                     )
                     .clicked()
                 {
@@ -3459,7 +3526,7 @@ impl eframe::App for Editor {
         }
         let playback_word = self.follow_playback();
         self.refresh_suggestion();
-        self.advance_suggestion(ctx.input(|i| i.time), ctx);
+        self.advance_suggestion(Self::suggestion_time(ctx), ctx);
         self.shortcuts(ctx);
         self.suggestion_feedback_prompt(ctx);
         #[cfg(target_arch = "wasm32")]
@@ -3495,7 +3562,7 @@ impl eframe::App for Editor {
                             .add_enabled(
                                 self.can_preview(),
                                 egui::Button::new(
-                                    RichText::new("Export WAV  ↗").color(BG).strong(),
+                                    RichText::new("Export WAV  ↗").color(SUCCESS_INK).strong(),
                                 )
                                 .fill(MINT),
                             )
@@ -3505,10 +3572,7 @@ impl eframe::App for Editor {
                         }
                         #[cfg(target_arch = "wasm32")]
                         if ui.button("Export edit dataset").clicked() {
-                            self.status = match feedback::export() {
-                                Ok(()) => "Downloaded tab-audio-feedback.jsonl".into(),
-                                Err(error) => format!("Dataset export failed: {error}"),
-                            };
+                            self.export_dataset();
                         }
                     });
                 });
@@ -3517,7 +3581,7 @@ impl eframe::App for Editor {
                 ui.add_space(13.0);
                 ui.horizontal_wrapped(|ui| self.source_controls(ui));
                 if let Some(error) = &self.source_error {
-                    ui.label(RichText::new(error).color(Color32::LIGHT_YELLOW));
+                    ui.label(RichText::new(error).color(WARNING));
                 }
                 ui.label(RichText::new(&self.title).size(34.0).strong());
                 ui.horizontal_wrapped(|ui| self.save_controls(ui));
@@ -3618,7 +3682,7 @@ impl eframe::App for Editor {
                 if let Some(error) = &self.feedback.error {
                     ui.label(
                         RichText::new(format!("Some edit feedback could not be saved: {error}"))
-                            .color(Color32::LIGHT_YELLOW)
+                            .color(WARNING)
                             .size(13.0),
                     );
                 }
@@ -3630,16 +3694,12 @@ fn panel() -> Frame {
     Frame::new()
         .inner_margin(Margin::same(15))
         .fill(SURFACE)
-        .corner_radius(9)
+        .corner_radius(20)
         .stroke(Stroke::new(1.0_f32, BORDER))
 }
 
 fn caption(text: impl Into<String>, color: Color32) -> RichText {
-    RichText::new(text)
-        .monospace()
-        .size(12.0)
-        .color(color)
-        .strong()
+    RichText::new(text).size(12.0).color(color).strong()
 }
 
 fn clock(seconds: f64) -> String {

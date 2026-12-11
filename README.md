@@ -42,10 +42,11 @@ Typed words that match the source transcript reuse audio from the nearest matchi
 
 The browser edition opens the bundled diary and supports the same Tab/Esc review, manual word cuts, Crossfade playback, and Ctrl+I (Cmd+I on macOS) offline agent. Use **Export WAV** to download your edit. Audio processing stays in your browser; model codecs and online planning are desktop-only.
 
-To run it locally, install [Trunk](https://trunkrs.dev/) 0.21.14, then run:
+The web interface uses Material UI for React and shares the Rust editor and audio engine with the desktop app. To run it locally, install Node.js 22+ and [Trunk](https://trunkrs.dev/) 0.21.14, then run:
 
 ```sh
 rustup target add wasm32-unknown-unknown
+npm ci
 trunk serve --locked
 ```
 
@@ -101,6 +102,8 @@ Choose a **Preview engine** under the waveform. Crossfade edits the original PCM
 - **SpeechTokenizer:** Download `config.json` and `SpeechTokenizer.pt` from [fnlp/SpeechTokenizer](https://huggingface.co/fnlp/SpeechTokenizer/tree/4d54939beef00572fa7bfe41ee35a335c3732f51/speechtokenizer_hubert_avg). In a Python virtual environment install compatible CPU PyTorch and torchaudio (tested with 2.6.0), then `pip install speechtokenizer==1.0.1 beartype tensorboard`. Set `TAB_AUDIO_PYTHON` to the venv's Python executable, `SPEECHTOKENIZER_CONFIG` to the config path, and `SPEECHTOKENIZER_MODEL` to the weights path. Run `cargo run --locked --release`; no extra Rust feature is needed.
 
 See the [codec comparison](docs/codec-comparison.md) for timings, seam measurements, reproduction commands, and playable exports.
+
+The [CPU token-swap infill prototype](docs/speech-token-infill.md) tries inserting a new TTS word using only a 2–3 second voice excerpt. It runs as a standalone script; it does not change editor playback or export.
 
 [Mimi's ghost tokens](docs/screenshots/03-mimi-ghost-tokens.png) · [Mimi after three Tabs](docs/screenshots/04-mimi-after-three-tabs.png) · [SpeechTokenizer's ghost tokens](docs/screenshots/05-speechtokenizer-ghost-tokens.png)
 
