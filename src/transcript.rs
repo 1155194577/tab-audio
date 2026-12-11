@@ -63,6 +63,22 @@ impl Cursor {
         true
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn align_to_visible_word(&mut self, words: &[Word], cuts: &[Cut]) {
+        let Some(target) = self.target(words.len()) else {
+            return;
+        };
+        if self.selection().is_some() || !is_removed(&words[target.index], cuts) {
+            return;
+        }
+        let available = |i: &usize| !is_removed(&words[*i], cuts);
+        if let Some(index) = (target.index + 1..words.len()).find(available) {
+            self.place(index, false);
+        } else if let Some(index) = (0..target.index).rev().find(available) {
+            self.place_with_affinity(index + 1, false, true);
+        }
+    }
+
     fn boundary_word(&self, len: usize) -> usize {
         self.caret
             .saturating_sub(usize::from(self.trailing))
@@ -701,5 +717,50 @@ mod tests {
         cursor.place(0, false);
         cursor.navigate(Key::ArrowRight, false, false, &words, &cuts, &[]);
         assert_eq!(cursor.target(words.len()).map(|t| t.index), Some(3));
+    }
+
+    #[test]
+    fn extending_from_a_cut_word_starts_at_the_visible_caret() {
+        let words: Vec<_> = (0..4)
+            .map(|i| Word {
+                text: format!("w{i}"),
+                start: f64::from(i),
+                end: f64::from(i) + 0.5,
+                paragraph: 0,
+            })
+            .collect();
+        let cuts = [
+            Cut {
+                start: 1.0,
+                end: 1.5,
+            },
+            Cut {
+                start: 3.0,
+                end: 3.5,
+            },
+        ];
+        let mut cursor = Cursor::default();
+        cursor.place(1, false);
+        cursor.align_to_visible_word(&words, &cuts);
+        assert_eq!(
+            cursor.target(words.len()),
+            Some(CaretWord {
+                index: 2,
+                after: false
+            })
+        );
+        cursor.navigate(Key::ArrowRight, true, false, &words, &cuts, &[]);
+        let cut = selection_cut(&words, cursor.selection().unwrap()).unwrap();
+        assert_eq!((cut.start, cut.end), (2.0, 2.5));
+
+        cursor.place(3, false);
+        cursor.align_to_visible_word(&words, &cuts);
+        assert_eq!(
+            cursor.target(words.len()),
+            Some(CaretWord {
+                index: 2,
+                after: true
+            })
+        );
     }
 }
