@@ -268,7 +268,7 @@ impl Editor {
             scrub: None,
         }));
         #[cfg(not(target_arch = "wasm32"))]
-        let (stream, status) = match playback::start(audio.clone(), transport.clone()) {
+        let (stream, status) = match playback::start(&audio, &transport) {
             Ok(stream) => (Some(stream), "Original audio stays untouched.".to_owned()),
             Err(error) => (None, format!("Audio output unavailable: {error}")),
         };
@@ -604,7 +604,7 @@ impl Editor {
         }
         #[cfg(target_arch = "wasm32")]
         if self.stream.is_none() {
-            match playback::start(self.audio.clone(), self.transport.clone()) {
+            match playback::start(&self.audio, &self.transport) {
                 Ok(stream) => self.stream = Some(stream),
                 Err(error) => self.status = format!("Audio output unavailable: {error}"),
             }
