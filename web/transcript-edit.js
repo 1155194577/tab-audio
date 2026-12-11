@@ -1,0 +1,115 @@
+import { diffArrays } from "diff";
+
+export function transcriptChanged(previous, text, reference) {
+  return previous.text !== text || previous.reference !== reference;
+}
+
+export function transcriptText(words) {
+  return words.map((word, index) =>
+    (index === 0 ? "" : words[index - 1].paragraph === word.paragraph ? " " : "\n") + word.text
+  ).join("");
+}
+
+const wordKey = (text) => {
+  const normalized = text.normalize("NFC").toLowerCase();
+  return normalized.replace(/^[\p{P}]+|[\p{P}]+$/gu, "") || normalized;
+};
+
+export function alignTranscript(words, text, reference = words) {
+  const tokens = [...text.matchAll(/\r\n?|\n|\S+/g)].map((match) => {
+    const [text] = match;
+    const start = match.index;
+    const span = { start, end: start + text.length };
+    return /^[\r\n]/.test(text) ? { ...span, newline: true } : { ...span, text };
+  });
+  const target = tokens.filter((token) => !token.newline);
+  const available = new Set(words.map((word) => word.source));
+  const sourceKeys = reference.map((word) => wordKey(word.text));
+  const targetKeys = target.map((token) => wordKey(token.text));
+  const used = new Set();
+  const matched = new Set();
+  let sourceIndex = 0;
+  let targetIndex = 0;
+  // Bound the diff cost for large replacements; unmatched tokens still reuse source clips.
+  const changes = diffArrays(sourceKeys, targetKeys, { maxEditLength: 1024 }) ?? [];
+  for (const { count, added, removed } of changes) {
+    if (added) targetIndex += count;
+    else if (removed) sourceIndex += count;
+    else for (let i = 0; i < count; i++) {
+      const source = reference[sourceIndex++].source;
+      if (available.has(source) || source === undefined) {
+        used.add(source);
+        matched.add(targetIndex);
+        target[targetIndex].source = source;
+      }
+      targetIndex++;
+    }
+  }
+
+  const options = new Map();
+  words.forEach(({ text, source }) => {
+    const key = wordKey(text);
+    if (!options.has(key)) options.set(key, { all: [], unused: [], next: 0 });
+    const group = options.get(key);
+    group.all.push(source);
+    if (!used.has(source)) group.unused.push(source);
+  });
+  target.forEach((token, index) => {
+    if (matched.has(index)) return;
+    const group = options.get(targetKeys[index]);
+    if (group) token.source = group.unused[group.next++] ?? group.all[0];
+  });
+  return tokens;
+}
+
+export function transcriptParts(words, text, reference) {
+  return alignTranscript(words, text, reference).map(({ newline, text, source }) => newline ? { newline } : { text, source });
+}
+
+export function playheadEditorOffset(session, applied, draft, reference, cursor) {
+  const { editWords, removed, arrangedPreview } = session;
+  const visible = removed.flatMap((isRemoved, i) => isRemoved ? [] : [i]);
+  if (!visible.length) return;
+  const next = visible.findIndex((i) => i >= cursor);
+  const index = next === -1 ? visible.length - 1 : next;
+  const preview = arrangedPreview ? applied : { words: editWords, text: transcriptText(editWords) };
+  const played = alignTranscript(preview.words, preview.text, preview.reference).filter((part) => !part.newline)[index];
+  if (!played) return;
+  const words = alignTranscript(editWords, draft, reference).filter((part) => !part.newline);
+  if (!transcriptChanged(preview, draft, reference)) return words[index]?.start;
+  return words.filter((word) => played.source !== undefined ? word.source === played.source : word.text === played.text)
+    .reduce((closest, word) =>
+      !closest || Math.abs(word.start - played.start) < Math.abs(closest.start - played.start) ? word : closest
+    , null)?.start;
+}
+
+export function affectsWord(suggestion, word) {
+  return (suggestion.timelineCuts ?? [suggestion.cut]).some((cut) => word.start < cut.end && cut.start < word.end);
+}
+
+export function suggestionEdits(words, text, suggestions, reference) {
+  const positions = alignTranscript(words, text, reference);
+  const bySource = new Map(words.map((word) => [word.source, word]));
+  return suggestions.flatMap((suggestion, index) => {
+    if (suggestion.decision !== "pending") return [];
+    const ranges = [];
+    for (const token of positions) {
+      const word = bySource.get(token.source);
+      if (!word || !affectsWord(suggestion, word)) continue;
+      const end = token.end + (text.slice(token.end).match(/^[^\S\r\n]+/)?.[0].length ?? 0);
+      const previous = ranges.at(-1);
+      if (previous?.end === token.start) previous.end = end;
+      else ranges.push({ start: token.start, end });
+    }
+    return ranges.length ? [{ index, title: suggestion.reason, ranges }] : [];
+  });
+}
+
+export function keptAfterCut(words, text, ranges, reference) {
+  let cut = 0;
+  return alignTranscript(words, text, reference).flatMap((token) => {
+    while (ranges[cut]?.end <= token.start) cut++;
+    if (token.newline || ranges[cut]?.start <= token.start) return [];
+    return [{ text: token.text, source: token.source }];
+  });
+}

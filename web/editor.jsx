@@ -1,12 +1,9 @@
-import { Box, Button, Card, CardContent, Chip, Divider, IconButton, Paper, Slider, Stack, TextField, Tooltip, Typography, useTheme } from "@mui/material";
-import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
+import { Box, Button, Card, CardContent, Chip, Divider, IconButton, Paper, Slider, Stack, Tooltip, Typography, useTheme } from "@mui/material";
 import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
 import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
-import RedoRoundedIcon from "@mui/icons-material/RedoRounded";
-import UndoRoundedIcon from "@mui/icons-material/UndoRounded";
 import { alpha } from "@mui/material/styles";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 
 export const clock = (time) => {
   const tenths = Math.floor(time * 10);
@@ -16,20 +13,17 @@ export const clock = (time) => {
 };
 
 const includesTime = (cut, time) => cut && cut.start <= time && time < cut.end;
-const overlapsWord = (cut, word) => cut && cut.start < word.end && word.start < cut.end;
 
 export function Transport({ session, transport, onSeek, onCommand }) {
-  const { duration, peaks, suggestions, focus, cuts, waveformCuts, playbackAvailable } = session;
+  const { duration, peaks, cuts, cutCount, playbackAvailable } = session;
   const { position, playing, previewWord } = transport;
   const theme = useTheme();
-  const current = suggestions[focus]?.timelineCuts ?? [];
   const max = Math.max(duration, 0.001);
   const bars = peaks.map((peak, i) => {
     const time = i / peaks.length * max;
     const height = Math.max(2, Math.sqrt(peak) * 40);
-    const color = waveformCuts.some((c) => includesTime(c, time)) ? theme.palette.success.main
-      : current.some((c) => includesTime(c, time)) ? theme.palette.primary.main
-        : alpha(theme.palette.primary.main, 0.46);
+    const color = cuts.some((c) => includesTime(c, time)) ? theme.palette.success.main
+      : alpha(theme.palette.primary.main, 0.46);
     return <line key={i} x1={i + 0.5} x2={i + 0.5} y1={50 - height} y2={50 + height}
       stroke={color} strokeWidth="2.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />;
   });
@@ -56,8 +50,7 @@ export function Transport({ session, transport, onSeek, onCommand }) {
           </Typography>
           <Box sx={{ flexGrow: 1 }} />
           {previewWord !== null && <Chip size="small" label="Word preview" color="primary" />}
-          <Chip size="small" label="Crossfade" color="success" variant="outlined" />
-          <Chip size="small" label={`${cuts.length} ${cuts.length === 1 ? "cut" : "cuts"}`} />
+          <Chip size="small" label={`${cutCount} ${cutCount === 1 ? "cut" : "cuts"}`} />
         </Stack>
         <Paper variant="outlined" sx={{ bgcolor: "background.default", borderRadius: 2, overflow: "hidden" }}>
           <Box component="svg" viewBox={`0 0 ${peaks.length} 100`} preserveAspectRatio="none" aria-hidden="true"
@@ -79,17 +72,10 @@ export function Transport({ session, transport, onSeek, onCommand }) {
   );
 }
 
-export function Transcript({ session, transport, root, onPlaceWord, onDragState, onFocusSuggestion, onCommand, onAgent, onType, onDecideTyping }) {
-  const { words, removed, cutWords, pendingWords, draft, typingReview, selection, suggestions, focus, canEditTranscript } = session;
-  const { auditioning, caret, playingWord, position } = transport;
+export function Transcript({ session, transport, root, onPlaceWord, onDragState }) {
+  const { words, removed, cutWords, selection, pendingWords } = session;
+  const { caret, playingWord } = transport;
   const pointer = useRef(null);
-  const typingInput = useRef(null);
-  const composing = useRef(false);
-  useLayoutEffect(() => {
-    if (!draft && document.activeElement === root.current) {
-      typingInput.current?.focus({ preventScroll: true });
-    }
-  }, [draft, root]);
   const visible = words.flatMap((_, index) => removed[index] ? [] : [index]);
   const caretIndex = caret && (visible.find((i) => i >= caret.index) ?? visible.at(-1));
   const caretAfter = caretIndex === caret?.index ? caret?.after : caretIndex < caret?.index;
@@ -104,25 +90,10 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     if (rect.top < view.top) region.scrollTop -= view.top - rect.top;
     else if (rect.bottom > view.bottom) region.scrollTop += rect.bottom - view.bottom;
   }, [revealIndex, root]);
-  const draftAfter = draft?.range.start === draft?.range.end && draft?.trailing;
-  const draftIndex = draft && (draftAfter
-    ? visible.findLast((i) => i < draft.range.start)
-    : visible.find((i) => i >= draft.range.start));
-  const draftField = draft && <Box component="span" sx={{ display: "inline-flex", verticalAlign: "middle", mx: 0.5 }}>
-    <TextField autoFocus size="small" value={draft.text} onChange={(event) => onType(event.target.value)}
-      placeholder="Delete selected words" slotProps={{ htmlInput: { "aria-label": "Transcript edit" } }} />
-  </Box>;
 
-  const gapTags = new Map();
-  suggestions.forEach((item, index) => {
-    const before = item.gapAfter;
-    if (before != null && (item.decision === "pending" || item.decision === "accepted")) {
-      gapTags.set(before, [...(gapTags.get(before) ?? []), [item, index]]);
-    }
-  });
   const groups = new Map();
   words.forEach((word, index) => {
-    if (removed[index] && !gapTags.has(index)) return;
+    if (removed[index]) return;
     if (!groups.has(word.paragraph)) groups.set(word.paragraph, []);
     groups.get(word.paragraph).push([word, index]);
   });
@@ -133,16 +104,14 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     const rect = el.getBoundingClientRect();
     return { index: Number(el.dataset.word), after: x > (rect.left + rect.right) / 2 };
   };
-  const focusTranscript = () => (typingInput.current ?? root.current).focus({ preventScroll: true });
   const pointerDown = (event) => {
-    if (draft) return;
     const word = atWord(event.target, event.clientX);
     if (!word || event.button !== 0 || pointer.current) return;
     const touch = event.pointerType === "touch";
     pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey, touch };
     if (touch) return;
     event.preventDefault();
-    focusTranscript();
+    root.current.focus({ preventScroll: true });
     root.current.setPointerCapture(event.pointerId);
     onDragState(true);
   };
@@ -185,7 +154,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     pointer.current = null;
     if (!start.touch) onDragState(false);
     if (click && !start.moved) {
-      if (start.touch) focusTranscript();
+      if (start.touch) root.current.focus({ preventScroll: true });
       onPlaceWord(start.index, start.after, start.extend, true);
     }
   };
@@ -193,114 +162,64 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
   return (
     <Card component="section" aria-labelledby="transcript-title" sx={{ minWidth: 0 }}>
       <CardContent sx={{ px: { xs: 2, sm: 3 }, pt: 2.5 }}>
-        <Stack direction="row" spacing={1} sx={{ justifyContent: "space-between", alignItems: "center" }}>
-          <Typography id="transcript-title" variant="h2">Transcript</Typography>
-          <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
-            <Tooltip title="Undo"><IconButton size="small" aria-label="Undo" onClick={() => onCommand("undo")}><UndoRoundedIcon /></IconButton></Tooltip>
-            <Tooltip title="Redo"><Box component="span"><IconButton size="small" aria-label="Redo" disabled={!!draft}
-              onClick={() => onCommand("redo")}><RedoRoundedIcon /></IconButton></Box></Tooltip>
-            {canEditTranscript && <Button size="small" disabled={!!draft} onClick={() => onType("")}>Edit text</Button>}
-            <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />} onClick={onAgent}>Ask agent</Button>
-          </Stack>
-        </Stack>
+        <Typography id="transcript-title" variant="h2">Transcript</Typography>
         {visible.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
-          Click a word to seek. Type or paste to edit, or press Delete to propose a cut.
+          Press Space to play, or click a word or use the arrow keys to hear it.
         </Typography>}
-        {(draft || typingReview) && <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
-          <Button size="small" variant="contained" onClick={() => onDecideTyping("applyTyping")}>Apply edit · Tab</Button>
-          <Button size="small" onClick={() => onDecideTyping("skipTyping")}>Skip edit · Esc</Button>
-        </Stack>}
+        {pendingWords.some(Boolean) && <Typography variant="body2" color="warning.main" sx={{ mb: 1 }}>
+          Underlined words are pending audio infill and play as silence.
+        </Typography>}
         <Divider sx={{ mt: visible.length === 0 ? 2 : 0 }} />
-        <Box ref={root} tabIndex={0} aria-label="Transcript editor" role="group"
-          onFocus={(event) => {
-            if (event.target === event.currentTarget && !event.currentTarget.contains(event.relatedTarget)) {
-              typingInput.current?.focus({ preventScroll: true });
-            }
-          }}
+        <Box ref={root} tabIndex={0} aria-label="Transcript preview" role="group"
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
           onPointerCancel={endPointer} onLostPointerCapture={endPointer}
           sx={{
             minHeight: { xs: 120, sm: 220 }, maxHeight: { xs: 420, lg: 430 }, overflow: "auto",
             py: 1.5, px: 0.5, userSelect: "none", borderRadius: 1,
             "&:focus": { outline: "none" },
-            "&:focus-visible, &:has([data-transcript-input]:focus-visible)": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
+            "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
           }}>
-          {canEditTranscript && !draft && <TextField inputRef={typingInput} tabIndex={-1}
-            slotProps={{ htmlInput: { tabIndex: -1, "aria-label": "Type into transcript", "data-transcript-input": "" } }}
-            onCompositionStart={() => { composing.current = true; }}
-            onCompositionEnd={(event) => {
-              composing.current = false;
-              event.target.value = "";
-              if (event.data.trim()) onType(event.data);
-            }}
-            onChange={(event) => {
-              if (composing.current || event.nativeEvent.isComposing) return;
-              const text = event.target.value;
-              event.target.value = "";
-              if (text.trim()) onType(text);
-            }}
-            sx={{ position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden", pointerEvents: "none" }} />}
-          {!canEditTranscript && <Typography color="text.secondary">No transcript for this audio.</Typography>}
-          {canEditTranscript && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}
+          {words.length === 0 && <Typography color="text.secondary">
+            {session.hasTranscript ? "All transcript words have been cut." : "No transcript for this audio."}
+          </Typography>}
+          {words.length > 0 && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}
           {[...groups].map(([paragraph, entries]) => (
             <Typography key={paragraph} component="p" sx={{ fontSize: { xs: 17, sm: 20 }, lineHeight: 1.9, my: 1 }}>
               {entries.map(([word, index]) => {
                 const selected = selection && selection.start <= index && index < selection.end;
-                const marker = !draft && !selection && caretIndex === index;
+                const marker = !selection && caretIndex === index;
                 const spoken = playingWord === index;
-                const overlaps = (item) => item.timelineCuts.some((cut) => overlapsWord(cut, word));
-                const focused = focus != null && overlaps(suggestions[focus]);
-                const ghost = focused || suggestions.some((item) => item.decision === "pending" && overlaps(item));
+                const pending = pendingWords[index];
                 const cut = cutWords[index];
-                const infill = pendingWords[index];
-                const replacing = draft && draft.range.start <= index && index < draft.range.end;
-                const decoration = [
-                  (cut || ghost || replacing) && "line-through",
-                  (infill || (auditioning && includesTime(word, position))) && "underline",
-                ].filter(Boolean).join(" ") || "none";
                 return (
                   <Box component="span" key={index} sx={{ whiteSpace: "normal" }}>
-                    {draftIndex === index && !draftAfter && draftField}
-                    {!removed[index] && <><Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
-                      title={infill ? "Pending infill · omitted from WAV export" : undefined}
+                    <Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
+                      title={pending ? "Pending audio infill" : undefined}
                       data-caret={marker ? (caretAfter ? "after" : "before") : undefined} sx={(theme) => ({
                       position: "relative", display: "inline-block", cursor: "text", px: 0.2,
                       borderRadius: 0.25,
-                      color: spoken ? "success.contrastText" : cut ? "text.secondary" : ghost ? "primary.main" : "text.primary",
-                      bgcolor: spoken ? "success.main" : selected || focused ? alpha(theme.palette.primary.main, selected ? 0.28 : 0.16) : "transparent",
+                      color: spoken ? "success.contrastText" : pending ? "warning.main" : cut ? "text.secondary" : "text.primary",
+                      bgcolor: spoken ? "success.main" : selected ? alpha(theme.palette.primary.main, 0.28) : "transparent",
                       opacity: cut && !spoken ? 0.62 : 1,
-                      textDecoration: decoration,
-                      ...(infill && { textDecorationColor: theme.palette.warning.main }),
+                      textDecoration: pending ? "underline dotted" : cut ? "line-through" : "none",
                       "&:hover": { bgcolor: spoken ? "success.main" : alpha(theme.palette.primary.main, 0.18) },
                       ...(marker && { "&::after": {
                         content: '""', position: "absolute", top: "18%", bottom: "18%",
                         [caretAfter ? "right" : "left"]: -1, width: "2px", bgcolor: "primary.main",
                       } }),
-                    })}>{word.text}</Box>{" "}</>}
-                    {draftIndex === index && draftAfter && draftField}
-                    {(gapTags.get(index) ?? []).map(([item, id]) => (
-                      <Chip key={id} size="small" component={item.decision === "pending" ? "button" : "span"}
-                        onClick={item.decision === "pending" ? () => {
-                          focusTranscript();
-                          onFocusSuggestion(id);
-                        } : undefined}
-                        label={`${item.kind} ${(item.cut.end - item.cut.start).toFixed(1)}s`}
-                        color={item.decision === "accepted" ? "success" : "primary"}
-                        variant={id === focus ? "filled" : "outlined"} sx={{ mr: 0.5, verticalAlign: "middle" }} />
-                    ))}
+                    })}>{word.text}</Box>{" "}
                   </Box>
                 );
               })}
             </Typography>
           ))}
-          {draftIndex == null && draftField}
         </Box>
       </CardContent>
     </Card>
   );
 }
 
-export function Suggestions({ session, onCommand, mac }) {
+export function Suggestions({ session, onCommand, mac, alreadyRemoved }) {
   const { suggestions, focus } = session;
   const count = suggestions.filter((item) => item.decision === "pending").length;
   const current = suggestions[focus];
@@ -322,15 +241,16 @@ export function Suggestions({ session, onCommand, mac }) {
               </Typography>
               <Typography variant="body2" color="text.secondary">{current.reason}</Typography>
               {current.warning && <Typography variant="body2" color="warning.main">{current.warning}</Typography>}
-              <Button variant="contained" fullWidth onClick={() => onCommand("apply")} sx={{ mt: 1 }}>Apply &amp; next · Tab</Button>
-              <Button variant="outlined" fullWidth onClick={() => onCommand("skip")}>Skip · Esc</Button>
-              <Button variant="text" fullWidth onClick={() => onCommand("previous")}>Previous · Shift + Tab</Button>
+              <Button variant="contained" fullWidth disabled={alreadyRemoved || session.source !== "idle"}
+                onClick={() => onCommand("apply")} sx={{ mt: 1 }}>{alreadyRemoved ? "Removed in editor" : "Apply cut"}</Button>
+              <Button variant="outlined" fullWidth onClick={() => onCommand("skip")}>Skip</Button>
+              <Button variant="text" fullWidth onClick={() => onCommand("previous")}>Previous</Button>
             </Stack>
           ) : (
             <Stack spacing={1}>
               <CheckCircleOutlinedIcon color="success" />
               <Typography variant="h2">Queue complete</Typography>
-              <Typography variant="body2" color="text.secondary">Listen back, make a manual cut, or export your edited take.</Typography>
+              <Typography variant="body2" color="text.secondary">Keep editing or switch to Preview to listen back.</Typography>
             </Stack>
           )}
         </CardContent>
@@ -340,10 +260,10 @@ export function Suggestions({ session, onCommand, mac }) {
           <Typography id="keyboard-title" variant="overline" color="text.secondary">Quick keys</Typography>
           <Stack spacing={1.1} sx={{ mt: 1.25 }}>
             {[
-              ["Space", "Play / pause"], ["Shift + arrows", "Select words"],
-              ["Delete", "Propose a cut"], [mac ? "⌘ + Z" : "Ctrl + Z", "Undo"],
+              [mac ? "⌘ + F" : "Ctrl + F", "Find and replace"],
+              [mac ? "⌘ + Z" : "Ctrl + Z", "Undo"],
               [mac ? "⌘ + S" : "Ctrl + S", "Save edits"],
-              [mac ? "⌘ + I" : "Ctrl + I", "Ask agent"], ["F6", "Focus app controls"],
+              [mac ? "⌘ + ." : "Ctrl + .", "Show code actions"],
             ].map(([key, label]) => (
               <Stack key={key} direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
                 <Chip component="kbd" size="small" variant="outlined" label={key} />
