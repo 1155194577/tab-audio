@@ -467,6 +467,7 @@ pub struct Editor {
     modify_scope: Option<Range<usize>>,
     open_rewrite: bool,
     rewrite_scope: Option<Range<usize>>,
+    rewrite_modify_button: Option<egui::Id>,
     prompt_error: Option<&'static str>,
     focus_prompt: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -623,6 +624,7 @@ impl Editor {
             modify_scope: None,
             open_rewrite: false,
             rewrite_scope: None,
+            rewrite_modify_button: None,
             prompt_error: None,
             focus_prompt: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -2038,6 +2040,28 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
+        if let Some(id) = self.rewrite_modify_button.take()
+            && let Some(scope) = self.rewrite_scope.clone()
+            && ctx.read_response(id).is_some_and(|button| button.clicked())
+        {
+            self.open_modify(scope);
+            let mut opening_text = String::new();
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    if let egui::Event::Text(text) | egui::Event::Paste(text) = event {
+                        opening_text.extend(
+                            text.chars()
+                                .filter(|ch| !ch.is_control())
+                                .take(1000 - opening_text.chars().count()),
+                        );
+                        false
+                    } else {
+                        true
+                    }
+                });
+            });
+            self.prompt = Some(opening_text);
+        }
         if self.suggestion_feedback.is_some() {
             return;
         }
@@ -2427,6 +2451,7 @@ impl Editor {
                 let id = ui.make_persistent_id("modify-instruction");
                 let focus = std::mem::take(focus_prompt);
                 if focus {
+                    egui::text_edit::TextEditState::default().store(ui.ctx(), id);
                     ui.memory_mut(|memory| memory.request_focus(id));
                 }
                 let field = ui.add(
@@ -2437,6 +2462,7 @@ impl Editor {
                         .char_limit(1000),
                 );
                 if focus {
+                    field.request_focus();
                     ui.scroll_to_rect(field.rect, None);
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -2523,10 +2549,9 @@ impl Editor {
             ui.set_min_width(150.0);
             ui.label(RichText::new("Rewrite").color(MUTED).strong());
             ui.add_space(5.0);
-            if ui
-                .add_sized([150.0, 25.0], egui::Button::new("Modify"))
-                .clicked()
-            {
+            let modify = ui.add_sized([150.0, 25.0], egui::Button::new("Modify"));
+            self.rewrite_modify_button = Some(modify.id);
+            if modify.clicked() {
                 ui.close();
                 Some(true)
             } else if ui
@@ -2543,10 +2568,7 @@ impl Editor {
         self.rewrite_scope = open.then(|| scope.clone());
         match action {
             Some(true) => {
-                self.modify_scope = Some(scope);
-                self.prompt = Some(String::new());
-                self.prompt_error = None;
-                self.focus_prompt = true;
+                self.open_modify(scope);
                 ui.ctx().request_repaint();
             }
             Some(false) => {
@@ -2569,6 +2591,14 @@ impl Editor {
             }
             None => {}
         }
+    }
+
+    fn open_modify(&mut self, scope: Range<usize>) {
+        self.rewrite_scope = None;
+        self.modify_scope = Some(scope);
+        self.prompt = Some(String::new());
+        self.prompt_error = None;
+        self.focus_prompt = true;
     }
 
     fn display_cut(&self, cut: Cut) -> Cut {
@@ -3890,6 +3920,52 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn modify_receives_text_arriving_in_the_same_frame_as_the_click() {
+        let ctx = Context::default();
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place(0, false);
+        editor.cursor.place(1, true);
+        editor.open_rewrite = true;
+        let mut frame = |events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    editor.shortcuts(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        editor.transcript(ui, None, None, 300.0);
+                    });
+                },
+            );
+            (
+                editor
+                    .rewrite_modify_button
+                    .and_then(|id| ctx.read_response(id))
+                    .map(|response| response.rect.center()),
+                editor.prompt.clone(),
+                editor.typing.is_some(),
+            )
+        };
+        frame(vec![]);
+        let (button, _, _) = frame(vec![]);
+        let pos = button.unwrap();
+        let mouse = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), mouse(true)]);
+        let (_, prompt, typing) = frame(vec![mouse(false), egui::Event::Text("T".into())]);
+        assert_eq!(prompt.as_deref(), Some("T"));
+        assert!(!typing);
+        let (_, prompt, _) = frame(vec![egui::Event::Text("ighten".into())]);
+        assert_eq!(prompt.as_deref(), Some("Tighten"));
     }
 
     #[test]
