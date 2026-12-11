@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keptAfterCut, suggestionEdits, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { keptAfterCut, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const words = ["Hi,", "I", "am", "I", "Sam."].map((text, index) => ({
   text, source: index + 10, start: index, end: index + 0.5, paragraph: index < 3 ? 0 : 1,
@@ -34,4 +34,13 @@ test("keeps the audio of the second take after applying a suggested retake cut",
   assert.deepEqual(transcriptParts(words, edited, kept).map((word) => word.source), [2, 3, 4]);
   assert.deepEqual(transcriptParts(words.slice(2), "I started again\nagain", kept).filter((part) => !part.newline)
     .map((word) => word.source), [2, 3, 4, 4]);
+});
+
+test("the same text needs saving when a retyped cut word now has pending audio", () => {
+  const text = transcriptText(words);
+  const [{ ranges }] = suggestionEdits(words, text, [{ decision: "pending", cut: { start: 0, end: 0.5 } }]);
+  const reference = keptAfterCut(words, text, ranges);
+  assert.equal(transcriptChanged({ text, reference: undefined }, text, reference), true);
+  assert.equal(transcriptChanged({ text, reference }, text, reference), false);
+  assert.equal(transcriptParts(words.slice(1), text, reference)[0].source, undefined);
 });

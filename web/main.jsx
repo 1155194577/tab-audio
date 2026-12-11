@@ -18,7 +18,7 @@ import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
-import { affectsWord, alignTranscript, suggestionEdits, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { affectsWord, alignTranscript, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -64,7 +64,7 @@ function openDocument(engine, session = JSON.parse(engine.snapshot())) {
   } catch (reason) {
     error = String(reason);
   }
-  return { session, draft, reference, savedText: draft, saved, error };
+  return { session, draft, reference, saved, error };
 }
 
 function App({ engine, startupError }) {
@@ -73,7 +73,7 @@ function App({ engine, startupError }) {
   const [initial] = useState(() => engine && openDocument(engine));
   const [session, setSession] = useState(initial?.session);
   const [draft, setDraft] = useState(initial?.draft ?? "");
-  const [savedText, setSavedText] = useState(initial?.savedText ?? "");
+  const [savedDraft, setSavedDraft] = useState({ text: initial?.draft ?? "", reference: initial?.reference });
   const [textSaved, setTextSaved] = useState(initial?.saved ?? false);
   const [textError, setTextError] = useState(initial?.error ?? null);
   const [layout, setLayout] = useState(() => initial?.session.hasTranscript ? "split" : "preview");
@@ -102,7 +102,7 @@ function App({ engine, startupError }) {
         words: next.editWords, cuts: JSON.stringify(next.sourceCuts) };
       setLayout(next.hasTranscript ? "split" : "preview");
       setDraft(document.draft);
-      setSavedText(document.savedText);
+      setSavedDraft({ text: document.draft, reference: document.reference });
       setTextSaved(document.saved);
       setTextError(document.error);
     }
@@ -143,7 +143,7 @@ function App({ engine, startupError }) {
   const commit = useCallback(() => {
     const cuts = JSON.stringify(session.sourceCuts);
     try {
-      if (draft !== applied.current.text || reference.current !== applied.current.reference || cuts !== applied.current.cuts) {
+      if (transcriptChanged(applied.current, draft, reference.current) || cuts !== applied.current.cuts) {
         renderTranscript(engine, session, draft, reference.current);
         applied.current = { text: draft, reference: reference.current, words: session.editWords, cuts };
       }
@@ -161,7 +161,8 @@ function App({ engine, startupError }) {
   const suggestionInEditor = useMemo(() =>
     suggestionHasWords && suggestionEdits(session.editWords, draft, [suggestion], reference.current).length > 0
   , [draft, session, suggestion, suggestionHasWords]);
-  const needsRender = !!session && (draft !== applied.current.text || reference.current !== applied.current.reference ||
+  const needsSave = transcriptChanged(savedDraft, draft, reference.current);
+  const needsRender = !!session && (transcriptChanged(applied.current, draft, reference.current) ||
     JSON.stringify(session.sourceCuts) !== applied.current.cuts);
 
   useEffect(() => {
@@ -195,12 +196,12 @@ function App({ engine, startupError }) {
   const command = useCallback((action) => {
     if (action === "save") {
       if (session.source !== "idle" || !commit()) return;
-      if (draft !== savedText) {
+      if (needsSave) {
         try {
           const key = transcriptKey(session);
           localStorage.setItem(key, draft);
           localStorage.setItem(`${key}-alignment`, JSON.stringify({ text: draft, reference: reference.current }));
-          setSavedText(draft);
+          setSavedDraft({ text: draft, reference: reference.current });
           setTextSaved(true);
         } catch (reason) {
           setTextError(String(reason));
@@ -226,7 +227,7 @@ function App({ engine, startupError }) {
       workspace.current.focus({ preventScroll: true });
     }
     refresh();
-  }, [commit, draft, editing, engine, refresh, savedText, session, suggestion]);
+  }, [commit, draft, editing, engine, needsSave, refresh, session, suggestion]);
 
   const selectLayout = (_, next) => {
     if (!next || (next !== "editor" && !commit())) return;
@@ -331,7 +332,7 @@ function App({ engine, startupError }) {
     try { localStorage.setItem("tab-audio-theme", next); } catch { /* Nonessential preference. */ }
   };
   const saveState = textError ? "failed" : session?.saveState === "saving" ? "saving"
-    : draft !== savedText ? "dirty" : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
+    : needsSave ? "dirty" : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
 
   return (
     <ThemeProvider theme={theme}>
@@ -399,7 +400,7 @@ function App({ engine, startupError }) {
           {session.sourceError && <Alert severity="warning">{session.sourceError}</Alert>}
           <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
             <Button variant="contained" startIcon={<SaveOutlinedIcon />}
-              disabled={session.source !== "idle" || (!needsRender && !session.canSave && draft === savedText)}
+              disabled={session.source !== "idle" || (!needsRender && !session.canSave && !needsSave)}
               aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Render Audio</Button>
             <FormControlLabel control={<Switch size="small" checked={autoRender}
               onChange={(event) => setAutoRender(event.target.checked)} />} label="Auto-render" />

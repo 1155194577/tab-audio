@@ -1,5 +1,9 @@
 import { diffArrays } from "diff";
 
+export function transcriptChanged(previous, text, reference) {
+  return previous.text !== text || previous.reference !== reference;
+}
+
 export function transcriptText(words) {
   return words.map((word, index) =>
     (index === 0 ? "" : words[index - 1].paragraph === word.paragraph ? " " : "\n") + word.text
