@@ -274,6 +274,7 @@ impl BrowserEditor {
         crate::edit::validate(&words, duration)?;
         let e = &mut self.editor;
         e.aligned = true;
+        e.save_key = save::browser_key(&e.audio);
         e.words = words;
         e.rebuild_timeline(e.timeline.clone());
         e.cursor.place(0, false);
