@@ -6,7 +6,7 @@ import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import RedoRoundedIcon from "@mui/icons-material/RedoRounded";
 import UndoRoundedIcon from "@mui/icons-material/UndoRounded";
 import { alpha } from "@mui/material/styles";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 export const clock = (time) => {
   const tenths = Math.floor(time * 10);
@@ -85,6 +85,11 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
   const pointer = useRef(null);
   const typingInput = useRef(null);
   const composing = useRef(false);
+  useLayoutEffect(() => {
+    if (!draft && document.activeElement === root.current) {
+      typingInput.current?.focus({ preventScroll: true });
+    }
+  }, [draft, root]);
   const visible = words.flatMap((_, index) => removed[index] ? [] : [index]);
   const caretIndex = caret && (visible.find((i) => i >= caret.index) ?? visible.at(-1));
   const caretAfter = caretIndex === caret?.index ? caret?.after : caretIndex < caret?.index;
@@ -226,7 +231,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
               if (event.data.trim()) onType(event.data);
             }}
             onChange={(event) => {
-              if (composing.current) return;
+              if (composing.current || event.nativeEvent.isComposing) return;
               const text = event.target.value;
               event.target.value = "";
               if (text.trim()) onType(text);
