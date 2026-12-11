@@ -72,7 +72,9 @@ export async function consumeVoiceJobs(batch, env) {
         const result = await env.AI.run("@cf/openai/whisper-large-v3-turbo", options);
         if (typeof result?.text !== "string") throw new VoiceError("Unexpected transcription response.");
         const aligned = alignTranscript(result, duration, glossary);
-        await env.VOICE.put(transcriptKey(id), JSON.stringify(aligned));
+        await env.VOICE.put(transcriptKey(id), JSON.stringify(aligned), {
+          onlyIf: new Headers({ "If-None-Match": "*" }),
+        });
         await env.DB.prepare("UPDATE voice_audio SET status = 'ready' WHERE id = ?").bind(id).run();
       }
       message.ack();

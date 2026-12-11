@@ -25,7 +25,10 @@ function fixture() {
     batch: statements => Promise.all(statements.map(statement => statement.run())),
   };
   const VOICE = {
-    put: async (key, value) => objects.set(key, new Response(value)),
+    put: async (key, value, options) => {
+      if (options?.onlyIf.get("If-None-Match") === "*" && objects.has(key)) return null;
+      return objects.set(key, new Response(value));
+    },
     get: async key => objects.get(key)?.clone(),
   };
   const env = {
@@ -147,5 +150,39 @@ test("failed source storage, queue submission, and download registration do not 
   sqlite.exec("CREATE TRIGGER fail_download BEFORE INSERT ON voice_downloads BEGIN SELECT RAISE(ABORT, 'D1 write failed'); END");
   assert.equal((await call("cut_audio", { audio_id: batch.audio[0].audio_id, cuts: [{ start: 0, end: 0.1 }] })).isError, true);
   assert.equal(used(), 11, "download registration failure");
+  sqlite.close();
+});
+
+test("overlapping queue deliveries cannot change published word IDs", async () => {
+  const { env, sqlite, jobs } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at) VALUES (?, ?)").run("editor", new Date().toISOString());
+  const own = client(env, (await manageKey(env.DB, "editor", "POST")).key);
+  const call = async (name, args) => result(await own("tools/call", { name, arguments: args }));
+  const { structuredContent: batch } = await call("upload_audio_batch", { files: [{ name: "part.wav", wav_base64: base64 }] });
+  const { audio_id } = batch.audio[0];
+  const firstStarted = Promise.withResolvers(), firstResult = Promise.withResolvers();
+  let runs = 0, acks = 0;
+  const alignment = (word, start) => ({ text: word, segments: [{ words: [{ word, start, end: start + 0.2 }] }] });
+  env.AI.run = async () => {
+    if (++runs === 1) {
+      firstStarted.resolve();
+      return firstResult.promise;
+    }
+    return alignment("original", 0.1);
+  };
+  const delivery = () => worker.queue({ messages: [{ body: jobs[0].body, attempts: 1,
+    retry: () => assert.fail("unexpected retry"), ack: () => acks++ }] }, env);
+  const slow = delivery();
+  await firstStarted.promise;
+  await delivery();
+  const read = async () => (await call("get_transcript", { audio_id })).structuredContent.words;
+  const published = await read();
+  assert.equal(published[0].text, "original");
+  firstResult.resolve(alignment("different", 0.6));
+  await slow;
+  await delivery();
+  assert.deepEqual(await read(), published);
+  assert.equal(runs, 2);
+  assert.equal(acks, 3);
   sqlite.close();
 });
