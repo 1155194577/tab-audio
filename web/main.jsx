@@ -52,7 +52,17 @@ function App({ engine, startupError }) {
     if (!engine) return;
     workspace.current.focus({ preventScroll: true });
     const timer = setInterval(() => setTransport(engine.transport()), 40);
-    return () => clearInterval(timer);
+    const flushSave = () => engine.finish_save();
+    const flushWhenHidden = () => {
+      if (document.visibilityState === "hidden") flushSave();
+    };
+    window.addEventListener("pagehide", flushSave);
+    document.addEventListener("visibilitychange", flushWhenHidden);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", flushSave);
+      document.removeEventListener("visibilitychange", flushWhenHidden);
+    };
   }, [engine]);
   useEffect(() => {
     if (session?.saveState !== "saving") return;
