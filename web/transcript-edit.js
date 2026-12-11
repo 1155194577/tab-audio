@@ -30,32 +30,34 @@ export function alignTranscript(words, text, reference = words) {
     const span = { start, end: start + text.length };
     return /^[\r\n]/.test(text) ? { ...span, newline: true } : { ...span, text };
   });
-  const covered = new Uint8Array(tokens.length);
-  for (const [multiline, leadingPunctuation] of [[false, true], [false, false], [true, true], [true, false]]) {
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
-      if (covered[i] || unspokenToken.test(token.text ?? "") !== leadingPunctuation) continue;
-      const candidates = grouped.get(token.text);
-      if (!candidates) continue;
-      let longest;
-      let next;
-      for (const candidate of candidates) {
-        const end = token.start + candidate.length;
-        if (candidate.includes("\n") !== multiline ||
-            (longest && candidate.length <= longest.length) || !text.startsWith(candidate, token.start) ||
-            (end !== text.length && !/\s/.test(text[end]))) continue;
-        let j = i + 1;
-        while (!covered[j] && tokens[j]?.start < end) j++;
-        if (tokens[j]?.start < end) continue;
-        longest = candidate;
-        next = j;
-      }
-      if (!longest) continue;
-      token.text = longest;
-      token.end = token.start + longest.length;
-      covered.fill(1, i + 1, next);
-      covered[i] = 2;
+  const spans = [];
+  for (const [i, token] of tokens.entries()) {
+    const candidates = grouped.get(token.text);
+    if (!candidates) continue;
+    for (const candidate of candidates) {
+      const end = token.start + candidate.length;
+      if (!text.startsWith(candidate, token.start) || (end !== text.length && !/\s/.test(text[end]))) continue;
+      const priority = (candidate.includes("\n") ? 2 : 0) + (unspokenToken.test(token.text) ? 0 : 1);
+      spans.push({ i, end, text: candidate, priority });
     }
+  }
+  spans.sort((a, b) => a.i - b.i || b.end - a.end);
+  let furthestEnd = 0;
+  for (const span of spans) {
+    if (span.end <= furthestEnd) span.priority += 4;
+    furthestEnd = Math.max(furthestEnd, span.end);
+  }
+  spans.sort((a, b) => a.priority - b.priority || a.i - b.i || b.end - a.end);
+  const covered = new Uint8Array(tokens.length);
+  for (const { i, end, text } of spans) {
+    if (covered[i]) continue;
+    let next = i + 1;
+    while (!covered[next] && tokens[next]?.start < end) next++;
+    if (tokens[next]?.start < end) continue;
+    tokens[i].text = text;
+    tokens[i].end = end;
+    covered.fill(1, i + 1, next);
+    covered[i] = 2;
   }
   const parts = tokens.filter((_, i) => covered[i] !== 1);
   const target = parts.filter((token) => !token.newline);
