@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { suggestionEdits, transcriptParts, transcriptText } from "./transcript-edit.js";
+
+const words = ["Hi,", "I", "am", "I", "Sam."].map((text, index) => ({
+  text, source: index + 10, start: index, end: index + 0.5, paragraph: index < 3 ? 0 : 1,
+}));
+
+test("aligns unchanged words, moves, pasted duplicates, spelling changes, pauses, and pending infill", () => {
+  assert.equal(transcriptText(words), "Hi, I am\nI Sam.");
+  assert.deepEqual(transcriptParts(words, "Sam!\r\nI am\nI Hi hi new"), [
+    { text: "Sam!", source: 14 }, { newline: true },
+    { text: "I", source: 11 }, { text: "am", source: 12 }, { newline: true },
+    { text: "I", source: 13 }, { text: "Hi", source: 10 }, { text: "hi", source: 10 },
+    { text: "new", source: undefined },
+  ]);
+});
+
+test("locates a pending cut in moved text without deleting line breaks or matching the wrong repeat", () => {
+  const suggestions = [{ decision: "pending", cut: { start: 3, end: 4 }, reason: "Remove repeat" }];
+  assert.deepEqual(suggestionEdits(words, "Hi I am\nI\nSam", suggestions), [
+    { index: 0, title: "Remove repeat", ranges: [{ start: 8, end: 9 }] },
+  ]);
+});

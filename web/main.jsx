@@ -1,5 +1,7 @@
 import "@fontsource-variable/roboto";
-import { Alert, AppBar, Box, Button, Chip, CircularProgress, Container, CssBaseline, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, ListItemIcon, Menu, MenuItem, Stack, TextField, ThemeProvider, Toolbar, Tooltip, Typography } from "@mui/material";
+import { Alert, AppBar, Box, Button, Card, CardContent, Chip, CircularProgress, Container, CssBaseline, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, FormControlLabel, IconButton, ListItemIcon, Menu, MenuItem, Stack, Switch, TextField, ThemeProvider, ToggleButton, ToggleButtonGroup, Toolbar, Tooltip, Typography } from "@mui/material";
+import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
+import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import AudioFileOutlinedIcon from "@mui/icons-material/AudioFileOutlined";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
@@ -13,8 +15,10 @@ import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
+import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
+import { alignTranscript, suggestionEdits, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -32,19 +36,67 @@ const preferredMode = () => {
   return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 };
 
+const transcriptKey = (session) => `${session.sourceKey}-transcript`;
+const renderTranscript = (engine, session, text) => {
+  const parts = text === transcriptText(session.editWords) ? undefined :
+    JSON.stringify(transcriptParts(session.editWords, text));
+  engine.set_transcript(parts);
+};
+
+function openDocument(engine, session = JSON.parse(engine.snapshot())) {
+  const initial = transcriptText(session.editWords);
+  let draft = initial;
+  let saved = false;
+  let error = null;
+  try {
+    const stored = session.editWords.length ? localStorage.getItem(transcriptKey(session)) : null;
+    if (stored !== null) {
+      if (stored !== initial) renderTranscript(engine, session, stored);
+      draft = stored;
+      saved = true;
+      session = JSON.parse(engine.snapshot());
+    }
+  } catch (reason) {
+    error = String(reason);
+  }
+  return { session, draft, savedText: draft, saved, error };
+}
+
 function App({ engine, startupError }) {
   const [mode, setMode] = useState(preferredMode);
   const theme = useMemo(() => editorTheme(mode), [mode]);
-  const [session, setSession] = useState(() => engine && JSON.parse(engine.snapshot()));
+  const [initial] = useState(() => engine && openDocument(engine));
+  const [session, setSession] = useState(initial?.session);
+  const [draft, setDraft] = useState(initial?.draft ?? "");
+  const [savedText, setSavedText] = useState(initial?.savedText ?? "");
+  const [textSaved, setTextSaved] = useState(initial?.saved ?? false);
+  const [textError, setTextError] = useState(initial?.error ?? null);
+  const [layout, setLayout] = useState(() => initial?.session.editWords.length ? "split" : "preview");
+  const [autoRender, setAutoRender] = useState(false);
   const [transport, setTransport] = useState(() => engine?.transport());
   const playback = useMemo(() => transport && JSON.parse(transport), [transport]);
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const transcript = useRef(null);
+  const monacoActions = useRef(null);
+  const sourceRevision = useRef(initial?.session.sourceRevision);
+  const applied = useRef({ text: initial?.draft, cuts: JSON.stringify(initial?.session.sourceCuts) });
   const workspace = useRef(null);
   const sourceButton = useRef(null);
   const refresh = useCallback(() => {
-    setSession(JSON.parse(engine.snapshot()));
+    let next = JSON.parse(engine.snapshot());
+    if (next.sourceRevision !== sourceRevision.current) {
+      const document = openDocument(engine, next);
+      next = document.session;
+      sourceRevision.current = next.sourceRevision;
+      applied.current = { text: document.draft, cuts: JSON.stringify(next.sourceCuts) };
+      setLayout(next.editWords.length ? "split" : "preview");
+      setDraft(document.draft);
+      setSavedText(document.savedText);
+      setTextSaved(document.saved);
+      setTextError(document.error);
+    }
+    setSession(next);
     setTransport(engine.transport());
   }, [engine]);
 
@@ -78,29 +130,122 @@ function App({ engine, startupError }) {
     return () => clearInterval(timer);
   }, [refresh, session?.source]);
 
+  const commit = useCallback(() => {
+    const cuts = JSON.stringify(session.sourceCuts);
+    try {
+      if (draft !== applied.current.text || cuts !== applied.current.cuts) {
+        renderTranscript(engine, session, draft);
+        applied.current = { text: draft, cuts };
+      }
+      setTextError(null);
+      return true;
+    } catch (reason) {
+      setTextError(String(reason));
+      return false;
+    }
+  }, [draft, engine, session]);
+  const editing = layout !== "preview";
+  const previewing = layout !== "editor";
+  const suggestion = session?.suggestions[session.focus];
+  const suggestionHasWords = !!suggestion && session.editWords.some((word) =>
+    word.start < suggestion.cut.end && suggestion.cut.start < word.end);
+  const suggestionInEditor = useMemo(() =>
+    suggestionHasWords && suggestionEdits(session.editWords, draft, [suggestion]).length > 0
+  , [draft, session, suggestion, suggestionHasWords]);
+  const needsRender = !!session && (draft !== applied.current.text ||
+    JSON.stringify(session.sourceCuts) !== applied.current.cuts);
+
+  useEffect(() => {
+    if (!autoRender || !needsRender || session.source !== "idle") return;
+    const timer = setTimeout(() => {
+      if (commit()) refresh();
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [autoRender, commit, needsRender, refresh, session?.source]);
+
   const command = useCallback((action) => {
-    engine.command(action);
+    if (action === "save") {
+      if (session.source !== "idle" || !commit()) return;
+      if (draft !== savedText) {
+        try {
+          localStorage.setItem(transcriptKey(session), draft);
+          setSavedText(draft);
+          setTextSaved(true);
+        } catch (reason) {
+          setTextError(String(reason));
+        }
+      }
+    }
+    if (action === "export" && !commit()) return;
+    if (action === "apply") {
+      if (!editing) return;
+      if (!suggestion || session.source !== "idle") return;
+      if (suggestionHasWords) {
+        monacoActions.current?.apply(session.focus);
+      } else {
+        engine.command(action);
+        engine.pause();
+      }
+    } else {
+      engine.command(action);
+    }
     if (["apply", "skip", "previous"].includes(action) &&
         document.activeElement !== transcript.current) {
       workspace.current.focus({ preventScroll: true });
     }
     refresh();
-  }, [engine, refresh]);
+  }, [commit, draft, editing, engine, refresh, savedText, session, suggestion, suggestionHasWords]);
 
-  const recording = session?.source === "recording";
-  const reviewing = !recording && session?.focus != null;
+  const selectLayout = (_, next) => {
+    if (!next || (next !== "editor" && !commit())) return;
+    setLayout(next);
+    if (next === "preview") {
+      requestAnimationFrame(() => transcript.current?.focus({ preventScroll: true }));
+    }
+    refresh();
+  };
+
+  const jumpToPreview = () => {
+    const offset = monacoActions.current?.offset();
+    if (offset == null) return;
+    const words = alignTranscript(session.editWords, draft).filter((part) => !part.newline);
+    const index = words.findLastIndex((word) => word.start <= offset);
+    if (!words.length || !commit()) return;
+    const next = JSON.parse(engine.snapshot());
+    const visible = next.words.flatMap((_, i) => next.removed[i] ? [] : [i]);
+    engine.jump_word(visible[Math.max(0, index)]);
+    refresh();
+    transcript.current.focus({ preventScroll: true });
+  };
+
+  const jumpToEditor = () => {
+    const cursor = playback.playingWord ?? playback.caret?.index;
+    if (cursor == null) return;
+    const index = session.removed.slice(0, cursor).filter((removed) => !removed).length;
+    const played = alignTranscript(session.editWords, applied.current.text).filter((part) => !part.newline)[index];
+    if (!played) return;
+    const words = alignTranscript(session.editWords, draft).filter((part) => !part.newline);
+    const target = draft === applied.current.text ? words[index] : words.filter((word) =>
+      played.source !== undefined ? word.source === played.source : word.text === played.text
+    ).reduce((closest, word) =>
+      !closest || Math.abs(word.start - played.start) < Math.abs(closest.start - played.start) ? word : closest
+    , null);
+    if (target) monacoActions.current?.reveal(target.start);
+  };
+
   const prompting = goal !== null;
   useEffect(() => {
     if (!engine) return;
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing) return;
-      const action = editorShortcut(event, reviewing, mac);
+      const action = editorShortcut(event, false, mac);
       if (action === "save") {
         event.preventDefault();
         if (!event.repeat) command(action);
         return;
       }
       if (action === "agent" && !menu) {
+        if (!editing) return;
         event.preventDefault();
         setGoal((previous) => previous === null ? "" : null);
         return;
@@ -113,36 +258,42 @@ function App({ engine, startupError }) {
         return;
       }
       if (!targets.includes(event.target) || action === "controls") return;
-      if (event.repeat && (event.key === " " || (event.key === "Tab" && reviewing))) {
+      if (!previewing && ["move", "play", "copy", "selectAll"].includes(action)) return;
+      if (["cut", "delete", "backspace", "undo", "redo"].includes(action)) {
+        event.preventDefault();
+        return;
+      }
+      if (event.repeat && event.key === " ") {
         event.preventDefault();
       }
       if (!action) return;
       event.preventDefault();
       if (action === "move") {
-        const elements = Array.from(transcript.current.querySelectorAll("[data-word]"));
+        const elements = Array.from(transcript.current?.querySelectorAll("[data-word]") ?? []);
         const rects = new Float32Array(elements.flatMap((word) => {
           const { left, top, right, bottom } = word.getBoundingClientRect();
           return [Number(word.dataset.word), left, top, right, bottom];
         }));
         engine.move_caret(event.key, event.shiftKey, event.ctrlKey || event.metaKey, rects);
         refresh();
-      } else if (action === "copy" || action === "cut") {
+      } else if (action === "copy") {
         const text = engine.selection_text();
         if (text) navigator.clipboard?.writeText(text).catch(() => {});
-        if (action === "cut") command("cut");
       } else {
         command(action);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, reviewing, prompting, menu, command, refresh]);
+  }, [engine, editing, previewing, prompting, menu, command, refresh]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
     setMode(next);
     try { localStorage.setItem("tab-audio-theme", next); } catch { /* Nonessential preference. */ }
   };
+  const saveState = textError ? "failed" : session?.saveState === "saving" ? "saving"
+    : draft !== savedText ? "dirty" : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
 
   return (
     <ThemeProvider theme={theme}>
@@ -209,30 +360,65 @@ function App({ engine, startupError }) {
           {session.sourceMessage && <Alert severity="info">{session.sourceMessage}…</Alert>}
           {session.sourceError && <Alert severity="warning">{session.sourceError}</Alert>}
           <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
-            <Button variant="outlined" startIcon={<SaveOutlinedIcon />} disabled={!session.canSave}
-              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Save edits</Button>
-            <Tooltip title={session.saveError ?? ""}>
-              <Chip role="status" size="small" label={saveLabels[session.saveState]}
-                color={session.saveState === "failed" ? "warning" : session.saveState === "saved" ? "success" : "default"} />
+            <Button variant="contained" startIcon={<SaveOutlinedIcon />}
+              disabled={session.source !== "idle" || (!needsRender && !session.canSave && draft === savedText)}
+              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Render Audio</Button>
+            <FormControlLabel control={<Switch size="small" checked={autoRender}
+              onChange={(event) => setAutoRender(event.target.checked)} />} label="Auto-render" />
+            <Tooltip title={textError ?? session.saveError ?? ""}>
+              <Chip role="status" size="small" label={saveLabels[saveState]}
+                color={saveState === "failed" ? "warning" : saveState === "saved" ? "success" : "default"} />
             </Tooltip>
           </Stack>
-          <Transport session={session} transport={playback} onCommand={command} onSeek={(time) => {
-            engine.seek(time);
-            refresh();
-          }} />
-          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) 300px" }, gap: 2.5, alignItems: "start" }}>
-            <Transcript session={session} transport={playback} root={transcript}
-              onCommand={command} onAgent={() => setGoal("")} onDragState={(dragging) => engine.set_dragging(dragging)}
-              onPlaceWord={(...args) => {
-                engine.place_word(...args);
-                refresh();
-              }} onFocusSuggestion={(i) => {
-                engine.focus_suggestion(i);
-                transcript.current.focus({ preventScroll: true });
+          {textError && <Alert severity="warning">{textError}</Alert>}
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
+            <ToggleButtonGroup exclusive value={layout} onChange={selectLayout} aria-label="Layout" size="small">
+              <ToggleButton value="split" disabled={!session.editWords.length}>Split</ToggleButton>
+              <ToggleButton value="editor" disabled={!session.editWords.length}>Editor</ToggleButton>
+              <ToggleButton value="preview">Preview</ToggleButton>
+            </ToggleButtonGroup>
+            {editing && <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />}
+              onClick={() => setGoal("")}>Ask agent</Button>}
+          </Stack>
+          <Box sx={{
+            display: "grid", alignItems: "start", gap: 1.5,
+            gridTemplateColumns: layout === "split" ? { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) auto minmax(0, 1fr)" }
+              : "minmax(0, 1fr)",
+          }}>
+            {!!session.editWords.length && <Card component="section" aria-label="Transcript editor"
+              sx={{ display: editing ? "block" : "none", minWidth: 0 }}>
+              <CardContent>
+                <Typography variant="h2">Editor</Typography>
+                <MonacoTranscript key={session.sourceRevision} visible={editing} text={draft} theme={mode === "dark" ? "vs-dark" : "vs"}
+                  readOnly={session.source !== "idle"}
+                  onChange={setDraft} onSave={() => command("save")} words={session.editWords}
+                  suggestions={session.suggestions} actions={monacoActions} />
+              </CardContent>
+            </Card>}
+            {layout === "split" && <Stack direction={{ xs: "row", md: "column" }}
+              sx={{ justifyContent: "center", alignSelf: "center" }}>
+              <Tooltip title="Jump audio to editor cursor">
+                <IconButton aria-label="Jump audio to editor cursor" onClick={jumpToPreview}><ArrowForwardRoundedIcon /></IconButton>
+              </Tooltip>
+              <Tooltip title="Jump editor to playhead">
+                <IconButton aria-label="Jump editor to playhead" onClick={jumpToEditor}><ArrowBackRoundedIcon /></IconButton>
+              </Tooltip>
+            </Stack>}
+            {previewing && <Stack spacing={1.5} sx={{ minWidth: 0 }}>
+              <Transport session={session} transport={playback} onCommand={command} onSeek={(time) => {
+                engine.seek(time);
                 refresh();
               }} />
-            <Suggestions session={session} onCommand={command} mac={mac} />
+              <Transcript session={session} transport={playback} root={transcript}
+                onDragState={(dragging) => engine.set_dragging(dragging)}
+                onPlaceWord={(...args) => {
+                  engine.place_word(...args);
+                  refresh();
+                }} />
+            </Stack>}
           </Box>
+          {editing && <Suggestions session={session} onCommand={command} mac={mac}
+            alreadyRemoved={suggestionHasWords && !suggestionInEditor} />}
           <Typography variant="body2" color="text.secondary" role="status">{session.status}</Typography>
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}

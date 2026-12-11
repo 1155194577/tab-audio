@@ -1,0 +1,215 @@
+use crate::{
+    audio::{Audio, Frame, Plan},
+    edit::{Cut, Word},
+    transcript,
+};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Part {
+    Word { text: String, source: Option<usize> },
+    Break { newline: bool },
+}
+
+pub struct Arrangement {
+    pub audio: Audio,
+    pub words: Vec<Word>,
+    pub pending: Vec<bool>,
+    pub deleted: usize,
+}
+
+pub fn arrange(
+    audio: &Audio,
+    words: &[Word],
+    cuts: &[Cut],
+    parts: Vec<Part>,
+) -> Result<Arrangement, &'static str> {
+    let plan = Plan::build(audio, cuts, &[]);
+    let mut visible = vec![None; words.len()];
+    let mut count = 0;
+    for (index, word) in words.iter().enumerate() {
+        if !transcript::is_removed(word, cuts) {
+            visible[index] = Some(count);
+            count += 1;
+        }
+    }
+    let mut kept = vec![false; count];
+    let mut frames = Vec::new();
+    let mut arranged_words = Vec::new();
+    let mut pending = Vec::new();
+    let mut paragraph = 0;
+    let mut breaks = 0;
+    let mut previous: Option<(usize, usize)> = None;
+    let pause = (audio.rate as usize * 2) / 5;
+    let infill = audio.rate as usize / 4;
+    let limit = audio.frames.len().max(audio.rate as usize * 60) + audio.rate as usize * 60;
+
+    let append = |frames: &mut Vec<Frame>, start: usize, end: usize| -> Result<(), &'static str> {
+        reserve(frames, end.saturating_sub(start), limit)?;
+        let mut start = start;
+        while start < end {
+            start = plan.skip(start as f64) as usize;
+            if start < end {
+                frames.push(plan.sample(audio, start));
+                start += 1;
+            }
+        }
+        Ok(())
+    };
+    for part in parts {
+        let Part::Word { text, source } = part else {
+            if matches!(part, Part::Break { newline: true }) {
+                breaks += 1;
+            }
+            continue;
+        };
+        let original = source
+            .map(|index| {
+                visible
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map(|order| (index, order))
+                    .ok_or("Transcript edit refers to an unavailable word.")
+            })
+            .transpose()?;
+        paragraph += breaks;
+        let gap = match (previous, original) {
+            (Some((before, a)), Some((after, b)))
+                if a + 1 == b
+                    && breaks == usize::from(words[before].paragraph != words[after].paragraph) =>
+            {
+                Some((audio.at(words[before].end), audio.at(words[after].start)))
+            }
+            (None, Some((index, 0))) if arranged_words.is_empty() && breaks == 0 => {
+                Some((0, audio.at(words[index].start)))
+            }
+            _ => None,
+        };
+        if let Some((start, end)) = gap {
+            append(&mut frames, start, end)?;
+        } else {
+            silence(&mut frames, pause * breaks, limit)?;
+        }
+        breaks = 0;
+        let start = frames.len();
+        if let Some((index, order)) = original {
+            kept[order] = true;
+            let word = &words[index];
+            append(&mut frames, audio.at(word.start), audio.at(word.end))?;
+        } else {
+            silence(&mut frames, infill.max(1), limit)?;
+        }
+        pending.push(original.is_none());
+        arranged_words.push(Word {
+            text,
+            start: audio.time(start),
+            end: audio.time(frames.len()),
+            paragraph,
+        });
+        previous = original;
+    }
+    if let Some((index, order)) = previous
+        && order + 1 == count
+        && breaks == 0
+    {
+        append(&mut frames, audio.at(words[index].end), audio.frames.len())?;
+    }
+    silence(&mut frames, pause * breaks, limit)?;
+
+    Ok(Arrangement {
+        audio: Audio {
+            frames,
+            rate: audio.rate,
+            channels: audio.channels,
+        },
+        words: arranged_words,
+        pending,
+        deleted: kept.into_iter().filter(|keep| !keep).count(),
+    })
+}
+
+fn reserve(frames: &mut Vec<Frame>, count: usize, limit: usize) -> Result<(), &'static str> {
+    if count > limit.saturating_sub(frames.len()) {
+        return Err("This edit would make the audio preview too long.");
+    }
+    frames
+        .try_reserve(count)
+        .map_err(|_| "Not enough memory to render this transcript.")
+}
+
+fn silence(frames: &mut Vec<Frame>, count: usize, limit: usize) -> Result<(), &'static str> {
+    reserve(frames, count, limit)?;
+    frames.resize(frames.len() + count, [0.0; 2]);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(text: &str, source: Option<usize>) -> Part {
+        Part::Word {
+            text: text.into(),
+            source,
+        }
+    }
+
+    #[test]
+    fn renders_moves_deletions_repeated_clips_line_breaks_and_pending_words() {
+        let audio = Audio::mono(
+            [1.; 10]
+                .into_iter()
+                .chain([2.; 10])
+                .chain([3.; 10])
+                .collect(),
+            100,
+        );
+        let words = ["one", "two", "three"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| Word {
+                text: text.into(),
+                start: audio.time(index * 10),
+                end: audio.time((index + 1) * 10),
+                paragraph: 0,
+            })
+            .collect::<Vec<_>>();
+        let rendered = arrange(
+            &audio,
+            &words,
+            &[],
+            vec![
+                word("three", Some(2)),
+                Part::Break { newline: true },
+                word("one", Some(0)),
+                word("new", None),
+                word("three!", Some(2)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rendered.deleted, 1);
+        assert_eq!(rendered.pending, [false, false, true, false]);
+        assert_eq!(
+            rendered
+                .words
+                .iter()
+                .map(|w| w.paragraph)
+                .collect::<Vec<_>>(),
+            [0, 1, 1, 1]
+        );
+        assert_eq!(rendered.words[1].start, 0.50);
+        assert_eq!(rendered.words[2].end, 0.85);
+        assert_eq!(
+            rendered.audio.frames,
+            [[3.; 2]; 10]
+                .into_iter()
+                .chain([[0.; 2]; 40])
+                .chain([[1.; 2]; 10])
+                .chain([[0.; 2]; 25])
+                .chain([[3.; 2]; 10])
+                .collect::<Vec<_>>()
+        );
+    }
+}
