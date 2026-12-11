@@ -40,6 +40,18 @@ fn waveform_boundary(frames: usize, bucket: usize) -> usize {
     (frames / WAVEFORM_BUCKETS) * bucket + (frames % WAVEFORM_BUCKETS) * bucket / WAVEFORM_BUCKETS
 }
 
+fn waveform_peaks(audio: &Audio) -> Vec<f32> {
+    (0..WAVEFORM_BUCKETS)
+        .map(|i| {
+            let start = waveform_boundary(audio.frames.len(), i);
+            let end = waveform_boundary(audio.frames.len(), i + 1);
+            audio.frames[start..end]
+                .iter()
+                .fold(0.0_f32, |max, f| max.max(f[0].abs().max(f[1].abs())))
+        })
+        .collect()
+}
+
 struct ReviewedEdit {
     #[cfg(not(target_arch = "wasm32"))]
     codec: Codec,
@@ -334,15 +346,7 @@ impl Editor {
             });
             (prepare, prepared)
         };
-        let peaks = (0..WAVEFORM_BUCKETS)
-            .map(|i| {
-                let start = waveform_boundary(audio.frames.len(), i);
-                let end = waveform_boundary(audio.frames.len(), i + 1);
-                audio.frames[start..end]
-                    .iter()
-                    .fold(0.0_f32, |max, f| max.max(f[0].abs().max(f[1].abs())))
-            })
-            .collect();
+        let peaks = waveform_peaks(&audio);
         let session = Session::new(suggestions.len());
         #[cfg(not(target_arch = "wasm32"))]
         let codec_worker = codec::Worker::start(audio.clone(), bundled, ctx.clone());
@@ -717,6 +721,13 @@ impl Editor {
     }
 
     fn rebuild_timeline(&mut self, timeline: Option<Arc<Timeline>>) {
+        if self.timeline.is_some() || timeline.is_some() {
+            self.peaks = waveform_peaks(
+                timeline
+                    .as_ref()
+                    .map_or(&self.audio, |timeline| &timeline.audio),
+            );
+        }
         let caret_source = self
             .transcript_sources
             .get(self.cursor.caret..)
@@ -886,6 +897,12 @@ impl Editor {
             timeline
                 .audio
                 .time(timeline.frame(self.audio.at(time), false))
+        })
+    }
+
+    fn timeline_to_source(&self, time: f64) -> f64 {
+        self.timeline.as_ref().map_or(time, |timeline| {
+            self.audio.time(timeline.source(timeline.audio.at(time)))
         })
     }
 
@@ -1943,7 +1960,7 @@ impl Editor {
             && let Some(at) = response.interact_pointer_pos()
         {
             let time = f64::from((at.x - rect.left()) / rect.width()) * duration;
-            self.token_anchor = Some(time);
+            self.token_anchor = Some(self.timeline_to_source(time));
             self.token_selection = None;
             self.cursor = Cursor::default();
             self.seek(time);
@@ -2633,6 +2650,23 @@ mod tests {
             })
             .collect();
         editor
+    }
+
+    #[test]
+    fn waveform_peaks_follow_spliced_audio_and_restore_on_undo() {
+        let mut editor = editor_with_wrapped_transcript();
+        let mut audio = Audio::mono(vec![0.0; 3_000], 1_000);
+        audio.frames[500] = [1.0; 2];
+        editor.peaks = waveform_peaks(&audio);
+        editor.audio = Arc::new(audio);
+        let original = editor.peaks.clone();
+        editor.begin_typing("0".into());
+        editor.decide_typing(Decision::Accepted);
+        assert_ne!(editor.peaks, original);
+        assert_eq!(editor.peaks.iter().filter(|&&peak| peak > 0.0).count(), 2);
+        assert_eq!(editor.timeline_to_source(0.75), 0.25);
+        editor.history(false);
+        assert_eq!(editor.peaks, original);
     }
 
     #[test]
