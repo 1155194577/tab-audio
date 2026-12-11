@@ -89,15 +89,16 @@ test("AI planner authenticates, reserves quota before inference, and only return
       },
     }) }) },
   };
-  const request = (body = input) => worker.fetch(new Request("https://app.test/api/plan", {
+  const request = (body = input, padding = 0) => worker.fetch(new Request("https://app.test/api/plan", {
     method: "POST",
     headers: { Authorization: "Bearer access-token", "X-Authgear-ID-Token": `${jwt}.${Buffer.from(signature).toString("base64url")}` },
-    body: JSON.stringify(body),
+    body: JSON.stringify(body) + " ".repeat(padding),
   }), env);
 
   assert.equal((await request({ ...input, words: [] })).status, 400);
+  assert.equal((await request(input, 128 * 1024)).status, 413);
   assert.equal(account.used, 48);
-  const success = await request();
+  const success = await request(input, 64 * 1024);
   assert.equal(success.status, 200);
   assert.deepEqual(await success.json(), { edits: [edit], usage: describeUsage(account, new Date(), false) });
   output = { edits: [{ ...edit, first_word: 11 }] };

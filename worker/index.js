@@ -31,7 +31,7 @@ async function readBody(request, maxBytes) {
     while (true) {
       const { done, value } = await reader.read();
       if (done) return buffer.subarray(0, size);
-      if (value.byteLength > maxWebhookBytes - size) {
+      if (value.byteLength > maxBytes - size) {
         void reader.cancel().catch(() => {});
         return null;
       }
