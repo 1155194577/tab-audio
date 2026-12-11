@@ -1,14 +1,14 @@
 import { alignBySpeech, alignCtc, ctcTarget, sampleRate, transcriptWords } from "./alignment.js";
 
 const runtime = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
-const model = "https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/onnx/model_quantized.onnx";
+const model = "https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/729c1a6730fb549c20a1c73a3d3f96f11020225e/onnx/model_quantized.onnx";
 const progress = (message) => self.postMessage({ message });
 
 async function emissions(audio) {
   progress("Loading English alignment model (95 MB on first use)…");
   const [ort, response] = await Promise.all([
     import(runtime + "ort.wasm.min.mjs"),
-    fetch(model, { signal: AbortSignal.timeout(120_000) }),
+    fetch(model, { referrerPolicy: "no-referrer", signal: AbortSignal.timeout(120_000) }),
   ]);
   if (!response.ok) throw new Error("Model download failed");
   ort.env.wasm.numThreads = 1;
