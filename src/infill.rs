@@ -50,6 +50,7 @@ pub struct Proposal {
     pub cut: Option<Cut>,
     pub words: Vec<Insert>,
     pub removed: Vec<(usize, usize)>,
+    pub anchor: Option<((usize, usize), bool)>,
 }
 
 pub struct Span {
@@ -71,7 +72,7 @@ impl Timeline {
         audio: &Audio,
         edits: impl Iterator<Item = (usize, &'a Proposal)>,
     ) -> Option<Self> {
-        let mut edits: Vec<_> = edits.collect();
+        let edits: Vec<_> = edits.collect();
         if !edits.iter().any(|(_, edit)| !edit.words.is_empty()) {
             return None;
         }
@@ -79,44 +80,63 @@ impl Timeline {
             .iter()
             .flat_map(|(_, edit)| edit.removed.iter().copied())
             .collect();
-        edits.sort_by_key(|(_, edit)| audio.at(edit.at));
+        let mut ordered = Vec::new();
+        for (id, edit) in edits {
+            let at = audio.at(edit.at);
+            let index = edit
+                .anchor
+                .and_then(|(anchor, after)| {
+                    ordered
+                        .iter()
+                        .position(|(id, _, _, _)| *id == anchor)
+                        .map(|index| index + usize::from(after))
+                })
+                .unwrap_or_else(|| ordered.partition_point(|(_, frame, _, _)| *frame <= at));
+            ordered.splice(
+                index..index,
+                edit.words
+                    .iter()
+                    .enumerate()
+                    .map(|(i, word)| ((id, i), at, edit.boundary, word)),
+            );
+        }
         let mut frames: Vec<Frame> = Vec::new();
         let mut inserts = Vec::new();
         let mut offsets = Vec::new();
         let mut last = 0;
-        for (id, edit) in edits {
-            let at = audio.at(edit.at);
+        for (id, at, boundary, word) in ordered {
+            if removed.contains(&id) {
+                continue;
+            }
             frames.extend_from_slice(&audio.frames[last..at]);
             last = at;
-            for (word_index, word) in edit.words.iter().enumerate() {
-                if removed.contains(&(id, word_index)) {
-                    continue;
-                }
-                let start = frames.len();
-                if let Some(source) = &word.source {
-                    let fade = (audio.rate as usize / 125).min(source.len() / 2);
-                    frames.extend(
-                        audio.frames[source.clone()]
-                            .iter()
-                            .enumerate()
-                            .map(|(i, f)| {
-                                let gain = (i + 1).min(source.len() - i).min(fade + 1) as f32
-                                    / (fade + 1) as f32;
-                                [f[0] * gain, f[1] * gain]
-                            }),
-                    );
-                } else {
-                    frames.push([0.0; 2]);
-                }
-                inserts.push(Span {
-                    id: (id, word_index),
-                    boundary: edit.boundary,
-                    text: word.text.clone(),
-                    frames: start..frames.len(),
-                    pending: word.source.is_none(),
-                });
+            let start = frames.len();
+            if let Some(source) = &word.source {
+                let fade = (audio.rate as usize / 125).min(source.len() / 2);
+                frames.extend(
+                    audio.frames[source.clone()]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            let gain = (i + 1).min(source.len() - i).min(fade + 1) as f32
+                                / (fade + 1) as f32;
+                            [f[0] * gain, f[1] * gain]
+                        }),
+                );
+            } else {
+                frames.push([0.0; 2]);
             }
+            inserts.push(Span {
+                id,
+                boundary,
+                text: word.text.clone(),
+                frames: start..frames.len(),
+                pending: word.source.is_none(),
+            });
             offsets.push((at, frames.len() - at));
+        }
+        if inserts.is_empty() {
+            return None;
         }
         frames.extend_from_slice(&audio.frames[last..]);
         Some(Self {
@@ -194,25 +214,28 @@ impl Proposal {
         trailing: bool,
         text: &str,
         backend: &impl Infill,
+        anchor: Option<(&Span, f64, bool)>,
     ) -> Self {
-        let boundary = range.start;
+        let boundary = anchor.map_or(range.start, |(span, _, _)| span.boundary);
         let cut = crate::transcript::selection_cut(words, range);
-        let at = cut.map_or_else(
-            || {
-                if trailing {
-                    boundary
-                        .checked_sub(1)
-                        .and_then(|i| words.get(i))
-                        .map_or(0.0, |word| word.end)
-                } else {
-                    words.get(boundary).map_or_else(
-                        || words.last().map_or(0.0, |word| word.end),
-                        |word| word.start,
-                    )
-                }
-            },
-            |cut| cut.start,
-        );
+        let at = anchor.map(|(_, at, _)| at).unwrap_or_else(|| {
+            cut.map_or_else(
+                || {
+                    if trailing {
+                        boundary
+                            .checked_sub(1)
+                            .and_then(|i| words.get(i))
+                            .map_or(0.0, |word| word.end)
+                    } else {
+                        words.get(boundary).map_or_else(
+                            || words.last().map_or(0.0, |word| word.end),
+                            |word| word.start,
+                        )
+                    }
+                },
+                |cut| cut.start,
+            )
+        });
         let words = text
             .split_whitespace()
             .map(|text| Insert {
@@ -226,6 +249,7 @@ impl Proposal {
             cut,
             words,
             removed: Vec::new(),
+            anchor: anchor.map(|(span, _, after)| (span.id, after)),
         }
     }
 }
@@ -261,7 +285,7 @@ mod tests {
             audio: &audio,
             words: &words,
         };
-        let edit = Proposal::new(&words, 2..3, false, "YES, brand-new", &clip);
+        let edit = Proposal::new(&words, 2..3, false, "YES, brand-new", &clip, None);
         assert_eq!(edit.boundary, 2);
         assert_eq!(edit.at, 3.0);
         let cut = edit.cut.unwrap();
@@ -291,6 +315,7 @@ mod tests {
                 },
             ],
             removed: vec![],
+            anchor: None,
         };
         let timeline = Timeline::new(&audio, [(0, &edit)].into_iter()).unwrap();
         assert_eq!(timeline.frame(4, false), 4);

@@ -568,7 +568,29 @@ impl Editor {
                 audio: &self.audio,
                 words: &self.words,
             };
-            let mut proposal = Proposal::new(&self.words, range, trailing, &text, &clip);
+            let anchor = self.timeline.as_ref().and_then(|timeline| {
+                let at = |index| {
+                    if self.transcript_sources.get(index) != Some(&None) {
+                        return None;
+                    }
+                    let frame = timeline.audio.at(self.transcript_words[index].start);
+                    timeline
+                        .inserts
+                        .iter()
+                        .find(|span| span.frames.start == frame)
+                };
+                let (span, after) = if trailing && visible.is_empty() {
+                    visible
+                        .start
+                        .checked_sub(1)
+                        .and_then(at)
+                        .map(|span| (span, true))
+                } else {
+                    at(visible.start).map(|span| (span, false))
+                }?;
+                Some((span, self.typing_proposals[span.id.0].at, after))
+            });
+            let mut proposal = Proposal::new(&self.words, range, trailing, &text, &clip, anchor);
             proposal.removed = self
                 .timeline
                 .as_ref()
@@ -2593,6 +2615,25 @@ mod tests {
             })
             .collect();
         editor
+    }
+
+    #[test]
+    fn typing_before_or_after_an_insert_respects_the_caret_edge() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.begin_typing("first second".into());
+        editor.decide_typing(Decision::Accepted);
+        editor.cursor.place(1, false);
+        editor.begin_typing("before".into());
+        editor.decide_typing(Decision::Accepted);
+        editor.cursor.place_with_affinity(1, false, true);
+        editor.begin_typing("after".into());
+        editor.decide_typing(Decision::Accepted);
+        let words: Vec<_> = editor
+            .transcript_words
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect();
+        assert_eq!(words, ["first", "after", "before", "second", "0", "1", "2"]);
     }
 
     #[test]
