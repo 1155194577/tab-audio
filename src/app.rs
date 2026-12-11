@@ -813,86 +813,36 @@ impl Editor {
 
     fn move_caret(&mut self, key: Key, extend: bool, jump: bool) {
         self.token_selection = None;
-        let caret = self.cursor.caret;
-        let len = self.words.len();
-        let previous_word = self.cursor.display_word(len);
-        let boundary_word = self.cursor.boundary_word(len);
-        let rect = self.word_rects.get(boundary_word);
-        let on_row = |a: egui::Rect, b: egui::Rect| (a.center().y - b.center().y).abs() < 4.0;
-        let mut trailing = false;
-        let mut column = None;
-        let next = match key {
-            Key::ArrowLeft | Key::ArrowRight => {
-                let backward = key == Key::ArrowLeft;
-                if let Some(range) = self.cursor.selection().filter(|_| !extend) {
-                    if backward { range.start } else { range.end }
-                } else if let Some(i) = self.cursor.adjacent(&self.words, &self.cuts(), backward) {
-                    i + usize::from(!backward)
-                } else if backward {
-                    0
-                } else {
-                    len
-                }
-            }
-            Key::Home | Key::End if !jump => rect.map_or(caret, |(_, row)| {
-                let mut words = self.word_rects.iter().filter(|(_, r)| on_row(*r, *row));
-                if key == Key::Home {
-                    words.next().map_or(caret, |(i, _)| *i)
-                } else {
-                    trailing = true;
-                    words.next_back().map_or(caret, |(i, _)| *i + 1)
-                }
-            }),
-            Key::Home => 0,
-            Key::End => len,
-            Key::ArrowUp | Key::ArrowDown => rect.map_or(caret, |(i, current)| {
-                let x = self.cursor.column.unwrap_or_else(|| {
-                    if caret > *i {
-                        current.right()
-                    } else {
-                        current.left()
-                    }
-                });
-                column = Some(x);
-                let direction = if key == Key::ArrowUp { -1.0 } else { 1.0 };
-                let distance = |r: egui::Rect| (r.left() - x).abs().min((r.right() - x).abs());
-                self.word_rects
-                    .iter()
-                    .filter(|(_, r)| (r.center().y - current.center().y) * direction >= 4.0)
-                    .min_by(|(_, a), (_, b)| {
-                        (a.center().y - current.center().y)
-                            .abs()
-                            .total_cmp(&(b.center().y - current.center().y).abs())
-                            .then_with(|| distance(*a).total_cmp(&distance(*b)))
-                    })
-                    .map_or(if direction < 0.0 { 0 } else { len }, |(i, r)| {
-                        trailing = x > r.center().x;
-                        *i + usize::from(trailing)
-                    })
-            }),
-            _ => return,
-        };
-        let changed = self.cursor.place_with_affinity(next, extend, trailing);
-        self.cursor.column = column;
+        let cuts = self.cuts();
+        let changed = self
+            .cursor
+            .navigate(key, extend, jump, &self.words, &cuts, &self.word_rects);
         self.reveal_caret = true;
+        if !changed {
+            return;
+        }
         if matches!(
             key,
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
-        ) && let Some(i) = self.cursor.display_word(len)
-            && (changed || previous_word != Some(i))
+        ) && let Some(target) = self.cursor.target(self.words.len())
             && self.can_preview()
             && self.ensure_playback()
         {
-            let word = &self.words[i];
-            let time = if next > i { word.end } else { word.start };
-            let preview = (!transcript::is_cut(word, &self.cuts())).then_some(Cut {
-                start: word.start,
-                end: word.end,
-            });
+            let word = &self.words[target.index];
+            let time = if target.after { word.end } else { word.start };
+            let preview = (!transcript::is_cut(word, &cuts)).then_some((
+                target.index,
+                Cut {
+                    start: word.start,
+                    end: word.end,
+                },
+            ));
             self.transport
                 .lock()
                 .unwrap()
                 .scrub_word(&self.audio, time, preview);
+        } else {
+            self.transport.lock().unwrap().scrub = None;
         }
     }
 
@@ -997,6 +947,7 @@ impl Editor {
                 Shortcut::Backspace => self.manual(true, false),
                 Shortcut::SelectAll => {
                     self.token_selection = None;
+                    self.transport.lock().unwrap().scrub = None;
                     self.cursor.select_all(self.words.len());
                 }
                 Shortcut::Copy => self.copy_selection(ctx),
@@ -1460,7 +1411,7 @@ impl Editor {
         }
     }
 
-    fn transcript(&mut self, ui: &mut Ui, position: f64, height: f32) {
+    fn transcript(&mut self, ui: &mut Ui, position: f64, preview_word: Option<usize>, height: f32) {
         let cuts = self.cuts();
         let mut last = None;
         let mut click = None;
@@ -1468,7 +1419,7 @@ impl Editor {
         let mut focus = None;
         let mut word_rects = Vec::with_capacity(self.words.len());
         let selection = self.cursor.selection();
-        let caret_word = self.cursor.display_word(self.words.len());
+        let caret_word = self.cursor.target(self.words.len());
         let reveal_caret = std::mem::take(&mut self.reveal_caret);
         egui::ScrollArea::vertical()
             .id_salt("transcript")
@@ -1518,18 +1469,26 @@ impl Editor {
                             if accepted || ghost.is_some() {
                                 label = label.strikethrough();
                             }
-                            if focused || selected {
+                            if preview_word == Some(i) {
+                                label = label.color(BG).background_color(MINT);
+                            } else if focused || selected {
                                 label = label.background_color(GHOST);
                             }
-                            if w.start <= position && position < w.end {
+                            if preview_word.is_none() && w.start <= position && position < w.end {
                                 label = label.underline();
                             }
                             let response = ui
-                                .add(egui::Label::new(label).sense(Sense::click_and_drag()))
+                                .add(
+                                    egui::Label::new(label)
+                                        .extend()
+                                        .sense(Sense::click_and_drag()),
+                                )
                                 .on_hover_cursor(egui::CursorIcon::Text);
                             word_rects.push((i, response.rect));
-                            if caret_word == Some(i) && selection.is_none() {
-                                let x = if self.cursor.caret > i {
+                            if let Some(target) = caret_word.filter(|target| target.index == i)
+                                && selection.is_none()
+                            {
+                                let x = if target.after {
                                     response.rect.right() + 1.0
                                 } else {
                                     response.rect.left() - 1.0
@@ -1596,7 +1555,9 @@ impl Editor {
                     });
                     ui.add_space(18.0);
                 }
-                if reveal_caret && let Some((_, rect)) = caret_word.and_then(|i| word_rects.get(i))
+                if reveal_caret
+                    && let Some((_, rect)) =
+                        caret_word.and_then(|target| word_rects.get(target.index))
                 {
                     ui.scroll_to_rect(*rect, None);
                 }
@@ -1610,6 +1571,7 @@ impl Editor {
         }
         let shift = ui.input(|input| input.modifiers.shift);
         if let Some(start) = drag_start {
+            self.transport.lock().unwrap().scrub = None;
             self.cursor.place(start, shift);
             self.drag_selecting = true;
             self.token_selection = None;
@@ -1635,6 +1597,8 @@ impl Editor {
                 .place_with_affinity(i + usize::from(after), shift, after);
             if !shift {
                 self.seek(self.words[i].start);
+            } else {
+                self.transport.lock().unwrap().scrub = None;
             }
             ui.ctx().request_repaint();
         }
@@ -1793,16 +1757,16 @@ impl eframe::App for Editor {
             self.fish = None;
         }
         self.shortcuts(ctx);
-        let (position, playing, scrubbing) = {
+        let (position, playing, preview_word) = {
             let t = self.transport.lock().unwrap();
             let position = t.scrub.as_ref().map_or(t.position, |scrub| scrub.position);
             (
                 self.audio.time(position as usize),
                 t.playing,
-                t.scrub.is_some(),
+                t.scrub.as_ref().map(|scrub| scrub.word),
             )
         };
-        if playing || scrubbing {
+        if playing || preview_word.is_some() {
             ctx.request_repaint_after(Duration::from_millis(24));
         }
         egui::CentralPanel::default()
@@ -1867,7 +1831,7 @@ impl eframe::App for Editor {
                             .monospace()
                             .color(MUTED),
                         );
-                        if scrubbing {
+                        if preview_word.is_some() {
                             ui.label(caption("ARROW PREVIEW", VIOLET));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1913,7 +1877,12 @@ impl eframe::App for Editor {
                                         RichText::new("No transcript for this audio.").color(MUTED),
                                     );
                                 } else {
-                                    self.transcript(ui, position, (bottom - 65.0).max(70.0));
+                                    self.transcript(
+                                        ui,
+                                        position,
+                                        preview_word,
+                                        (bottom - 65.0).max(70.0),
+                                    );
                                 }
                             });
                         },
