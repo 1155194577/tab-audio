@@ -8,7 +8,7 @@ pub enum Decision {
 }
 
 #[derive(Clone, Copy)]
-enum Change {
+pub enum Change {
     Decision(usize, Decision),
     Manual(Cut),
 }
@@ -80,10 +80,8 @@ impl Session {
         true
     }
 
-    pub fn redo(&mut self) -> bool {
-        let Some(change) = self.future.pop() else {
-            return false;
-        };
+    pub fn redo(&mut self) -> Option<Change> {
+        let change = self.future.pop()?;
         match change {
             Change::Decision(i, decision) => {
                 self.decisions[i] = decision;
@@ -93,7 +91,7 @@ impl Session {
             Change::Manual(cut) => self.manual.push(cut),
         }
         self.history.push(change);
-        true
+        Some(change)
     }
 
     pub fn clear_redo(&mut self) {
@@ -138,13 +136,16 @@ mod tests {
         s.add_manual(cut);
         assert!(s.undo());
         assert!(s.undo());
-        assert!(s.redo());
+        assert!(matches!(
+            s.redo(),
+            Some(Change::Decision(0, Decision::Skipped))
+        ));
         assert_eq!(s.decisions[0], Decision::Skipped);
-        assert!(s.redo());
+        assert!(matches!(s.redo(), Some(Change::Manual(_))));
         assert_eq!(s.manual[0].start, cut.start);
         assert!(s.undo());
         s.decide(Decision::Accepted);
-        assert!(!s.redo());
+        assert!(s.redo().is_none());
         assert!(s.manual.is_empty());
     }
 }

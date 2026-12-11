@@ -7,7 +7,7 @@ use crate::{
     edit::{Cut, Kind, Suggestion, Word},
     feedback::{self, Action, Dataset, Source},
     playback::{self, Transport},
-    session::{Decision, Session},
+    session::{Change, Decision, Session},
     transcript::{self, Cursor},
 };
 use eframe::egui::{
@@ -39,6 +39,19 @@ struct ReviewedEdit {
     edit: agent::Edit,
     planner: &'static str,
     proposal_id: u64,
+}
+
+fn prioritize_agent_reviews(
+    session: &mut Session,
+    index: usize,
+    is_agent: impl Fn(&usize) -> bool,
+) {
+    if is_agent(&index) {
+        let next = session.pending_from(index).find(is_agent);
+        if let Some(next) = next {
+            session.focus = Some(next);
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -545,6 +558,9 @@ impl Editor {
             )
         };
         self.session.decide(decision);
+        prioritize_agent_reviews(&mut self.session, index, |i| {
+            self.agent_edits.contains_key(i)
+        });
         self.feedback.record(
             if decision == Decision::Accepted {
                 Action::Accept
@@ -555,13 +571,6 @@ impl Editor {
             edit,
         );
         let label = if self.agent_edits.contains_key(&index) {
-            let next = self
-                .session
-                .pending_from(index)
-                .find(|i| self.agent_edits.contains_key(i));
-            if let Some(next) = next {
-                self.session.focus = Some(next);
-            }
             Kind::Agent.label()
         } else {
             s.kind.label()
@@ -590,8 +599,13 @@ impl Editor {
 
     fn history(&mut self, redo: bool) {
         if redo {
-            if !self.session.redo() {
+            let Some(change) = self.session.redo() else {
                 return;
+            };
+            if let Change::Decision(index, _) = change {
+                prioritize_agent_reviews(&mut self.session, index, |i| {
+                    self.agent_edits.contains_key(i)
+                });
             }
             self.feedback.redo();
         } else {
@@ -1793,6 +1807,23 @@ fn clock(seconds: f64) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redo_of_agent_decision_preserves_agent_review_order() {
+        let mut session = Session::new(4);
+        let is_agent = |i: &usize| matches!(*i, 1 | 3);
+        session.focus = Some(1);
+        session.decide(Decision::Accepted);
+        prioritize_agent_reviews(&mut session, 1, is_agent);
+        assert_eq!(session.focus, Some(3));
+        assert!(session.undo());
+        let Some(Change::Decision(index, _)) = session.redo() else {
+            panic!("expected an agent decision");
+        };
+        assert_eq!(session.focus, Some(2));
+        prioritize_agent_reviews(&mut session, index, is_agent);
+        assert_eq!(session.focus, Some(3));
+    }
 
     #[test]
     fn engine_switch_clears_stale_agent_edits_but_preserves_detector_suggestions() {
