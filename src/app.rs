@@ -1002,7 +1002,10 @@ impl Editor {
 
     #[cfg(target_arch = "wasm32")]
     fn poll_speech(&mut self, ctx: &Context) -> Option<usize> {
-        let current = self.transport.lock().unwrap().speech;
+        let (current, playing) = {
+            let t = self.transport.lock().unwrap();
+            (t.speech, t.playing)
+        };
         if self
             .speech
             .as_ref()
@@ -1022,7 +1025,7 @@ impl Editor {
             .get_or_insert_with(|| (index, crate::web::speak(&span.text)));
         match result.try_recv() {
             Err(mpsc::TryRecvError::Empty) => {
-                if !self.drag_selecting && self.typing.is_none() {
+                if playing && !self.drag_selecting && self.typing.is_none() {
                     self.reveal_caret |= self.cursor.follow(
                         transcript::CaretWord {
                             index: word,
