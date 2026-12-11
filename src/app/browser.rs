@@ -40,6 +40,11 @@ impl BrowserEditor {
         let removed: Vec<_> = e
             .words
             .iter()
+            .map(|word| transcript::is_removed(word, &cuts))
+            .collect();
+        let cut_words: Vec<_> = e
+            .words
+            .iter()
             .map(|word| transcript::is_cut(word, &cuts))
             .collect();
         let suggestions: Vec<_> = e
@@ -57,6 +62,7 @@ impl BrowserEditor {
                     "cut": e.display_cut(s.cut),
                     "reason": reason,
                     "warning": agent.and_then(|edit| edit.warning),
+                    "gapAfter": (0..e.words.len()).find(|&i| gap_tag_after(&e.words, i, s)),
                     "decision": match decision {
                         Decision::Pending => "pending",
                         Decision::Accepted => "accepted",
@@ -67,7 +73,7 @@ impl BrowserEditor {
             .collect();
         json!({
             "title": e.title, "duration": e.audio.duration(), "words": e.words,
-            "removed": removed, "cuts": cuts, "peaks": e.peaks,
+            "removed": removed, "cutWords": cut_words, "cuts": cuts, "peaks": e.peaks,
             "suggestions": suggestions, "focus": e.session.focus,
             "selection": e.cursor.selection(), "status": e.status,
             "source": source, "sourceMessage": source_message, "sourceError": e.source_error,
@@ -166,12 +172,11 @@ impl BrowserEditor {
         };
         let e = &mut self.editor;
         e.word_rects = rects
-            .chunks_exact(4)
-            .enumerate()
-            .map(|(i, r)| {
+            .chunks_exact(5)
+            .map(|r| {
                 (
-                    i,
-                    egui::Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3])),
+                    r[0] as usize,
+                    egui::Rect::from_min_max(pos2(r[1], r[2]), pos2(r[3], r[4])),
                 )
             })
             .collect();

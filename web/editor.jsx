@@ -80,10 +80,13 @@ export function Transport({ session, transport, onSeek, onCommand }) {
 }
 
 export function Transcript({ session, transport, root, onPlaceWord, onDragState, onFocusSuggestion, onCommand, onAgent }) {
-  const { words, removed, selection, suggestions, focus } = session;
+  const { words, removed, cutWords, selection, suggestions, focus } = session;
   const { auditioning, caret, playingWord, position } = transport;
   const pointer = useRef(null);
-  const revealIndex = playingWord ?? caret?.index;
+  const visible = words.flatMap((_, index) => removed[index] ? [] : [index]);
+  const caretIndex = caret && (visible.find((i) => i >= caret.index) ?? visible.at(-1));
+  const caretAfter = caretIndex === caret?.index ? caret?.after : caretIndex < caret?.index;
+  const revealIndex = playingWord ?? caretIndex;
   useEffect(() => {
     if (revealIndex == null || pointer.current) return;
     const region = root.current;
@@ -95,16 +98,18 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     else if (rect.bottom > view.bottom) region.scrollTop += rect.bottom - view.bottom;
   }, [revealIndex, root]);
 
-  const groups = new Map();
-  words.forEach((word, index) => {
-    if (!groups.has(word.paragraph)) groups.set(word.paragraph, []);
-    groups.get(word.paragraph).push([word, index]);
-  });
   const gapTags = new Map();
   suggestions.forEach((item, index) => {
-    if (!["pause", "breath", "agent"].includes(item.kind) || item.decision === "skipped") return;
-    const before = words.findIndex((word, i) => word.end <= item.cut.start && words[i + 1]?.start >= item.cut.end);
-    if (before !== -1) gapTags.set(before, [...(gapTags.get(before) ?? []), [item, index]]);
+    const before = item.gapAfter;
+    if (before != null && item.decision !== "skipped") {
+      gapTags.set(before, [...(gapTags.get(before) ?? []), [item, index]]);
+    }
+  });
+  const groups = new Map();
+  words.forEach((word, index) => {
+    if (removed[index] && !gapTags.has(index)) return;
+    if (!groups.has(word.paragraph)) groups.set(word.paragraph, []);
+    groups.get(word.paragraph).push([word, index]);
   });
 
   const atWord = (target, x) => {
@@ -179,10 +184,10 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
             <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />} onClick={onAgent}>Ask agent</Button>
           </Stack>
         </Stack>
-        {words.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
+        {visible.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
           Click a word to seek. Select words, then press Delete to cut.
         </Typography>}
-        <Divider sx={{ mt: words.length === 0 ? 2 : 0 }} />
+        <Divider sx={{ mt: visible.length === 0 ? 2 : 0 }} />
         <Box ref={root} tabIndex={0} aria-label="Transcript editor" role="group"
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
           onPointerCancel={endPointer} onLostPointerCapture={endPointer}
@@ -193,24 +198,25 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
             "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
           }}>
           {words.length === 0 && <Typography color="text.secondary">No transcript for this audio.</Typography>}
+          {words.length > 0 && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}
           {[...groups].map(([paragraph, entries]) => (
             <Typography key={paragraph} component="p" sx={{ fontSize: { xs: 17, sm: 20 }, lineHeight: 1.9, my: 1 }}>
               {entries.map(([word, index]) => {
                 const selected = selection && selection.start <= index && index < selection.end;
-                const marker = !selection && caret?.index === index;
+                const marker = !selection && caretIndex === index;
                 const spoken = playingWord === index;
                 const pending = suggestions.findIndex((item) => item.decision === "pending" && overlapsWord(item.cut, word));
                 const ghost = pending !== -1;
                 const focused = ghost && pending === focus;
-                const cut = removed[index];
+                const cut = cutWords[index];
                 const decoration = [
                   (cut || ghost) && "line-through",
                   auditioning && includesTime(word, position) && "underline",
                 ].filter(Boolean).join(" ") || "none";
                 return (
                   <Box component="span" key={index} sx={{ whiteSpace: "normal" }}>
-                    <Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
-                      data-caret={marker ? (caret.after ? "after" : "before") : undefined} sx={(theme) => ({
+                    {!removed[index] && <><Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
+                      data-caret={marker ? (caretAfter ? "after" : "before") : undefined} sx={(theme) => ({
                       position: "relative", display: "inline-block", cursor: "text", px: 0.2,
                       borderRadius: 0.25,
                       color: spoken ? "success.contrastText" : cut ? "text.secondary" : ghost ? "primary.main" : "text.primary",
@@ -220,9 +226,9 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
                       "&:hover": { bgcolor: spoken ? "success.main" : alpha(theme.palette.primary.main, 0.18) },
                       ...(marker && { "&::after": {
                         content: '""', position: "absolute", top: "18%", bottom: "18%",
-                        [caret.after ? "right" : "left"]: -1, width: "2px", bgcolor: "primary.main",
+                        [caretAfter ? "right" : "left"]: -1, width: "2px", bgcolor: "primary.main",
                       } }),
-                    })}>{word.text}</Box>{" "}
+                    })}>{word.text}</Box>{" "}</>}
                     {(gapTags.get(index) ?? []).map(([item, id]) => (
                       <Chip key={id} size="small" component={item.decision === "pending" ? "button" : "span"}
                         onClick={item.decision === "pending" ? () => onFocusSuggestion(id) : undefined}
