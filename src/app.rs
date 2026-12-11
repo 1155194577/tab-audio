@@ -5,6 +5,7 @@ use crate::{
     audio::{Audio, Join, Plan},
     codec::{Codec, TokenTrack},
     edit::{Cut, Kind, Suggestion, Word},
+    feedback::{self, Action, Dataset, Source},
     playback::{self, Transport},
     session::{Decision, Session},
 };
@@ -18,12 +19,7 @@ use std::{
     time::Duration,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use std::{
-    fs::{File, OpenOptions},
-    io::Write,
-    sync::mpsc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs::File, sync::mpsc};
 
 const BG: Color32 = Color32::from_rgb(20, 20, 29);
 const SURFACE: Color32 = Color32::from_rgb(29, 29, 41);
@@ -38,6 +34,8 @@ struct ReviewedEdit {
     #[cfg(not(target_arch = "wasm32"))]
     codec: Codec,
     edit: agent::Edit,
+    planner: &'static str,
+    proposal_id: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -123,6 +121,8 @@ pub struct Editor {
     words: Vec<Word>,
     suggestions: Vec<Suggestion>,
     session: Session,
+    feedback: Dataset,
+    detector_proposals: Vec<u64>,
     title: String,
     transport: Arc<Mutex<Transport>>,
     stream: Option<cpal::Stream>,
@@ -225,11 +225,13 @@ impl Editor {
         let session = Session::new(suggestions.len());
         #[cfg(not(target_arch = "wasm32"))]
         let codec_worker = codec::Worker::start(audio.clone(), bundled, cc.egui_ctx.clone());
-        let editor = Self {
+        let mut editor = Self {
             audio,
             words,
             suggestions,
             session,
+            feedback: Dataset::new(),
+            detector_proposals: Vec::new(),
             title,
             transport,
             stream,
@@ -264,6 +266,17 @@ impl Editor {
             #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
             fish: None,
         };
+        for &suggestion in &editor.suggestions {
+            let edit = editor.feedback_edit(
+                suggestion.cut,
+                Source::Detector,
+                Some(suggestion.kind),
+                None,
+            );
+            editor
+                .detector_proposals
+                .push(editor.feedback.suggest(edit));
+        }
         editor.queue();
         editor
     }
@@ -442,40 +455,65 @@ impl Editor {
         t.playing = playing;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn log_decision(&self, action: &str, index: usize) -> crate::AnyResult<()> {
-        let suggestion = self.suggestions[index];
-        let cut = suggestion.cut;
-        let overlaps = self
-            .words
-            .iter()
-            .filter(|w| {
-                (Cut {
-                    start: w.start,
-                    end: w.end,
-                })
-                .overlaps(cut)
-            })
-            .count();
-        let event = serde_json::json!({
-            "schema": 1, "timestamp_ms": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
-            "action": action, "kind": suggestion.kind, "start": cut.start, "end": cut.end,
-            "source": if self.agent_edits.contains_key(&index) { "agent" } else { "detector" },
-            "context": { "overlapping_words": overlaps, "cut_duration": cut.duration(),
-                "recording_duration": self.audio.duration(), "accepted_cuts": self.cuts().len() }
-        });
-        let path = std::env::var_os("TAB_AUDIO_FEEDBACK")
-            .unwrap_or_else(|| "tab-audio-feedback.jsonl".into());
-        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-        file.write_all(format!("{event}\n").as_bytes())?;
-        Ok(())
+    fn feedback_edit(
+        &self,
+        cut: Cut,
+        source: Source,
+        kind: Option<Kind>,
+        agent: Option<(&'static str, bool)>,
+    ) -> feedback::Edit {
+        let effective_cut = self.display_cut(cut);
+        feedback::Edit {
+            source,
+            kind,
+            planner: agent.map(|(planner, _)| planner),
+            seam_warning: agent.map(|(_, warning)| warning),
+            requested_cut: cut,
+            effective_cut,
+            codec: self.codec,
+            context: feedback::Context {
+                recording_duration: self.audio.duration(),
+                playhead: self
+                    .audio
+                    .time(self.transport.lock().unwrap().position as usize),
+                prior_cuts: self.cuts().len(),
+                transcript: feedback::TranscriptContext::new(&self.words, effective_cut),
+                token_frames: self.codec_track.as_ref().map(|track| track.range(cut)),
+            },
+        }
     }
 
     fn decide(&mut self, decision: Decision) {
-        let Some(index) = self.session.decide(decision) else {
+        let Some(index) = self.session.focus else {
             return;
         };
         let s = self.suggestions[index];
+        let (proposal_id, edit) = if let Some(review) = self.agent_edits.get(&index) {
+            (
+                review.proposal_id,
+                self.feedback_edit(
+                    s.cut,
+                    Source::Agent,
+                    Some(Kind::Agent),
+                    Some((review.planner, review.edit.warning.is_some())),
+                ),
+            )
+        } else {
+            (
+                self.detector_proposals[index],
+                self.feedback_edit(s.cut, Source::Detector, Some(s.kind), None),
+            )
+        };
+        self.session.decide(decision);
+        self.feedback.record(
+            if decision == Decision::Accepted {
+                Action::Accept
+            } else {
+                Action::Skip
+            },
+            Some(proposal_id),
+            edit,
+        );
         let label = if self.agent_edits.contains_key(&index) {
             let next = self
                 .session
@@ -502,18 +540,6 @@ impl Editor {
         } else {
             self.status = format!("Skipped {}", label.to_lowercase());
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Err(e) = self.log_decision(
-            if decision == Decision::Accepted {
-                "accept"
-            } else {
-                "skip"
-            },
-            index,
-        ) {
-            self.status
-                .push_str(&format!(" • feedback log unavailable: {e}"));
-        }
         self.selection = None;
         self.token_selection = None;
         self.token_anchor = None;
@@ -522,6 +548,7 @@ impl Editor {
 
     fn undo(&mut self) {
         self.session.undo();
+        self.feedback.undo();
         #[cfg(not(target_arch = "wasm32"))]
         let cleared = self.clear_stale_agent_reviews();
         #[cfg(target_arch = "wasm32")]
@@ -549,12 +576,11 @@ impl Editor {
                 start: track.time(a.min(b)),
                 end: track.time(a.max(b) + 1),
             };
-            self.session.add_manual(cut);
             self.status = format!(
                 "Cut {} selected token frame(s) • decoding…",
                 a.abs_diff(b) + 1
             );
-            self.update_plan(Some(cut));
+            self.manual_cut(cut, Source::ManualToken);
             return;
         }
         if let Some((a, b)) = self.selection.take() {
@@ -562,10 +588,16 @@ impl Editor {
                 start: self.words[a.min(b)].start,
                 end: self.words[a.max(b)].end,
             };
-            self.session.add_manual(cut);
             self.status = format!("Manually cut {} selected word(s)", a.abs_diff(b) + 1);
-            self.update_plan(Some(cut));
+            self.manual_cut(cut, Source::ManualTranscript);
         }
+    }
+
+    fn manual_cut(&mut self, cut: Cut, source: Source) {
+        let edit = self.feedback_edit(cut, source, None, None);
+        self.session.add_manual(cut);
+        self.feedback.record(Action::Manual, None, edit);
+        self.update_plan(Some(cut));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -763,12 +795,21 @@ impl Editor {
                     self.session.decisions.push(Decision::Pending);
                     i
                 });
+            let proposal = self.feedback_edit(
+                edit.cut,
+                Source::Agent,
+                Some(Kind::Agent),
+                Some((review.source, edit.warning.is_some())),
+            );
+            let proposal_id = self.feedback.suggest(proposal);
             self.agent_edits.insert(
                 index,
                 ReviewedEdit {
                     #[cfg(not(target_arch = "wasm32"))]
                     codec: self.codec,
                     edit,
+                    planner: review.source,
+                    proposal_id,
                 },
             );
             first.get_or_insert(index);
@@ -1403,6 +1444,13 @@ impl eframe::App for Editor {
                         {
                             self.export();
                         }
+                        #[cfg(target_arch = "wasm32")]
+                        if ui.button("Export edit dataset").clicked() {
+                            self.status = match feedback::export() {
+                                Ok(()) => "Downloaded tab-audio-feedback.jsonl".into(),
+                                Err(error) => format!("Dataset export failed: {error}"),
+                            };
+                        }
                     });
                 });
                 ui.add_space(16.0);
@@ -1488,6 +1536,13 @@ impl eframe::App for Editor {
                 });
                 ui.add_space(11.0);
                 ui.label(RichText::new(&self.status).color(MUTED).size(13.0));
+                if let Some(error) = &self.feedback.error {
+                    ui.label(
+                        RichText::new(format!("Some edit feedback could not be saved: {error}"))
+                            .color(Color32::LIGHT_YELLOW)
+                            .size(13.0),
+                    );
+                }
             });
     }
 }
@@ -1550,6 +1605,8 @@ mod tests {
                     i,
                     ReviewedEdit {
                         codec: Codec::Crossfade,
+                        planner: "Offline planner",
+                        proposal_id: i as u64,
                         edit: agent::Edit {
                             cut,
                             reason: "test".into(),

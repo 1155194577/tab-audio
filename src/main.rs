@@ -3,6 +3,7 @@ mod app;
 mod audio;
 mod codec;
 mod edit;
+mod feedback;
 #[cfg(not(target_arch = "wasm32"))]
 mod ml;
 mod playback;

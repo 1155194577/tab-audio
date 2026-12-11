@@ -1,0 +1,344 @@
+use crate::{
+    codec::Codec,
+    edit::{Cut, Kind, Word},
+};
+use serde::Serialize;
+use std::ops::Range;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    fs::OpenOptions,
+    hash::{BuildHasher, RandomState},
+    io::Write,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const FILE_NAME: &str = "tab-audio-feedback.jsonl";
+#[cfg(target_arch = "wasm32")]
+const STORAGE_PREFIX: &str = "tab-audio-feedback:";
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Suggest,
+    Accept,
+    Skip,
+    Manual,
+    Undo,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Detector,
+    Agent,
+    ManualTranscript,
+    ManualToken,
+}
+
+#[derive(Serialize)]
+pub struct TranscriptContext {
+    overlapping_words: usize,
+    words_before: Vec<Cut>,
+    words_after: Vec<Cut>,
+}
+
+impl TranscriptContext {
+    pub fn new(words: &[Word], cut: Cut) -> Self {
+        let start = words.partition_point(|w| w.end <= cut.start);
+        let end = words.partition_point(|w| w.start < cut.end);
+        let timing = |w: &Word| Cut {
+            start: w.start,
+            end: w.end,
+        };
+        Self {
+            overlapping_words: end.saturating_sub(start),
+            words_before: words[start.saturating_sub(3)..start]
+                .iter()
+                .map(timing)
+                .collect(),
+            words_after: words[end..].iter().take(3).map(timing).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Context {
+    pub recording_duration: f64,
+    pub playhead: f64,
+    pub prior_cuts: usize,
+    pub transcript: TranscriptContext,
+    pub token_frames: Option<Range<usize>>,
+}
+
+#[derive(Serialize)]
+pub struct Edit {
+    pub source: Source,
+    pub kind: Option<Kind>,
+    pub planner: Option<&'static str>,
+    pub seam_warning: Option<bool>,
+    pub requested_cut: Cut,
+    pub effective_cut: Cut,
+    pub codec: Codec,
+    pub context: Context,
+}
+
+#[derive(Serialize)]
+struct Event {
+    schema: u8,
+    session_id: String,
+    event_id: u64,
+    timestamp_ms: u64,
+    action: Action,
+    proposal_id: Option<u64>,
+    undoes_event_id: Option<u64>,
+    #[serde(flatten)]
+    edit: Edit,
+}
+
+pub struct Dataset {
+    session_id: String,
+    next_event_id: u64,
+    history: Vec<Event>,
+    pub error: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    path: PathBuf,
+}
+
+impl Dataset {
+    pub fn new() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let nonce = RandomState::new().hash_one(std::process::id());
+        #[cfg(target_arch = "wasm32")]
+        let nonce = (js_sys::Math::random() * (1_u64 << 53) as f64) as u64;
+        Self {
+            session_id: format!("{}-{nonce:x}", now_ms()),
+            next_event_id: 1,
+            history: Vec::new(),
+            error: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            path: std::env::var_os("TAB_AUDIO_FEEDBACK")
+                .unwrap_or_else(|| FILE_NAME.into())
+                .into(),
+        }
+    }
+
+    fn event(&mut self, action: Action, proposal_id: Option<u64>, edit: Edit) -> Event {
+        let event_id = self.next_event_id;
+        self.next_event_id += 1;
+        Event {
+            schema: 2,
+            session_id: self.session_id.clone(),
+            event_id,
+            timestamp_ms: now_ms(),
+            action,
+            proposal_id,
+            undoes_event_id: None,
+            edit,
+        }
+    }
+
+    fn write(&mut self, event: &Event) {
+        if let Err(error) = serde_json::to_string(event)
+            .map_err(|error| error.to_string())
+            .and_then(|line| self.append(event, &line))
+        {
+            self.error = Some(error);
+        }
+    }
+
+    pub fn suggest(&mut self, edit: Edit) -> u64 {
+        let event = self.event(Action::Suggest, Some(self.next_event_id), edit);
+        self.write(&event);
+        event.event_id
+    }
+
+    pub fn record(&mut self, action: Action, proposal_id: Option<u64>, edit: Edit) {
+        let event = self.event(action, proposal_id, edit);
+        self.write(&event);
+        self.history.push(event);
+    }
+
+    fn undo_event(&mut self) -> Option<Event> {
+        let previous = self.history.pop()?;
+        let mut event = self.event(Action::Undo, previous.proposal_id, previous.edit);
+        event.undoes_event_id = Some(previous.event_id);
+        Some(event)
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(event) = self.undo_event() {
+            self.write(&event);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn append(&self, _event: &Event, line: &str) -> Result<(), String> {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
+            .map_err(|error| error.to_string())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn append(&self, event: &Event, line: &str) -> Result<(), String> {
+        let key = format!("{STORAGE_PREFIX}{}:{:020}", self.session_id, event.event_id);
+        storage()?
+            .set_item(&key, line)
+            .map_err(|error| format!("{error:?}"))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> u64 {
+    js_sys::Date::now() as u64
+}
+
+#[cfg(target_arch = "wasm32")]
+fn storage() -> Result<web_sys::Storage, String> {
+    web_sys::window()
+        .ok_or("No browser window")?
+        .local_storage()
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or_else(|| "No local storage".into())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn export() -> Result<(), String> {
+    let storage = storage()?;
+    let jsonl = (|| -> Result<String, wasm_bindgen::JsValue> {
+        let mut keys = Vec::new();
+        for index in 0..storage.length()? {
+            if let Some(key) = storage
+                .key(index)?
+                .filter(|key| key.starts_with(STORAGE_PREFIX))
+            {
+                keys.push(key);
+            }
+        }
+        keys.sort_unstable();
+        let mut jsonl = String::new();
+        for key in keys {
+            if let Some(line) = storage.get_item(&key)? {
+                jsonl.push_str(&line);
+                jsonl.push('\n');
+            }
+        }
+        Ok(jsonl)
+    })()
+    .map_err(|error| format!("{error:?}"))?;
+    if jsonl.is_empty() {
+        return Err("No edit feedback recorded yet".into());
+    }
+    crate::web::download(jsonl.as_bytes(), FILE_NAME, "application/x-ndjson")
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jsonl_keeps_proposals_decisions_manual_examples_and_undo_links() {
+        let mut dataset = Dataset::new();
+        dataset.path = std::env::temp_dir().join(format!("tab-audio-{}.jsonl", dataset.session_id));
+        std::fs::write(&dataset.path, "{\"schema\":1}\n").unwrap();
+        let cut = Cut {
+            start: 0.5,
+            end: 1.5,
+        };
+        let words: Vec<_> = [0.0, 0.75, 1.5]
+            .into_iter()
+            .map(|start| Word {
+                text: "private".into(),
+                start,
+                end: start + 0.5,
+                paragraph: 0,
+            })
+            .collect();
+        let edit = |source, kind| Edit {
+            source,
+            kind,
+            planner: None,
+            seam_warning: None,
+            requested_cut: cut,
+            effective_cut: cut,
+            codec: Codec::Mimi,
+            context: Context {
+                recording_duration: 10.0,
+                playhead: 0.25,
+                prior_cuts: 0,
+                transcript: TranscriptContext::new(&words, cut),
+                token_frames: Some(5..15),
+            },
+        };
+        let detector = || edit(Source::Detector, Some(Kind::Filler));
+        dataset.undo();
+        let proposal = dataset.suggest(detector());
+        dataset.suggest(edit(Source::Agent, Some(Kind::Agent)));
+        dataset.record(Action::Skip, Some(proposal), detector());
+        dataset.undo();
+        dataset.record(Action::Accept, Some(proposal), detector());
+        dataset.record(Action::Manual, None, edit(Source::ManualToken, None));
+        dataset.undo();
+        dataset.undo();
+        assert!(dataset.error.is_none());
+
+        let jsonl = std::fs::read_to_string(&dataset.path).unwrap();
+        std::fs::remove_file(&dataset.path).unwrap();
+        assert!(jsonl.ends_with('\n'));
+        assert!(!jsonl.contains("private"));
+        let rows: Vec<serde_json::Value> = jsonl
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows[0]["schema"], 1);
+        let events = &rows[1..];
+        let actions: Vec<_> = events
+            .iter()
+            .map(|row| row["action"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                "suggest", "suggest", "skip", "undo", "accept", "manual", "undo", "undo"
+            ]
+        );
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(event["schema"], 2);
+            assert_eq!(event["session_id"], dataset.session_id);
+            assert_eq!(event["event_id"], index + 1);
+            assert!(event["timestamp_ms"].as_u64().unwrap() > 0);
+        }
+        assert_eq!(events[0]["proposal_id"], proposal);
+        assert_eq!(events[2]["proposal_id"], proposal);
+        assert_eq!(events[4]["proposal_id"], proposal);
+        assert_eq!(events[3]["undoes_event_id"], events[2]["event_id"]);
+        assert_eq!(events[5]["source"], "manual_token");
+        assert_eq!(events[5]["proposal_id"], serde_json::Value::Null);
+        assert_eq!(events[6]["undoes_event_id"], events[5]["event_id"]);
+        assert_eq!(events[7]["undoes_event_id"], events[4]["event_id"]);
+        assert_eq!(events[7]["proposal_id"], proposal);
+        assert_eq!(
+            events[0]["context"]["token_frames"],
+            serde_json::json!({"start": 5, "end": 15})
+        );
+        assert_eq!(
+            events[0]["context"]["transcript"],
+            serde_json::json!({
+                "overlapping_words": 1,
+                "words_before": [{"start": 0.0, "end": 0.5}],
+                "words_after": [{"start": 1.5, "end": 2.0}]
+            })
+        );
+    }
+}
