@@ -263,6 +263,7 @@ impl Editor {
             plan: Plan(vec![]),
             decoded: None,
             position: 0.0,
+            last_played: None,
             playing: false,
             stop: None,
             scrub: None,
@@ -586,8 +587,30 @@ impl Editor {
     fn seek(&self, time: f64) {
         let mut t = self.transport.lock().unwrap();
         t.position = self.audio.at(time) as f64;
+        t.last_played = None;
         t.stop = None;
         t.scrub = None;
+    }
+
+    fn follow_playback(&mut self) -> Option<usize> {
+        let time = {
+            let mut t = self.transport.lock().unwrap();
+            if t.playing {
+                t.last_played
+            } else {
+                t.last_played.take()
+            }
+        }? / f64::from(self.audio.rate);
+        let target = transcript::playback_word(&self.words, &self.playback_cuts(), time)?;
+        self.reveal_caret |= self.cursor.follow(target, self.words.len());
+        (!target.after).then_some(target.index)
+    }
+
+    fn playback_cuts(&self) -> Vec<Cut> {
+        self.cuts()
+            .into_iter()
+            .map(|cut| self.display_cut(cut))
+            .collect()
     }
 
     fn playback_available(&self) -> bool {
@@ -629,6 +652,7 @@ impl Editor {
         let playing = self.ensure_playback();
         let mut t = self.transport.lock().unwrap();
         t.position = self.audio.at((cut.start - 1.0).max(0.0)) as f64;
+        t.last_played = None;
         t.stop = Some(self.audio.at(cut.end + 0.65) as f64);
         t.scrub = None;
         t.playing = playing;
@@ -842,7 +866,19 @@ impl Editor {
                 .unwrap()
                 .scrub_word(&self.audio, time, preview);
         } else {
-            self.transport.lock().unwrap().scrub = None;
+            let mut t = self.transport.lock().unwrap();
+            t.scrub = None;
+            if matches!(key, Key::Home | Key::End)
+                && !extend
+                && t.playing
+                && t.stop.is_none()
+                && let Some(target) = self.cursor.target(self.words.len())
+            {
+                let word = &self.words[target.index];
+                let time = if target.after { word.end } else { word.start };
+                t.position = self.audio.at(time) as f64;
+                t.last_played = None;
+            }
         }
     }
 
@@ -1369,11 +1405,7 @@ impl Editor {
         let dx = rect.width() / self.peaks.len() as f32;
         let duration = self.audio.duration().max(0.001);
         let mid = rect.center().y;
-        let cuts: Vec<_> = self
-            .cuts()
-            .into_iter()
-            .map(|cut| self.display_cut(cut))
-            .collect();
+        let cuts = self.playback_cuts();
         let focus = self
             .session
             .focus
@@ -1408,10 +1440,19 @@ impl Editor {
             self.token_selection = None;
             self.cursor = Cursor::default();
             self.seek(time);
+            if let Some(target) = transcript::seek_word(&self.words, &self.playback_cuts(), time) {
+                self.reveal_caret = self.cursor.follow(target, self.words.len());
+            }
         }
     }
 
-    fn transcript(&mut self, ui: &mut Ui, position: f64, preview_word: Option<usize>, height: f32) {
+    fn transcript(
+        &mut self,
+        ui: &mut Ui,
+        audition_position: Option<f64>,
+        playing_word: Option<usize>,
+        height: f32,
+    ) {
         let cuts = self.cuts();
         let mut last = None;
         let mut click = None;
@@ -1469,12 +1510,13 @@ impl Editor {
                             if accepted || ghost.is_some() {
                                 label = label.strikethrough();
                             }
-                            if preview_word == Some(i) {
+                            if playing_word == Some(i) {
                                 label = label.color(BG).background_color(MINT);
                             } else if focused || selected {
                                 label = label.background_color(GHOST);
                             }
-                            if preview_word.is_none() && w.start <= position && position < w.end {
+                            if audition_position.is_some_and(|time| w.start <= time && time < w.end)
+                            {
                                 label = label.underline();
                             }
                             let response = ui
@@ -1555,9 +1597,11 @@ impl Editor {
                     });
                     ui.add_space(18.0);
                 }
-                if reveal_caret
-                    && let Some((_, rect)) =
-                        caret_word.and_then(|target| word_rects.get(target.index))
+                if let Some((_, rect)) = playing_word
+                    .or_else(|| caret_word.map(|target| target.index))
+                    .and_then(|index| word_rects.get(index))
+                    && (reveal_caret
+                        || (playing_word.is_some() && !ui.clip_rect().contains_rect(*rect)))
                 {
                     ui.scroll_to_rect(*rect, None);
                 }
@@ -1756,14 +1800,16 @@ impl eframe::App for Editor {
             };
             self.fish = None;
         }
+        let playback_word = self.follow_playback();
         self.shortcuts(ctx);
-        let (position, playing, preview_word) = {
+        let (position, playing, preview_word, auditioning) = {
             let t = self.transport.lock().unwrap();
             let position = t.scrub.as_ref().map_or(t.position, |scrub| scrub.position);
             (
                 self.audio.time(position as usize),
                 t.playing,
                 t.scrub.as_ref().map(|scrub| scrub.word),
+                t.stop.is_some(),
             )
         };
         if playing || preview_word.is_some() {
@@ -1879,8 +1925,9 @@ impl eframe::App for Editor {
                                 } else {
                                     self.transcript(
                                         ui,
-                                        position,
-                                        preview_word,
+                                        auditioning.then_some(position),
+                                        preview_word
+                                            .or(playback_word.filter(|_| playing && !auditioning)),
                                         (bottom - 65.0).max(70.0),
                                     );
                                 }
@@ -1942,6 +1989,82 @@ fn clock(seconds: f64) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_home_and_end_extend_selection_without_seeking_playback() {
+        let mut editor = editor_with_wrapped_transcript();
+        for (key, range) in [(Key::Home, 0..1), (Key::End, 1..2)] {
+            {
+                let mut t = editor.transport.lock().unwrap();
+                t.playing = true;
+                t.position = 1_501.0;
+                t.last_played = Some(1_500.0);
+            }
+            editor.cursor.place(1, false);
+            editor.move_caret(key, true, false);
+            assert_eq!(editor.follow_playback(), Some(1));
+            assert_eq!(editor.cursor.selection(), Some(range));
+            let t = editor.transport.lock().unwrap();
+            assert!(t.playing);
+            assert_eq!(t.position, 1_501.0);
+            assert_eq!(t.last_played, Some(1_500.0));
+        }
+    }
+
+    #[test]
+    fn home_and_end_seek_continuous_playback_without_using_the_old_played_word() {
+        let mut editor = editor_with_wrapped_transcript();
+        for (key, frame, index, after) in
+            [(Key::End, 1_750.0, 1, true), (Key::Home, 250.0, 0, false)]
+        {
+            {
+                let mut t = editor.transport.lock().unwrap();
+                t.playing = true;
+                t.position = 1_501.0;
+                t.last_played = Some(1_500.0);
+            }
+            assert_eq!(editor.follow_playback(), Some(1));
+            editor.move_caret(key, false, false);
+            assert_eq!(editor.follow_playback(), None);
+            assert_eq!(
+                editor.cursor.target(editor.words.len()),
+                Some(transcript::CaretWord { index, after })
+            );
+            let t = editor.transport.lock().unwrap();
+            assert!(t.playing);
+            assert_eq!(t.position, frame);
+            assert!(t.scrub.is_none());
+        }
+    }
+
+    fn editor_with_wrapped_transcript() -> Editor {
+        let words: Vec<_> = (0..3)
+            .map(|i| Word {
+                text: i.to_string(),
+                start: i as f64 + 0.25,
+                end: i as f64 + 0.75,
+                paragraph: 0,
+            })
+            .collect();
+        let mut editor = Editor::new(
+            &Context::default(),
+            Arc::new(Audio::mono(vec![0.0; 3_000], 1_000)),
+            words,
+            vec![],
+            "Test".into(),
+            false,
+            #[cfg(feature = "whisper")]
+            None,
+        );
+        drop(editor.stream.take());
+        editor.word_rects = (0..3)
+            .map(|i| {
+                let (x, y) = ((i % 2) as f32 * 24.0, (i / 2) as f32 * 20.0);
+                (i, egui::Rect::from_min_size(pos2(x, y), vec2(20.0, 12.0)))
+            })
+            .collect();
+        editor
+    }
 
     #[test]
     fn waveform_boundaries_cover_long_clips_in_order() {
