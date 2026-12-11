@@ -1,4 +1,4 @@
-import { increment, refund } from "./usage.js";
+import { increment, refund, usageCycle } from "./usage.js";
 import { alignTranscript, proposeCuts } from "./voice-transcript.js";
 import { maxBatchBytes, maxFileBytes, maxSeconds, readWav, renderWavs, VoiceError } from "./voice-wav.js";
 
@@ -58,6 +58,18 @@ async function upload(env, account, { files, glossary = [] }) {
   });
 }
 
+async function failJob(env, id) {
+  const row = await env.DB.prepare("UPDATE voice_audio SET status = 'failed' WHERE id = ? AND status IN ('queued', 'processing') RETURNING id")
+    .bind(id).first();
+  if (!row) return;
+  const account = await env.DB.prepare(
+    "SELECT b.subject, a.created_at FROM voice_audio v JOIN voice_batches b ON b.id = v.batch_id JOIN accounts a ON a.subject = b.subject WHERE v.id = ?",
+  ).bind(id).first();
+  if (!account) return;
+  const { cycle } = usageCycle(account.created_at, new Date());
+  await refund(env.DB, { subject: account.subject, cycle }, 1);
+}
+
 export async function consumeVoiceJobs(batch, env) {
   for (const message of batch.messages) {
     const { id, glossary, duration } = message.body;
@@ -82,7 +94,7 @@ export async function consumeVoiceJobs(batch, env) {
       if (message.attempts < 3 && !(error instanceof VoiceError)) {
         message.retry({ delaySeconds: 30 });
       } else {
-        await env.DB.prepare("UPDATE voice_audio SET status = 'failed' WHERE id = ? AND status != 'ready'").bind(id).run();
+        await failJob(env, id);
         message.ack();
       }
     }

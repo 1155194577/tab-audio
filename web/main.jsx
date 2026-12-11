@@ -93,6 +93,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   });
   const [autoRender, setAutoRender] = useState(false);
   const [playback, setPlayback] = useState(initialTransport);
+  const transportActive = !!playback?.playing || session?.source === "recording" || session?.source === "pending";
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const [planError, setPlanError] = useState(null);
@@ -134,7 +135,7 @@ function App({ engine, initial, initialTransport, startupError }) {
     if (!engine) return;
     let active = true;
     let inFlight = false;
-    const timer = setInterval(async () => {
+    const timer = transportActive ? setInterval(async () => {
       if (inFlight) return;
       inFlight = true;
       try {
@@ -143,7 +144,7 @@ function App({ engine, initial, initialTransport, startupError }) {
       } finally {
         inFlight = false;
       }
-    }, 40);
+    }, 40) : null;
     const flushSave = () => { void engine.finishSave(); };
     const flushWhenHidden = () => {
       if (document.visibilityState === "hidden") flushSave();
@@ -152,11 +153,11 @@ function App({ engine, initial, initialTransport, startupError }) {
     document.addEventListener("visibilitychange", flushWhenHidden);
     return () => {
       active = false;
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       window.removeEventListener("pagehide", flushSave);
       document.removeEventListener("visibilitychange", flushWhenHidden);
     };
-  }, [engine]);
+  }, [engine, transportActive]);
   useEffect(() => {
     if (!engine || engine.isDesktop) return;
     const cancel = () => { void engine.command("cancelRecording"); };
@@ -460,7 +461,7 @@ function App({ engine, initial, initialTransport, startupError }) {
           <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
             <Button variant="contained" startIcon={<SaveOutlinedIcon />}
               disabled={session.source !== "idle" || (!needsRender && !session.canSave && !needsSave)}
-              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => void command("save")}>Render Audio</Button>
+              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => void command("save")}>Save edits</Button>
             <FormControlLabel control={<Switch size="small" checked={autoRender}
               onChange={(event) => setAutoRender(event.target.checked)} />} label="Auto-render" />
             <Tooltip title={textError ?? session.saveError ?? ""}>

@@ -24,14 +24,14 @@ export function installRewrite(monaco, editor, model, current, reference, mac, o
       form.append(node);
       return node;
     };
-    const input = control("input", "Modify selected code");
-    input.placeholder = "Modify selected code";
+    const input = control("input", "Rewrite selected words");
+    input.placeholder = "Rewrite selected words";
     input.maxLength = 1000;
     control("button", "Send instruction", "↑").type = "submit";
     const dismiss = control("button", "Close Modify", "×");
     dismiss.type = "button";
     dismiss.onclick = () => close();
-    control("small", "Model options", "+　◇　Auto　|　Balance");
+    control("small", "Rewrite hint", "Describe how the selected words should be rewritten.");
     const error = control("span", "Modify error");
     error.setAttribute("role", "alert");
     form.onkeydown = (event) => {
