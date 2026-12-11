@@ -8,8 +8,8 @@ use std::ops::Range;
 use std::{
     fs::OpenOptions,
     hash::{BuildHasher, RandomState},
-    io::Write,
-    path::PathBuf,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -174,12 +174,7 @@ impl Dataset {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn append(&self, _event: &Event, line: &str) -> Result<(), String> {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
-            .map_err(|error| error.to_string())
+        append_jsonl(&self.path, line).map_err(|error| error.to_string())
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -189,6 +184,24 @@ impl Dataset {
             .set_item(&key, line)
             .map_err(|error| format!("{error:?}"))
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn append_jsonl(path: &Path, line: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path)?;
+    let separator = if file.metadata()?.len() == 0 {
+        ""
+    } else {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last[0] == b'\n' { "" } else { "\n" }
+    };
+    file.write_all(format!("{separator}{line}\n").as_bytes())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -246,6 +259,21 @@ pub fn export() -> Result<(), String> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_separates_an_unterminated_last_line() {
+        let dataset = Dataset::new();
+        let path = std::env::temp_dir().join(format!("tab-audio-{}.jsonl", dataset.session_id));
+        std::fs::write(&path, "{\"interrupted\":").unwrap();
+        append_jsonl(&path, "{\"event_id\":1}").unwrap();
+        append_jsonl(&path, "{\"event_id\":2}").unwrap();
+        let jsonl = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            jsonl,
+            "{\"interrupted\":\n{\"event_id\":1}\n{\"event_id\":2}\n"
+        );
+    }
 
     #[test]
     fn jsonl_keeps_proposals_decisions_manual_examples_and_undo_links() {
