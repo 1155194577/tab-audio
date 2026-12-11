@@ -1,0 +1,292 @@
+use crate::{
+    audio::Audio,
+    edit::{Cut, Suggestion, Word},
+    session::{Decision, Session},
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Checkpoint {
+    decisions: Vec<Decision>,
+    manual: Vec<Cut>,
+}
+
+impl Checkpoint {
+    pub fn capture(session: &Session, suggestions: &[Suggestion], detector_count: usize) -> Self {
+        let (detector, agent) = session.decisions.split_at(detector_count);
+        Self {
+            decisions: detector.to_vec(),
+            manual: session
+                .manual
+                .iter()
+                .copied()
+                .chain(
+                    agent
+                        .iter()
+                        .zip(&suggestions[detector_count..])
+                        .filter(|(decision, _)| **decision == Decision::Accepted)
+                        .map(|(_, suggestion)| suggestion.cut),
+                )
+                .collect(),
+        }
+    }
+
+    pub fn restore(&self, session: &mut Session) -> Result<(), String> {
+        if self.decisions.len() != session.decisions.len()
+            || !self
+                .manual
+                .iter()
+                .all(|cut| cut.start >= 0.0 && cut.end > cut.start && cut.end.is_finite())
+        {
+            return Err("Saved edits do not match this recording".into());
+        }
+        session.decisions.clone_from(&self.decisions);
+        session.manual.clone_from(&self.manual);
+        let next = session.pending_from(0).next();
+        session.focus = next;
+        Ok(())
+    }
+}
+
+pub enum State {
+    Clean,
+    Dirty,
+    Saving(Checkpoint),
+    Saved,
+    Failed(String),
+}
+
+pub struct Save {
+    pub state: State,
+    saved: Checkpoint,
+}
+
+impl Save {
+    pub fn new(saved: Checkpoint) -> Self {
+        Self {
+            state: State::Clean,
+            saved,
+        }
+    }
+
+    pub fn can_save(&self) -> bool {
+        matches!(self.state, State::Dirty | State::Failed(_))
+    }
+
+    pub fn edited(&mut self, current: &Checkpoint) {
+        if !matches!(self.state, State::Saving(_)) {
+            self.state = if *current == self.saved {
+                State::Clean
+            } else {
+                State::Dirty
+            };
+        }
+    }
+
+    pub fn request(&mut self, current: Checkpoint) {
+        if self.can_save() {
+            self.state = State::Saving(current);
+        }
+    }
+
+    pub fn finish(
+        &mut self,
+        current: &Checkpoint,
+        write: impl FnOnce(&Checkpoint) -> Result<(), String>,
+    ) {
+        let State::Saving(pending) = &self.state else {
+            return;
+        };
+        self.state = match write(pending) {
+            Ok(()) => {
+                self.saved.clone_from(pending);
+                if *current == self.saved {
+                    State::Saved
+                } else {
+                    State::Dirty
+                }
+            }
+            Err(error) if *current != self.saved => State::Failed(error),
+            Err(_) => State::Clean,
+        };
+    }
+}
+
+pub fn key(audio: &Audio, words: &[Word], suggestions: &[Suggestion]) -> String {
+    let mut hash = 0xcbf29ce484222325_u64;
+    let mut add = |bytes: &[u8]| {
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+        }
+    };
+    add(&audio.rate.to_le_bytes());
+    add(&audio.channels.to_le_bytes());
+    add(&(audio.frames.len() as u64).to_le_bytes());
+    for frame in &audio.frames {
+        for sample in frame {
+            add(&sample.to_le_bytes());
+        }
+    }
+    add(&(words.len() as u64).to_le_bytes());
+    for word in words {
+        add(&(word.text.len() as u64).to_le_bytes());
+        add(word.text.as_bytes());
+        add(&word.start.to_le_bytes());
+        add(&word.end.to_le_bytes());
+        add(&(word.paragraph as u64).to_le_bytes());
+    }
+    for suggestion in suggestions {
+        add(&[suggestion.kind as u8]);
+        add(&suggestion.cut.start.to_le_bytes());
+        add(&suggestion.cut.end.to_le_bytes());
+    }
+    format!("tab-audio-edits-v1-{hash:016x}")
+}
+
+pub fn load(key: &str) -> Result<Option<Checkpoint>, String> {
+    read(key)?
+        .map(|json| serde_json::from_str(&json).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+pub fn store(key: &str, checkpoint: &Checkpoint) -> Result<(), String> {
+    let json = serde_json::to_string(checkpoint).map_err(|error| error.to_string())?;
+    write(key, &json)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn storage() -> Result<web_sys::Storage, String> {
+    web_sys::window()
+        .ok_or("No browser window")?
+        .local_storage()
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or_else(|| "Browser storage is unavailable".into())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read(key: &str) -> Result<Option<String>, String> {
+    storage()?
+        .get_item(key)
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write(key: &str, json: &str) -> Result<(), String> {
+    storage()?
+        .set_item(key, json)
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn path(key: &str) -> Result<std::path::PathBuf, String> {
+    let home = std::env::home_dir().ok_or("Home directory is unavailable")?;
+    Ok(home.join(".tab-audio").join(format!("{key}.json")))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read(key: &str) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path(key)?) {
+        Ok(json) => Ok(Some(json)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write(key: &str, json: &str) -> Result<(), String> {
+    let path = path(key)?;
+    std::fs::create_dir_all(path.parent().expect("save directory"))
+        .map_err(|error| error.to_string())?;
+    let staging = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = std::fs::write(&staging, json).and_then(|()| std::fs::rename(&staging, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(staging);
+    }
+    result.map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::Kind;
+
+    fn with_cut() -> Checkpoint {
+        Checkpoint {
+            decisions: vec![Decision::Accepted],
+            manual: vec![Cut {
+                start: 2.0,
+                end: 3.0,
+            }],
+        }
+    }
+
+    #[test]
+    fn saves_dirty_edits_and_compares_undo_to_the_saved_checkpoint() {
+        let clean = Checkpoint::default();
+        let edited = with_cut();
+        let mut save = Save::new(clean.clone());
+        save.request(clean.clone());
+        assert!(matches!(save.state, State::Clean));
+        save.edited(&edited);
+        assert!(matches!(save.state, State::Dirty));
+        save.request(edited.clone());
+        assert!(matches!(save.state, State::Saving(_)));
+        save.finish(&edited, |snapshot| {
+            assert_eq!(*snapshot, edited);
+            Ok(())
+        });
+        assert!(matches!(save.state, State::Saved));
+        save.edited(&clean);
+        assert!(matches!(save.state, State::Dirty));
+        save.edited(&edited);
+        assert!(matches!(save.state, State::Clean));
+    }
+
+    #[test]
+    fn a_failed_save_can_retry_and_does_not_mark_newer_edits_saved() {
+        let original = Checkpoint::default();
+        let edited = with_cut();
+        let mut save = Save::new(original.clone());
+        save.edited(&edited);
+        save.request(edited.clone());
+        save.finish(&edited, |_| Err("storage unavailable".into()));
+        assert!(matches!(&save.state, State::Failed(error) if error == "storage unavailable"));
+        save.request(edited.clone());
+        save.edited(&original);
+        save.finish(&original, |snapshot| {
+            assert_eq!(*snapshot, edited);
+            Ok(())
+        });
+        assert!(matches!(save.state, State::Dirty));
+    }
+
+    #[test]
+    fn restores_review_decisions_and_applied_agent_cuts() {
+        let cut = Cut {
+            start: 2.0,
+            end: 3.0,
+        };
+        let suggestions = [
+            Suggestion {
+                kind: Kind::Filler,
+                cut,
+            },
+            Suggestion {
+                kind: Kind::Agent,
+                cut,
+            },
+        ];
+        let mut session = Session::new(suggestions.len());
+        session.decide(Decision::Skipped);
+        session.decide(Decision::Accepted);
+        let snapshot = Checkpoint::capture(&session, &suggestions, 1);
+        let json = serde_json::to_string(&snapshot).unwrap();
+        let snapshot: Checkpoint = serde_json::from_str(&json).unwrap();
+        let mut reopened = Session::new(1);
+        snapshot.restore(&mut reopened).unwrap();
+        assert_eq!(reopened.decisions, [Decision::Skipped]);
+        assert_eq!(reopened.manual, [cut]);
+        assert_eq!(reopened.focus, None);
+        assert!(!reopened.undo());
+    }
+}

@@ -8,6 +8,7 @@ use crate::{
     feedback::{self, Action, Dataset, Source},
     input,
     playback::{self, Transport},
+    save::{self, Checkpoint, Save},
     session::{Change, Decision, Session},
     transcript::{self, Cursor},
 };
@@ -99,6 +100,7 @@ enum Shortcut {
     SelectAll,
     Copy,
     Cut,
+    Save,
     Move(Key, bool, bool),
     Agent,
 }
@@ -133,6 +135,7 @@ impl Shortcut {
             #[cfg(target_arch = "wasm32")]
             Key::X if modifiers.matches_exact(Modifiers::COMMAND) => Self::Cut,
             Key::I if modifiers.matches_exact(Modifiers::COMMAND) => Self::Agent,
+            Key::S if modifiers.matches_exact(Modifiers::COMMAND) => Self::Save,
             Key::Space if modifiers.is_none() => Self::Play,
             Key::Delete if modifiers.is_none() => Self::Delete,
             Key::Backspace if modifiers.is_none() => Self::Backspace,
@@ -197,6 +200,8 @@ pub struct Editor {
     words: Vec<Word>,
     suggestions: Vec<Suggestion>,
     session: Session,
+    save: Save,
+    save_key: String,
     feedback: Dataset,
     detector_proposals: Vec<u64>,
     title: String,
@@ -305,7 +310,14 @@ impl Editor {
                     .fold(0.0_f32, |max, f| max.max(f[0].abs().max(f[1].abs())))
             })
             .collect();
-        let session = Session::new(suggestions.len());
+        let detector_count = suggestions.len();
+        let mut session = Session::new(detector_count);
+        let save_key = save::key(&audio, &words, &suggestions);
+        let restored = save::load(&save_key).and_then(|checkpoint| match checkpoint {
+            Some(checkpoint) => checkpoint.restore(&mut session).map(|()| true),
+            None => Ok(false),
+        });
+        let save = Save::new(Checkpoint::capture(&session, &suggestions, detector_count));
         #[cfg(not(target_arch = "wasm32"))]
         let codec_worker = codec::Worker::start(audio.clone(), bundled, ctx.clone());
         let mut editor = Self {
@@ -313,6 +325,8 @@ impl Editor {
             words,
             suggestions,
             session,
+            save,
+            save_key,
             feedback: Dataset::new(),
             detector_proposals: Vec::new(),
             title,
@@ -364,6 +378,11 @@ impl Editor {
             editor
                 .detector_proposals
                 .push(editor.feedback.suggest(edit));
+        }
+        match restored {
+            Ok(true) => editor.update_plan(None),
+            Ok(false) => {}
+            Err(error) => editor.status = format!("Could not restore saved edits: {error}"),
         }
         editor.queue();
         editor
@@ -468,6 +487,55 @@ impl Editor {
             .map(|(s, _)| s.cut)
             .chain(self.session.manual.iter().copied())
             .collect()
+    }
+
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint::capture(
+            &self.session,
+            &self.suggestions,
+            self.detector_proposals.len(),
+        )
+    }
+
+    fn edits_changed(&mut self) {
+        self.save.edited(&self.checkpoint());
+    }
+
+    fn request_save(&mut self, ctx: &Context) {
+        if self.save.can_save() {
+            self.save.request(self.checkpoint());
+            ctx.request_repaint();
+        }
+    }
+
+    fn finish_save(&mut self) {
+        if matches!(self.save.state, save::State::Saving(_)) {
+            self.save.finish(&self.checkpoint(), |pending| {
+                save::store(&self.save_key, pending)
+            });
+        }
+    }
+
+    fn save_controls(&mut self, ui: &mut Ui) {
+        let shortcut = ui
+            .ctx()
+            .format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::S));
+        if ui
+            .add_enabled(self.save.can_save(), egui::Button::new("Save edits"))
+            .on_hover_text(shortcut)
+            .clicked()
+        {
+            self.request_save(ui.ctx());
+        }
+        match &self.save.state {
+            save::State::Clean => ui.label("No unsaved changes"),
+            save::State::Dirty => ui.label("Unsaved changes"),
+            save::State::Saving(_) => ui.label("Saving…"),
+            save::State::Saved => ui.label(RichText::new("Saved").color(MINT)),
+            save::State::Failed(error) => ui
+                .label(RichText::new("Save failed — retry").color(Color32::LIGHT_YELLOW))
+                .on_hover_text(error),
+        };
     }
 
     fn update_plan(&mut self, audition: Option<Cut>) {
@@ -708,6 +776,7 @@ impl Editor {
             )
         };
         self.session.decide(decision);
+        self.edits_changed();
         prioritize_agent_reviews(&mut self.session, index, |i| {
             self.agent_edits.contains_key(i)
         });
@@ -772,6 +841,7 @@ impl Editor {
             self.session.clear_redo();
             self.feedback.clear_redo();
         }
+        self.edits_changed();
         self.token_selection = None;
         self.token_anchor = None;
         self.update_plan(None);
@@ -885,6 +955,7 @@ impl Editor {
     fn manual_cut(&mut self, cut: Cut, source: Source) {
         let edit = self.feedback_edit(cut, source, None, None);
         self.session.add_manual(cut);
+        self.edits_changed();
         self.feedback.record(Action::Manual, None, edit);
         self.update_plan(Some(cut));
     }
@@ -946,8 +1017,9 @@ impl Editor {
 
     fn shortcuts(&mut self, ctx: &Context) {
         if self.prompt.is_some() {
-            let close = ctx.input_mut(|input| {
+            let (close, save) = ctx.input_mut(|input| {
                 let mut close = false;
+                let mut save = false;
                 input
                     .events
                     .retain(|event| match Shortcut::from_event(event) {
@@ -956,10 +1028,17 @@ impl Editor {
                             false
                         }
                         Some((Shortcut::Accept | Shortcut::Previous, _)) => false,
+                        Some((Shortcut::Save, repeat)) => {
+                            save |= !repeat;
+                            false
+                        }
                         _ => true,
                     });
-                close
+                (close, save)
             });
+            if save {
+                self.request_save(ctx);
+            }
             if close {
                 self.prompt = None;
             }
@@ -993,6 +1072,7 @@ impl Editor {
                         self.manual(false, true);
                     }
                 }
+                Shortcut::Save => self.request_save(ctx),
                 Shortcut::Move(key, extend, jump) => self.move_caret(key, extend, jump),
                 Shortcut::Agent => {
                     if !self.agent_busy() {
@@ -1794,6 +1874,7 @@ impl Editor {
 
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.finish_save();
         self.poll_source(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1867,6 +1948,7 @@ impl eframe::App for Editor {
                     ui.label(RichText::new(error).color(Color32::LIGHT_YELLOW));
                 }
                 ui.label(RichText::new(&self.title).size(34.0).strong());
+                ui.horizontal_wrapped(|ui| self.save_controls(ui));
                 ui.add_space(12.0);
                 panel().show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -2252,6 +2334,27 @@ mod tests {
             );
         }
         assert_eq!(Shortcut::from_event(&event(Modifiers::NONE)), None);
+    }
+
+    #[test]
+    fn save_uses_platform_command_modifier_and_ignores_repeat() {
+        let event = |modifiers, repeat| egui::Event::Key {
+            key: Key::S,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        };
+        let mut events = vec![event(Modifiers::NONE, false)];
+        for modifier in [Modifiers::CTRL, Modifiers::MAC_CMD] {
+            let command = modifier.plus(Modifiers::COMMAND);
+            events.extend([event(command, false), event(command, true)]);
+        }
+        assert_eq!(
+            Shortcut::consume(&mut events),
+            [Shortcut::Save, Shortcut::Save]
+        );
+        assert_eq!(events, [event(Modifiers::NONE, false)]);
     }
 }
 

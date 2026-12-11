@@ -9,7 +9,7 @@ pub struct Word {
     pub paragraph: usize,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Cut {
     pub start: f64,
     pub end: f64,
