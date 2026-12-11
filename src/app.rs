@@ -1736,6 +1736,8 @@ impl Editor {
                         || self.cursor.selection().is_some())
                 {
                     self.cursor.place(anchor, false);
+                    self.token_anchor = None;
+                    self.token_selection = None;
                     self.transport.lock().unwrap().playing = false;
                     self.jump_suggestion = Some(index);
                     ctx.request_repaint();
@@ -4036,8 +4038,12 @@ mod tests {
         editor.session = Session::new(1);
         editor.detector_proposals.push(0);
         let ctx = Context::default();
+        editor.token_anchor = Some(0.25);
+        editor.token_selection = Some((1, 3));
         editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
         assert_eq!(editor.cursor.caret, 2);
+        assert_eq!(editor.token_anchor, None);
+        assert_eq!(editor.token_selection, None);
         assert_eq!(editor.jump_suggestion, Some(0));
         assert_eq!(editor.session.decisions[0], Decision::Pending);
         editor.suggestion_action(SuggestionAction::Snooze, &ctx);
