@@ -80,7 +80,7 @@ export function Transport({ session, transport, onSeek, onCommand }) {
 }
 
 export function Transcript({ session, transport, root, onPlaceWord, onDragState, onFocusSuggestion, onCommand, onAgent, onType, onDecideTyping }) {
-  const { words, removed, cutWords, pendingWords, draft, typingReview, selection, suggestions, focus } = session;
+  const { words, removed, cutWords, pendingWords, draft, typingReview, selection, suggestions, focus, canEditTranscript } = session;
   const { auditioning, caret, playingWord, position } = transport;
   const pointer = useRef(null);
   const visible = words.flatMap((_, index) => removed[index] ? [] : [index]);
@@ -191,7 +191,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
             <Tooltip title="Undo"><IconButton size="small" aria-label="Undo" onClick={() => onCommand("undo")}><UndoRoundedIcon /></IconButton></Tooltip>
             <Tooltip title="Redo"><Box component="span"><IconButton size="small" aria-label="Redo" disabled={!!draft}
               onClick={() => onCommand("redo")}><RedoRoundedIcon /></IconButton></Box></Tooltip>
-            {words.length > 0 && <Button size="small" disabled={!!draft} onClick={() => onType("")}>Edit text</Button>}
+            {canEditTranscript && <Button size="small" disabled={!!draft} onClick={() => onType("")}>Edit text</Button>}
             <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />} onClick={onAgent}>Ask agent</Button>
           </Stack>
         </Stack>
@@ -212,8 +212,8 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
             "&:focus": { outline: "none" },
             "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
           }}>
-          {words.length === 0 && <Typography color="text.secondary">No transcript for this audio.</Typography>}
-          {words.length > 0 && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}
+          {!canEditTranscript && <Typography color="text.secondary">No transcript for this audio.</Typography>}
+          {canEditTranscript && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}
           {[...groups].map(([paragraph, entries]) => (
             <Typography key={paragraph} component="p" sx={{ fontSize: { xs: 17, sm: 20 }, lineHeight: 1.9, my: 1 }}>
               {entries.map(([word, index]) => {

@@ -98,6 +98,7 @@ impl BrowserEditor {
             "title": e.title, "duration": e.timeline_audio().duration(), "words": e.transcript_words,
             "removed": removed, "cutWords": cut_words, "cuts": cuts, "peaks": e.peaks,
             "waveformCuts": waveform_cuts, "pendingWords": pending_words, "draft": draft,
+            "canEditTranscript": !e.words.is_empty() || !e.transcript_words.is_empty(),
             "typingReview": e.typing_focus.is_some(),
             "suggestions": suggestions, "focus": e.session.focus,
             "selection": e.cursor.selection(),

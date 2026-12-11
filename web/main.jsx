@@ -96,7 +96,7 @@ function App({ engine, startupError }) {
   }, [prompting]);
   const drafting = session?.draft != null;
   const reviewingTyping = session?.typingReview;
-  const hasTranscript = !!session?.words.length;
+  const canEditTranscript = session?.canEditTranscript;
   const typeText = useCallback((value) => {
     engine.type_text(value);
     refresh();
@@ -137,7 +137,7 @@ function App({ engine, startupError }) {
         return;
       }
       if (!targets.includes(event.target) || action === "controls") return;
-      const text = hasTranscript && transcriptText(event);
+      const text = canEditTranscript && transcriptText(event);
       if (text) {
         event.preventDefault();
         typeText(text);
@@ -165,7 +165,7 @@ function App({ engine, startupError }) {
       }
     };
     const onPaste = (event) => {
-      if (!hasTranscript || drafting || prompting || menu ||
+      if (!canEditTranscript || drafting || prompting || menu ||
           ![document.body, transcript.current, workspace.current].includes(event.target)) return;
       const text = event.clipboardData?.getData("text/plain");
       if (!text?.trim()) return;
@@ -179,7 +179,7 @@ function App({ engine, startupError }) {
       window.removeEventListener("paste", onPaste);
     };
   }, [engine, reviewing, prompting, menu, command, refresh, drafting, recording, reviewingTyping,
-    hasTranscript, typeText, decideTyping]);
+    canEditTranscript, typeText, decideTyping]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
