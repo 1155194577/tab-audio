@@ -25,6 +25,10 @@ impl Cursor {
         (anchor != self.caret).then_some(anchor.min(self.caret)..anchor.max(self.caret))
     }
 
+    pub fn display_word(&self, len: usize) -> Option<usize> {
+        (self.active && len > 0).then(|| self.caret.min(len - 1))
+    }
+
     pub fn adjacent(&self, words: &[Word], cuts: &[Cut], backward: bool) -> Option<usize> {
         let available = |&i: &usize| !is_cut(&words[i], cuts);
         if backward {
@@ -92,6 +96,8 @@ mod tests {
         assert_eq!(selection_text(&words, range, &[]), "1\n2");
         assert_eq!(cursor.adjacent(&words, &[cut], false), None);
         cursor.select_all(words.len());
+        assert_eq!(cursor.display_word(words.len()), Some(2));
+        assert_eq!(cursor.display_word(0), None);
         let cut = selection_cut(&words, cursor.selection().unwrap()).unwrap();
         assert_eq!((cut.start, cut.end), (0.25, 2.75));
         cursor.place(2, false);

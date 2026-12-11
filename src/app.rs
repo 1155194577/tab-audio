@@ -161,6 +161,7 @@ pub struct Editor {
     status: String,
     cursor: Cursor,
     drag_selecting: bool,
+    reveal_caret: bool,
     word_rects: Vec<(usize, egui::Rect)>,
     peaks: Vec<f32>,
     cache: Vec<Arc<Join>>,
@@ -272,6 +273,7 @@ impl Editor {
             status,
             cursor: Cursor::default(),
             drag_selecting: false,
+            reveal_caret: false,
             word_rects: Vec::new(),
             peaks,
             cache: Vec::new(),
@@ -729,6 +731,7 @@ impl Editor {
             _ => return,
         };
         self.cursor.place(next, extend);
+        self.reveal_caret = true;
     }
 
     fn manual_cut(&mut self, cut: Cut, source: Source) {
@@ -1303,6 +1306,7 @@ impl Editor {
         let mut focus = None;
         let mut word_rects = Vec::with_capacity(self.words.len());
         let selection = self.cursor.selection();
+        let reveal_caret = std::mem::take(&mut self.reveal_caret);
         egui::ScrollArea::vertical()
             .id_salt("transcript")
             .max_height(height)
@@ -1432,6 +1436,14 @@ impl Editor {
                         }
                     });
                     ui.add_space(18.0);
+                }
+                if reveal_caret
+                    && let Some((_, rect)) = self
+                        .cursor
+                        .display_word(self.words.len())
+                        .and_then(|i| word_rects.get(i))
+                {
+                    ui.scroll_to_rect(*rect, None);
                 }
             });
         self.word_rects = word_rects;
