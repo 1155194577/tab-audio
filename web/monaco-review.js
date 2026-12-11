@@ -1,5 +1,18 @@
 import { nearestReview } from "./transcript-edit.js";
 
+export function capturePlannerRanges(model, selections) {
+  return [...selections.values()].map((id) => [id, model.getDecorationRange(id)]);
+}
+
+export function restorePlannerRanges(model, ranges) {
+  if (!ranges.length) return;
+  model.changeDecorations(({ changeDecoration }) => {
+    for (const [id, range] of ranges) {
+      if (range && model.getDecorationRange(id)) changeDecoration(id, range);
+    }
+  });
+}
+
 export function installInlineReview(monaco, editor, model, { proposed, current, review }) {
   const marks = editor.createDecorationsCollection();
   const reviewVisible = editor.createContextKey("tabAudioReviewVisible", false);
