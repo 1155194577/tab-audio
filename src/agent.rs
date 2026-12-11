@@ -86,7 +86,6 @@ impl Request {
 
     fn word_cuts(&self, first: usize, last: usize) -> Option<Vec<Cut>> {
         let range = self.word_cut(first, last)?;
-        let words = &self.words[first..=last];
         let mut blockers: Vec<_> = self
             .applied
             .iter()
@@ -96,16 +95,8 @@ impl Request {
         blockers.sort_by(|a, b| a.start.total_cmp(&b.start));
         let mut cuts = Vec::new();
         let mut add_run = |start: f64, end: f64| {
-            if start >= end {
-                return;
-            }
-            let from = words.partition_point(|word| word.end <= start);
-            let to = words.partition_point(|word| word.start < end);
-            if from < to {
-                cuts.push(Cut {
-                    start: start.max(words[from].start),
-                    end: end.min(words[to - 1].end),
-                });
+            if start < end {
+                cuts.push(Cut { start, end });
             }
         };
         let mut start = range.start;
@@ -798,13 +789,16 @@ mod tests {
         let mut request = demo("");
         request.scope = 1..6;
         request.selection = true;
-        request.applied = vec![
-            Cut {
-                start: request.words[3].end,
-                end: request.words[4].start,
-            },
-            request.word_cut(2, 2).unwrap(),
-        ];
+        let gap_start = request.words[3].end;
+        let pause = Cut {
+            start: gap_start + 0.04,
+            end: gap_start + 0.08,
+        };
+        let later_pause = Cut {
+            start: gap_start + 0.12,
+            end: gap_start + 0.16,
+        };
+        request.applied = vec![later_pause, pause, request.word_cut(2, 2).unwrap()];
         let edits = parse(
             &request,
             r#"{"edits":[{"first_word":1,"last_word":5,"reason":"Requested cut"}]}"#,
@@ -814,8 +808,18 @@ mod tests {
             edits.iter().map(|edit| edit.cut).collect::<Vec<_>>(),
             [
                 request.word_cut(1, 1).unwrap(),
-                request.word_cut(3, 3).unwrap(),
-                request.word_cut(4, 5).unwrap(),
+                Cut {
+                    start: request.words[3].start,
+                    end: pause.start
+                },
+                Cut {
+                    start: pause.end,
+                    end: later_pause.start
+                },
+                Cut {
+                    start: later_pause.end,
+                    end: request.words[5].end
+                },
             ]
         );
     }
