@@ -329,7 +329,8 @@ mod tests {
         cursor.place(1, false);
         cursor.navigate(Key::ArrowRight, false, false, &words, &cuts, &rects);
         let target = cursor.target(words.len()).unwrap();
-        assert!(is_cut(&words[target.index], &cuts));
+        assert_eq!(target.index, 3);
+        assert!(!is_cut(&words[target.index], &cuts));
     }
 
     #[test]
