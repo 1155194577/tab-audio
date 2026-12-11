@@ -20,6 +20,7 @@ import { Alignment } from "./alignment.jsx";
 import { Suggestions, Transport } from "./editor.jsx";
 import { createTauriEngine, createWasmEngine, isTauri } from "./engine.js";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
+import { RecordingFeedback } from "./recording-feedback.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { SplitDivider } from "./split-divider.jsx";
 import { defaultSplit, readSplit, splitStorageKey } from "./split-resize.js";
@@ -156,6 +157,18 @@ function App({ engine, initial, initialTransport, startupError }) {
       document.removeEventListener("visibilitychange", flushWhenHidden);
     };
   }, [engine]);
+  useEffect(() => {
+    if (!engine || engine.isDesktop) return;
+    const cancel = () => { void engine.command("cancelRecording"); };
+    const restore = (event) => { if (event.persisted) void refresh(); };
+    window.addEventListener("pagehide", cancel);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("pagehide", cancel);
+      window.removeEventListener("pageshow", restore);
+      cancel();
+    };
+  }, [engine, refresh]);
   useEffect(() => {
     if (session?.saveState !== "saving") return;
     const timer = setTimeout(async () => {
@@ -430,7 +443,8 @@ function App({ engine, initial, initialTransport, startupError }) {
             </Box>
             <Stack direction="row" useFlexGap sx={{ alignItems: "center", flexWrap: "wrap", flexShrink: 0 }} spacing={1}>
               {session.source === "recording" ? <>
-                <Chip color="error" label="Recording" />
+                {desktop ? <Chip color="error" label="Recording" /> :
+                  <RecordingFeedback engine={engine} onEnded={refresh} />}
                 <Button ref={sourceButton} color="error" variant="outlined" startIcon={<StopCircleOutlinedIcon />}
                   onClick={() => void command("stopRecording")}>Stop recording</Button>
               </> : <>

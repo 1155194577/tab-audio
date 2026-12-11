@@ -51,15 +51,37 @@ export async function recordVoice() {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
         throw new Error("Microphone recording needs a supported browser on HTTPS or localhost.");
     }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const release = () => stream.getTracks().forEach(track => track.stop());
+    let context, source, analyser, samples, stream;
+    function releaseMonitor() {
+        source?.disconnect();
+        analyser?.disconnect();
+        if (context && context.state !== "closed") context.close().catch(() => {});
+        context = source = analyser = samples = undefined;
+    }
+    function release() {
+        releaseMonitor();
+        stream?.getTracks().forEach(track => track.stop());
+        stream = undefined;
+    }
     try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         const recorder = new MediaRecorder(stream);
         const chunks = [];
         recorder.addEventListener("dataavailable", event => {
             if (event.data.size) chunks.push(event.data);
         });
         recorder.start();
+        const started = performance.now();
+        try {
+            context = new AudioContext();
+            source = context.createMediaStreamSource(stream);
+            analyser = context.createAnalyser();
+            samples = new Float32Array(analyser.fftSize);
+            source.connect(analyser);
+            context.resume().catch(() => {});
+        } catch {
+            releaseMonitor();
+        }
         const result = new Promise((resolve, reject) => {
             recorder.addEventListener("stop", () => {
                 release();
@@ -72,7 +94,26 @@ export async function recordVoice() {
         });
         result.catch(() => {});
         return {
+            get ended() {
+                return !stream || recorder.state === "inactive";
+            },
+            feedback() {
+                if (this.ended) return null;
+                let level = 0;
+                if (context?.state === "running") {
+                    analyser.getFloatTimeDomainData(samples);
+                    let power = 0;
+                    for (const sample of samples) power += sample * sample;
+                    level = Math.min(1, Math.sqrt(power / samples.length) * 4);
+                }
+                return { elapsed: performance.now() - started, level };
+            },
+            cancel() {
+                if (recorder.state !== "inactive") recorder.stop();
+                release();
+            },
             async stop() {
+                releaseMonitor();
                 if (recorder.state !== "inactive") recorder.stop();
                 const blob = await result;
                 if (!blob.size) throw new Error("No audio was recorded. Try recording a longer clip.");

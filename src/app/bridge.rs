@@ -98,6 +98,14 @@ impl UiEditor {
         self.preview.as_mut().unwrap_or(&mut self.editor)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn recording_feedback(&self) -> wasm_bindgen::JsValue {
+        match &self.editor.source_input {
+            AudioInput::Recording(recorder) => recorder.feedback(),
+            _ => wasm_bindgen::JsValue::NULL,
+        }
+    }
+
     pub fn snapshot(&mut self) -> String {
         let e = &mut self.editor;
         if !matches!(e.save.state, save::State::Saving(_)) {
@@ -301,6 +309,15 @@ impl UiEditor {
             "import" => e.change_source(&self.ctx, AudioAction::Import),
             "record" => e.change_source(&self.ctx, AudioAction::Start),
             "stopRecording" => e.change_source(&self.ctx, AudioAction::Finish),
+            #[cfg(target_arch = "wasm32")]
+            "cancelRecording"
+                if matches!(
+                    e.source_input,
+                    AudioInput::Recording(_) | AudioInput::Pending(_, AudioAction::Start)
+                ) =>
+            {
+                e.source_input = AudioInput::Idle;
+            }
             "undo" => e.history(false),
             "redo" if e.typing.is_none() => e.history(true),
             "redo" => return,

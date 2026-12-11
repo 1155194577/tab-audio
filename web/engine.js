@@ -11,6 +11,9 @@ export function createWasmEngine(raw) {
     async transport() {
       return JSON.parse(raw.transport());
     },
+    recordingFeedback() {
+      return raw.recording_feedback();
+    },
     async command(action) {
       raw.command(action);
     },
