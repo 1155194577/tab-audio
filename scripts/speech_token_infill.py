@@ -12,6 +12,7 @@ from time import perf_counter
 import wave
 
 import numpy as np
+from scipy.io import wavfile
 
 
 RATE = 16000
@@ -21,10 +22,10 @@ WORKER = Path(__file__).with_name("speech_codec_worker.py")
 
 
 def read_wav(path):
-    with wave.open(str(path), "rb") as source:
-        if (source.getframerate(), source.getnchannels(), source.getsampwidth()) != (RATE, 1, 2):
-            raise ValueError("source must be a 16 kHz mono 16-bit PCM WAV")
-        return np.frombuffer(source.readframes(source.getnframes()), dtype="<i2") / 32768.0
+    rate, pcm = wavfile.read(path)
+    if rate != RATE or pcm.ndim != 1 or pcm.dtype.kind != "i" or pcm.dtype.itemsize != 2:
+        raise ValueError("source must be a 16 kHz mono 16-bit PCM WAV")
+    return pcm / 32768.0
 
 
 def write_wav(path, pcm):

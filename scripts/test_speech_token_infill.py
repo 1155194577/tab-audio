@@ -1,11 +1,25 @@
+from pathlib import Path
+import struct
+import tempfile
 import unittest
 
 import numpy as np
 
-from speech_token_infill import FADE, splice, swap_acoustics
+from speech_token_infill import FADE, RATE, read_wav, splice, swap_acoustics
 
 
 class SpeechTokenInfillTests(unittest.TestCase):
+    def test_reads_extensible_mono_pcm(self):
+        pcm_subformat = bytes.fromhex("0100000000001000800000aa00389b71")
+        fmt = struct.pack("<HHIIHHHHI", 0xFFFE, 1, RATE, RATE * 2, 2, 16, 22, 16, 4)
+        fmt += pcm_subformat
+        pcm = struct.pack("<hh", -32768, 16384)
+        chunks = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(pcm)) + pcm
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "extensible.wav"
+            path.write_bytes(b"RIFF" + struct.pack("<I", len(chunks)) + chunks)
+            np.testing.assert_array_equal(read_wav(path), [-1.0, 0.5])
+
     def test_retains_semantics_and_tiles_all_seven_residual_layers(self):
         tts = [list(range(start, start + 8)) for start in (10, 20, 30)]
         voice = [list(range(start, start + 8)) for start in (100, 200)]
