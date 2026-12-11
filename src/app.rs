@@ -793,7 +793,7 @@ impl Editor {
         if let Some(range) = selection
             && self.words[range.clone()]
                 .iter()
-                .any(|word| !transcript::is_cut(word, &cuts))
+                .any(|word| !transcript::is_removed(word, &cuts))
             && let Some(cut) = transcript::selection_cut(&self.words, range.clone())
         {
             self.cursor.place(range.start, false);
@@ -830,7 +830,7 @@ impl Editor {
         {
             let word = &self.words[target.index];
             let time = if target.after { word.end } else { word.start };
-            let preview = (!transcript::is_cut(word, &cuts)).then_some((
+            let preview = (!transcript::is_removed(word, &cuts)).then_some((
                 target.index,
                 Cut {
                     start: word.start,

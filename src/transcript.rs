@@ -151,7 +151,7 @@ impl Cursor {
     }
 
     pub fn adjacent(&self, words: &[Word], cuts: &[Cut], backward: bool) -> Option<usize> {
-        let available = |&i: &usize| !is_cut(&words[i], cuts);
+        let available = |&i: &usize| !is_removed(&words[i], cuts);
         if backward {
             (0..self.caret).rev().find(available)
         } else {
@@ -205,7 +205,7 @@ pub fn selection_cut(words: &[Word], range: Range<usize>) -> Option<Cut> {
 pub fn selection_text(words: &[Word], range: Range<usize>, cuts: &[Cut]) -> String {
     let mut last = None;
     let mut text = String::new();
-    for word in words[range].iter().filter(|word| !is_cut(word, cuts)) {
+    for word in words[range].iter().filter(|word| !is_removed(word, cuts)) {
         if let Some(paragraph) = last {
             text.push(if paragraph == word.paragraph {
                 ' '
@@ -512,6 +512,12 @@ mod tests {
         assert!(!is_removed(&word, &[cut(1.2, 1.4)]));
         assert!(!is_removed(&word, &[cut(1.0, 1.4), cut(1.5, 2.0)]));
         assert!(is_cut(&word, &[cut(1.2, 1.4)]));
+        let words = [word];
+        let partial = [cut(1.2, 1.4)];
+        let mut cursor = Cursor::default();
+        cursor.place(0, false);
+        assert_eq!(cursor.adjacent(&words, &partial, false), Some(0));
+        assert_eq!(selection_text(&words, 0..1, &partial), "word");
     }
 
     #[test]
