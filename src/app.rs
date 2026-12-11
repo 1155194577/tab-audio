@@ -4229,6 +4229,7 @@ mod tests {
 
     #[test]
     fn undo_redo_through_a_codec_change_keeps_the_agent_cut_review() {
+        let ctx = Context::default();
         for decision in [Decision::Accepted, Decision::Skipped] {
             let mut editor = editor_with_wrapped_transcript();
             editor.begin_typing("pending".into());
@@ -4251,7 +4252,7 @@ mod tests {
             }));
             let index = editor.session.focus.unwrap();
             let proposal_id = editor.agent_edits[&index].proposal_id;
-            editor.decide_suggestion(Decision::Accepted);
+            editor.decide_suggestion(Decision::Accepted, &ctx);
             editor.history(false);
             editor.history(false);
             assert_eq!(editor.effective_codec(), Codec::SpeechTokenizer);
@@ -4263,12 +4264,12 @@ mod tests {
             editor.history(false);
             assert_eq!(editor.session.focus, Some(index));
             assert_eq!(editor.agent_edits[&index].proposal_id, proposal_id);
-            editor.decide_suggestion(decision);
+            editor.decide_suggestion(decision, &ctx);
             assert_eq!(editor.session.decisions[index], decision);
 
             editor.history(false);
             editor.agent_edits.remove(&index);
-            editor.decide_suggestion(decision);
+            editor.decide_suggestion(decision, &ctx);
             assert_eq!(editor.session.decisions[index], Decision::Skipped);
             assert_eq!(editor.session.focus, None);
         }
@@ -4285,7 +4286,7 @@ mod tests {
         assert!(editor.restoring_codec);
         editor.cursor.place(0, false);
         editor.cursor.place(1, true);
-        editor.manual(false, true);
+        editor.manual(false, true, &Context::default());
         editor.decide_typing(Decision::Accepted);
         assert!(editor.timeline.is_none());
         assert!(editor.codec_busy);
