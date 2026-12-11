@@ -29,6 +29,7 @@ use std::{
     time::Duration,
 };
 
+pub mod bridge;
 #[cfg(target_arch = "wasm32")]
 pub mod browser;
 
@@ -2398,19 +2399,25 @@ impl Editor {
             }
             .into()
         });
+        self.export_to(std::path::Path::new(&path));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_to(&mut self, path: &std::path::Path) {
         let decoded = self.transport.lock().unwrap().decoded.clone();
         if self.timeline.is_none() && self.codec != Codec::Crossfade && decoded.is_none() {
             return;
         }
-        let result = File::create_new(&path)
-            .map_err(hound::Error::from)
-            .and_then(|f| match decoded {
-                Some(take) => Plan(vec![]).write(&take.audio, f),
-                None => self.write_timeline(f),
-            });
+        let result =
+            File::create_new(path)
+                .map_err(hound::Error::from)
+                .and_then(|f| match decoded {
+                    Some(take) => Plan(vec![]).write(&take.audio, f),
+                    None => self.write_timeline(f),
+                });
         let exported = result.is_ok();
         self.status = match result {
-            Ok(()) => format!("Exported {}", std::path::Path::new(&path).display()),
+            Ok(()) => format!("Exported {}", path.display()),
             Err(e) => format!("Export failed: {e}"),
         };
         if exported {

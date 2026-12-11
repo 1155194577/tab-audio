@@ -1,6 +1,8 @@
 /target/
+/src-tauri/target/
 /node_modules/
 /web/generated/
+/web/desktop-dist/
 /dist/
 /.wrangler/
 /tab-audio-edited.wav

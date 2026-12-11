@@ -19,6 +19,7 @@ import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
 import { Alignment } from "./alignment.jsx";
 import { Suggestions, Transport } from "./editor.jsx";
+import { createTauriEngine, createWasmEngine, isTauri } from "./engine.js";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
@@ -32,6 +33,10 @@ const saveLabels = {
   saved: "Saved",
   failed: "Save failed — retry",
 };
+const codecHints = {
+  mimi: "Build with --features mimi and set MIMI_MODEL",
+  speechtokenizer: "Set SPEECHTOKENIZER_CONFIG and SPEECHTOKENIZER_MODEL",
+};
 const preferredMode = () => {
   try {
     const saved = localStorage.getItem("tab-audio-theme");
@@ -41,14 +46,15 @@ const preferredMode = () => {
 };
 
 const transcriptKey = (session) => `${session.sourceKey}-transcript`;
-const renderTranscript = (engine, session, text, reference) => {
+const renderTranscript = async (engine, session, text, reference) => {
   const { editWords } = session;
   const parts = transcriptParts(editWords, text, reference);
   const sameSources = parts.filter((part) => !part.newline).every((part, i) => part.source === editWords[i]?.source);
-  engine.set_transcript(text === transcriptText(editWords) && sameSources ? undefined : JSON.stringify(parts));
+  await engine.setTranscript(text === transcriptText(editWords) && sameSources ? undefined : JSON.stringify(parts));
 };
 
-function openDocument(engine, session = JSON.parse(engine.snapshot())) {
+async function openDocument(engine, session) {
+  session = session ?? (await engine.snapshot());
   const initial = transcriptText(session.editWords);
   let draft = initial;
   let reference;
@@ -60,10 +66,10 @@ function openDocument(engine, session = JSON.parse(engine.snapshot())) {
     if (stored !== null) {
       const alignment = JSON.parse(localStorage.getItem(`${key}-alignment`));
       if (alignment?.text === stored) reference = alignment.reference;
-      if (stored !== initial || reference) renderTranscript(engine, session, stored, reference);
+      if (stored !== initial || reference) await renderTranscript(engine, session, stored, reference);
       draft = stored;
       saved = true;
-      session = JSON.parse(engine.snapshot());
+      session = await engine.snapshot();
     }
   } catch (reason) {
     error = String(reason);
@@ -71,10 +77,9 @@ function openDocument(engine, session = JSON.parse(engine.snapshot())) {
   return { session, draft, reference, saved, error };
 }
 
-function App({ engine, startupError }) {
+function App({ engine, initial, initialTransport, startupError }) {
   const [mode, setMode] = useState(preferredMode);
   const theme = useMemo(() => editorTheme(mode), [mode]);
-  const [initial] = useState(() => engine && openDocument(engine));
   const [session, setSession] = useState(initial?.session);
   const [draft, setDraft] = useState(initial?.draft ?? "");
   const [savedDraft, setSavedDraft] = useState({ text: initial?.draft ?? "", reference: initial?.reference });
@@ -82,8 +87,7 @@ function App({ engine, startupError }) {
   const [textError, setTextError] = useState(initial?.error ?? null);
   const [layout, setLayout] = useState(() => initial?.session.hasTranscript ? "split" : "preview");
   const [autoRender, setAutoRender] = useState(false);
-  const [transport, setTransport] = useState(() => engine?.transport());
-  const playback = useMemo(() => transport && JSON.parse(transport), [transport]);
+  const [playback, setPlayback] = useState(initialTransport);
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const [planError, setPlanError] = useState(null);
@@ -100,10 +104,10 @@ function App({ engine, startupError }) {
     words: initial?.session.editWords, cuts: JSON.stringify(initial?.session.sourceCuts) });
   const workspace = useRef(null);
   const sourceButton = useRef(null);
-  const refresh = useCallback((aligned) => {
-    let next = JSON.parse(engine.snapshot());
+  const refresh = useCallback(async (aligned) => {
+    let next = await engine.snapshot();
     if (aligned === true || next.sourceRevision !== sourceRevision.current) {
-      const document = openDocument(engine, next);
+      const document = await openDocument(engine, next);
       next = document.session;
       sourceRevision.current = next.sourceRevision;
       reference.current = document.reference;
@@ -116,19 +120,31 @@ function App({ engine, startupError }) {
       setTextError(document.error);
     }
     setSession(next);
-    setTransport(engine.transport());
+    setPlayback(await engine.transport());
   }, [engine]);
 
   useEffect(() => {
     if (!engine) return;
-    const timer = setInterval(() => setTransport(engine.transport()), 40);
-    const flushSave = () => engine.finish_save();
+    let active = true;
+    let inFlight = false;
+    const timer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const next = await engine.transport();
+        if (active) setPlayback(next);
+      } finally {
+        inFlight = false;
+      }
+    }, 40);
+    const flushSave = () => { void engine.finishSave(); };
     const flushWhenHidden = () => {
       if (document.visibilityState === "hidden") flushSave();
     };
     window.addEventListener("pagehide", flushSave);
     document.addEventListener("visibilitychange", flushWhenHidden);
     return () => {
+      active = false;
       clearInterval(timer);
       window.removeEventListener("pagehide", flushSave);
       document.removeEventListener("visibilitychange", flushWhenHidden);
@@ -136,23 +152,32 @@ function App({ engine, startupError }) {
   }, [engine]);
   useEffect(() => {
     if (session?.saveState !== "saving") return;
-    const timer = setTimeout(() => {
-      engine.finish_save();
-      refresh();
+    const timer = setTimeout(async () => {
+      await engine.finishSave();
+      await refresh();
     }, 40);
     return () => clearTimeout(timer);
   }, [engine, refresh, session?.saveState]);
   useEffect(() => {
-    if (session?.source !== "pending") return;
-    const timer = setInterval(refresh, 80);
+    if (session?.source !== "pending" && !session?.codecBusy && !session?.agentBusy) return;
+    let inFlight = false;
+    const timer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await refresh();
+      } finally {
+        inFlight = false;
+      }
+    }, 100);
     return () => clearInterval(timer);
-  }, [refresh, session?.source]);
+  }, [refresh, session?.source, session?.codecBusy, session?.agentBusy]);
 
-  const commit = useCallback(() => {
+  const commit = useCallback(async () => {
     const cuts = JSON.stringify(session.sourceCuts);
     try {
       if (transcriptChanged(applied.current, draft, reference.current) || cuts !== applied.current.cuts) {
-        renderTranscript(engine, session, draft, reference.current);
+        await renderTranscript(engine, session, draft, reference.current);
         applied.current = { text: draft, reference: reference.current, words: session.editWords, cuts };
       }
       setTextError(null);
@@ -175,51 +200,51 @@ function App({ engine, startupError }) {
 
   useEffect(() => {
     if (!autoRender || !needsRender || session.source !== "idle") return;
-    const timer = setTimeout(() => {
-      if (commit()) refresh();
+    const timer = setTimeout(async () => {
+      if (await commit()) await refresh();
     }, 450);
     return () => clearTimeout(timer);
   }, [autoRender, commit, needsRender, refresh, session?.source]);
 
-  const review = (index, accept) => {
-    if (!engine.review_suggestion(index, accept)) return false;
-    refresh();
+  const review = async (index, accept) => {
+    if (!(await engine.reviewSuggestion(index, accept))) return false;
+    await refresh();
     return true;
   };
-  const rewrite = (sources, instruction) => {
-    const error = engine.rewrite(Uint32Array.from(sources), instruction);
-    refresh();
+  const rewrite = async (sources, instruction) => {
+    const error = await engine.rewrite(sources, instruction);
+    await refresh();
     if (error && instruction == null) setTextError(error);
     return error;
   };
-  const openFeedback = (index) => {
-    if (engine.open_feedback(index)) {
+  const openFeedback = async (index) => {
+    if (await engine.openFeedback(index)) {
       setFeedback("");
       setFeedbackError(null);
     }
   };
-  const closeFeedback = () => {
-    engine.cancel_feedback();
+  const closeFeedback = async () => {
+    await engine.cancelFeedback();
     setFeedback(null);
   };
-  const reviewHistory = (action, before, beforeReference, text, alignment) => {
-    engine.command(action);
+  const reviewHistory = async (action, before, beforeReference, text, alignment) => {
+    await engine.command(action);
     if (applied.current.text === before && applied.current.reference === beforeReference) {
-      const next = JSON.parse(engine.snapshot());
+      const next = await engine.snapshot();
       try {
-        renderTranscript(engine, next, text, alignment);
+        await renderTranscript(engine, next, text, alignment);
         applied.current = { text, reference: alignment, words: next.editWords, cuts: JSON.stringify(next.sourceCuts) };
         setTextError(null);
       } catch (reason) {
         setTextError(String(reason));
       }
     }
-    refresh();
+    await refresh();
   };
 
-  const command = useCallback((action) => {
+  const command = useCallback(async (action) => {
     if (action === "save") {
-      if (session.source !== "idle" || !commit()) return;
+      if (session.source !== "idle" || !(await commit())) return;
       if (needsSave) {
         try {
           const key = transcriptKey(session);
@@ -232,46 +257,57 @@ function App({ engine, startupError }) {
         }
       }
     }
-    if (action === "export" && !commit()) return;
+    if (action === "export" && !(await commit())) return;
     if (action === "apply" || action === "skip") {
       if (action === "apply" && !editing) return;
       if (!suggestion || session.source !== "idle") return;
       if (monacoActions.current) {
-        monacoActions.current.review(proposal, action === "apply");
+        await monacoActions.current.review(proposal, action === "apply");
       }
     } else if ((action === "undo" || action === "redo") && monacoActions.current) {
       monacoActions.current.history(action === "redo");
     } else {
-      engine.command(action);
+      await engine.command(action);
     }
-    refresh();
+    await refresh();
   }, [commit, draft, editing, engine, needsSave, proposal, refresh, session, suggestion]);
 
-  const selectLayout = (_, next) => {
-    if (!next || (next !== "editor" && !commit())) return;
-    if (next === "editor") engine.pause();
+  const selectCodec = async (_, next) => {
+    if (!next || next === session?.codec) return;
+    try {
+      await engine.setCodec(next);
+      setTextError(null);
+    } catch (reason) {
+      setTextError(String(reason));
+    }
+    await refresh();
+  };
+
+  const selectLayout = async (_, next) => {
+    if (!next || (next !== "editor" && !(await commit()))) return;
+    if (next === "editor") await engine.pause();
     setLayout(next);
     if (next === "preview") {
       requestAnimationFrame(() => playbackCard.current?.focus({ preventScroll: true }));
     }
-    refresh();
+    await refresh();
   };
 
-  const jumpToPreview = () => {
+  const jumpToPreview = async () => {
     const offset = monacoActions.current?.offset();
     if (offset == null) return;
     const words = alignTranscript(session.editWords, draft, reference.current).filter((part) => !part.newline);
     const index = words.findLastIndex((word) => word.start <= offset);
-    if (!words.length || !commit()) return;
-    const next = JSON.parse(engine.snapshot());
+    if (!words.length || !(await commit())) return;
+    const next = await engine.snapshot();
     const visible = next.words.flatMap((_, i) => next.removed[i] ? [] : [i]);
-    engine.jump_word(visible[Math.max(0, index)]);
-    refresh();
+    await engine.jumpWord(visible[Math.max(0, index)]);
+    await refresh();
     playbackCard.current?.focus({ preventScroll: true });
   };
 
   const jumpToEditor = () => {
-    const cursor = playback.playingWord ?? playback.caret?.index;
+    const cursor = playback?.playingWord ?? playback?.caret?.index;
     if (cursor == null) return;
     const offset = playheadEditorOffset(session, applied.current, draft, reference.current, cursor);
     if (offset != null) monacoActions.current?.reveal(offset);
@@ -290,7 +326,7 @@ function App({ engine, startupError }) {
       const action = editorShortcut(event, false, mac);
       if (action === "save") {
         event.preventDefault();
-        if (!event.repeat) command(action);
+        if (!event.repeat) void command(action);
         return;
       }
       if (action === "agent" && !menu) {
@@ -310,7 +346,7 @@ function App({ engine, startupError }) {
       if (previewing && event.repeat && event.key === " ") event.preventDefault();
       if ((previewing && action === "play") || action === "undo" || action === "redo") {
         event.preventDefault();
-        command(action);
+        void command(action);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -324,7 +360,8 @@ function App({ engine, startupError }) {
   };
   const saveState = textError ? "failed" : session?.saveState === "saving" ? "saving"
     : needsSave ? "dirty" : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
-  const account = useAccount(() => confirmAccountNavigation(saveState, window.confirm.bind(window)));
+  const desktop = Boolean(engine?.isDesktop);
+  const account = useAccount(() => confirmAccountNavigation(saveState, window.confirm.bind(window)), !desktop);
 
   return (
     <ThemeProvider theme={theme}>
@@ -346,23 +383,23 @@ function App({ engine, startupError }) {
               {mode === "dark" ? <LightModeOutlinedIcon /> : <DarkModeOutlinedIcon />}
             </IconButton>
           </Tooltip>
-          <Button variant="contained" startIcon={<DownloadRoundedIcon />} disabled={!session}
+          <Button variant="contained" startIcon={<DownloadRoundedIcon />} disabled={!session || session.canPreview === false}
             aria-haspopup="menu" aria-controls={menu ? "exports" : undefined} aria-expanded={Boolean(menu)}
             onClick={(event) => setMenu(event.currentTarget)}>Export</Button>
           <Menu id="exports" anchorEl={menu} open={Boolean(menu)} onClose={() => setMenu(null)}>
-            <MenuItem onClick={() => { setMenu(null); command("export"); }}>
+            <MenuItem onClick={() => { setMenu(null); void command("export"); }}>
               <ListItemIcon><AudioFileOutlinedIcon fontSize="small" /></ListItemIcon>Export WAV
             </MenuItem>
-            <MenuItem onClick={() => { setMenu(null); command("exportDataset"); }}>
+            <MenuItem onClick={() => { setMenu(null); void command("exportDataset"); }}>
               <ListItemIcon><TableChartOutlinedIcon fontSize="small" /></ListItemIcon>Export edit dataset
             </MenuItem>
           </Menu>
-          <AccountPanel account={account} open={accountOpen} setOpen={setAccountOpen} />
+          {!desktop && <AccountPanel account={account} open={accountOpen} setOpen={setAccountOpen} />}
         </Toolbar>
       </AppBar>
       <Container maxWidth={false} component="main" tabIndex={-1} ref={workspace} aria-label="Editing workspace"
         sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 3, md: 4 }, outline: "none" }}>
-        {!account.user && account.error && <Alert severity="warning" sx={{ mb: 2 }}>{account.error}</Alert>}
+        {!desktop && !account.user && account.error && <Alert severity="warning" sx={{ mb: 2 }}>{account.error}</Alert>}
         {startupError && <Alert severity="error">Could not start Tab Audio: {startupError}</Alert>}
         {!startupError && !session && <Stack role="status" direction="row" spacing={2} sx={{ alignItems: "center" }}>
           <CircularProgress size={20} /><Typography>Loading Tab Audio…</Typography>
@@ -378,12 +415,12 @@ function App({ engine, startupError }) {
               {session.source === "recording" ? <>
                 <Chip color="error" label="Recording" />
                 <Button ref={sourceButton} color="error" variant="outlined" startIcon={<StopCircleOutlinedIcon />}
-                  onClick={() => command("stopRecording")}>Stop recording</Button>
+                  onClick={() => void command("stopRecording")}>Stop recording</Button>
               </> : <>
                 <Button ref={sourceButton} variant="outlined" startIcon={<AudioFileOutlinedIcon />}
-                  disabled={session.source !== "idle"} onClick={() => command("import")}>Import audio file</Button>
+                  disabled={session.source !== "idle"} onClick={() => void command("import")}>Import audio file</Button>
                 <Button variant="outlined" startIcon={<MicNoneRoundedIcon />}
-                  disabled={session.source !== "idle"} onClick={() => command("record")}>Record voice</Button>
+                  disabled={session.source !== "idle"} onClick={() => void command("record")}>Record voice</Button>
               </>}
             </Stack>
           </Stack>
@@ -392,13 +429,28 @@ function App({ engine, startupError }) {
           <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
             <Button variant="contained" startIcon={<SaveOutlinedIcon />}
               disabled={session.source !== "idle" || (!needsRender && !session.canSave && !needsSave)}
-              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Render Audio</Button>
+              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => void command("save")}>Render Audio</Button>
             <FormControlLabel control={<Switch size="small" checked={autoRender}
               onChange={(event) => setAutoRender(event.target.checked)} />} label="Auto-render" />
             <Tooltip title={textError ?? session.saveError ?? ""}>
               <Chip role="status" size="small" label={saveLabels[saveState]}
                 color={saveState === "failed" ? "warning" : saveState === "saved" ? "success" : "default"} />
             </Tooltip>
+            {session.codecs?.length > 1 && <Stack direction="row" spacing={1} sx={{ alignItems: "center", ml: { sm: "auto" } }}>
+              <Typography variant="caption" color="text.secondary">Preview engine</Typography>
+              <ToggleButtonGroup exclusive size="small" value={session.codec} onChange={selectCodec} aria-label="Preview engine">
+                {session.codecs.map((item) => (
+                  <Tooltip key={item.id} title={item.available ? item.label : (codecHints[item.id] ?? `${item.label} unavailable`)}>
+                    <span>
+                      <ToggleButton value={item.id} disabled={!item.available || session.source !== "idle"}>
+                        {item.label}
+                      </ToggleButton>
+                    </span>
+                  </Tooltip>
+                ))}
+              </ToggleButtonGroup>
+              {session.codecBusy && <CircularProgress size={16} aria-label="Decoding codec preview" />}
+            </Stack>}
           </Stack>
           {textError && <Alert severity="warning">{textError}</Alert>}
           <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
@@ -408,7 +460,9 @@ function App({ engine, startupError }) {
               <ToggleButton value="preview">Preview</ToggleButton>
             </ToggleButtonGroup>
             {editing && <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />}
-              onClick={() => setGoal("")}>Ask agent</Button>}
+              disabled={session.agentBusy} onClick={() => setGoal("")}>
+              {session.agentBusy ? "Planning…" : "Ask agent"}
+            </Button>}
           </Stack>
           <Box sx={{
             display: "grid", alignItems: "start", gap: 1.5,
@@ -424,7 +478,7 @@ function App({ engine, startupError }) {
                   reference={reference.current} onChange={(text, alignment) => {
                     reference.current = alignment;
                     setDraft(text);
-                  }} onSave={() => command("save")} onReview={review} onReviewHistory={reviewHistory} words={session.editWords}
+                  }} onSave={() => void command("save")} onReview={review} onReviewHistory={reviewHistory} words={session.editWords}
                   suggestions={session.suggestions} actions={monacoActions} mac={mac}
                   onProposal={setProposal} onRewrite={rewrite} onFeedback={openFeedback}
                   completion={(text) => engine.completion(text)} />
@@ -439,10 +493,10 @@ function App({ engine, startupError }) {
                 <IconButton aria-label="Jump editor to playhead" onClick={jumpToEditor}><ArrowBackRoundedIcon /></IconButton>
               </Tooltip>
             </Stack>}
-            {previewing && <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-              <Transport session={session} transport={playback} root={playbackCard} onCommand={command} onSeek={(time) => {
-                engine.seek(time);
-                refresh();
+            {previewing && playback && <Stack spacing={1.5} sx={{ minWidth: 0 }}>
+              <Transport session={session} transport={playback} root={playbackCard} onCommand={command} onSeek={async (time) => {
+                await engine.seek(time);
+                await refresh();
               }} />
               <Alignment key={session.sourceRevision} engine={engine} session={session} onAligned={() => refresh(true)} />
             </Stack>}
@@ -456,11 +510,11 @@ function App({ engine, startupError }) {
         </Stack>}
       </Container>
       <Dialog open={feedback !== null} onClose={closeFeedback} aria-labelledby="feedback-title" fullWidth maxWidth="sm">
-        <Box component="form" onSubmit={(event) => {
+        <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
-          const error = engine.save_feedback(feedback);
+          const error = await engine.saveFeedback(feedback);
           if (error) setFeedbackError(error);
-          else { closeFeedback(); refresh(); }
+          else { await closeFeedback(); await refresh(); }
         }}>
           <DialogTitle id="feedback-title">Suggestion feedback</DialogTitle>
           <DialogContent>
@@ -475,7 +529,7 @@ function App({ engine, startupError }) {
         <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
           if (!goal?.trim() || planning) return;
-          if (account.user) {
+          if (!desktop && account.user) {
             setPlanning(true);
             const error = await account.recordRun();
             setPlanning(false);
@@ -484,9 +538,9 @@ function App({ engine, startupError }) {
               return;
             }
           }
-          const error = engine.plan(goal);
+          const error = await engine.plan(goal);
           setPlanError(error ?? null);
-          refresh();
+          await refresh();
           if (!error) setGoal(null);
         }}>
           <DialogTitle id="agent-title"><Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
@@ -494,7 +548,7 @@ function App({ engine, startupError }) {
           </Stack></DialogTitle>
           <DialogContent>
             <DialogContentText sx={{ mb: 2 }}>
-              Describe the edits you want. The offline agent reviews {session?.selection ? "the selected words" : "the entire take"};
+              Describe the edits you want. The {desktop ? "agent" : "offline agent"} reviews {session?.selection ? "the selected words" : "the entire take"};
               you decide which suggestions to apply.
             </DialogContentText>
             <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"
@@ -512,15 +566,33 @@ function App({ engine, startupError }) {
 }
 
 const root = createRoot(document.getElementById("tab-audio"));
-const start = () => {
+const start = async (engine) => {
   try {
-    root.render(<App key="editor" engine={new window.wasmBindings.BrowserEditor()} />);
+    const initial = await openDocument(engine);
+    const initialTransport = await engine.transport();
+    root.render(<App key="editor" engine={engine} initial={initial} initialTransport={initialTransport} />);
   } catch (error) {
     root.render(<App key="error" startupError={String(error)} />);
   }
 };
-if (window.wasmBindings) start();
-else {
+
+if (isTauri()) {
   root.render(<App key="loading" />);
-  window.addEventListener("TrunkApplicationStarted", start, { once: true });
+  void start(createTauriEngine(window.__TAURI_INTERNALS__.invoke));
+} else if (window.wasmBindings) {
+  root.render(<App key="loading" />);
+  try {
+    void start(createWasmEngine(new window.wasmBindings.BrowserEditor()));
+  } catch (error) {
+    root.render(<App key="error" startupError={String(error)} />);
+  }
+} else {
+  root.render(<App key="loading" />);
+  window.addEventListener("TrunkApplicationStarted", () => {
+    try {
+      void start(createWasmEngine(new window.wasmBindings.BrowserEditor()));
+    } catch (error) {
+      root.render(<App key="error" startupError={String(error)} />);
+    }
+  }, { once: true });
 }

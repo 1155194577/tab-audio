@@ -66,15 +66,16 @@ export async function mcpKey(method) {
   return result.body;
 }
 
-export function useAccount(confirmNavigation) {
+export function useAccount(confirmNavigation, enabled = true) {
   const [user, setUser] = useState(null);
   const [usage, setUsage] = useState(null);
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(!enabled);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const requestNumber = useRef(0);
 
   const refreshUsage = useCallback(async () => {
+    if (!enabled) return;
     const latest = ++requestNumber.current;
     try {
       const result = await api("/api/usage");
@@ -85,9 +86,13 @@ export function useAccount(confirmNavigation) {
     } catch {
       if (latest === requestNumber.current) setError("Could not load account usage. Try again.");
     }
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
+    if (!enabled) {
+      setReady(true);
+      return;
+    }
     let active = true;
     initialize().then(profile => {
       if (!active) return;
@@ -97,7 +102,7 @@ export function useAccount(confirmNavigation) {
       if (active) setError("Could not complete sign-in. Try again.");
     }).finally(() => { if (active) setReady(true); });
     return () => { active = false; };
-  }, [refreshUsage]);
+  }, [enabled, refreshUsage]);
 
   const signIn = async () => {
     if (!confirmNavigation()) return;

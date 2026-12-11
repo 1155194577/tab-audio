@@ -1,45 +1,16 @@
-mod agent;
-mod app;
-mod audio;
-mod codec;
-mod decision_model;
-mod edit;
-mod feedback;
-mod infill;
-mod input;
-#[cfg(not(target_arch = "wasm32"))]
-mod ml;
-mod playback;
-mod save;
-mod session;
-mod transcript;
-#[cfg(any(test, target_arch = "wasm32"))]
-mod transcript_edit;
 #[cfg(target_arch = "wasm32")]
-mod web;
+pub use tab_audio::app::browser::BrowserEditor;
 
-use audio::Audio;
-use edit::Word;
-use std::error::Error;
 #[cfg(not(target_arch = "wasm32"))]
-use std::{
-    ffi::{OsStr, OsString},
-    fs::File,
-    path::{Path, PathBuf},
-    sync::Arc,
+use std::{ffi::OsString, fs::File, path::Path, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+use tab_audio::{
+    AnyResult, app,
+    audio::{Audio, Plan},
+    codec, demo, detect_speech, edit,
+    edit::Cut,
+    open,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use {audio::Plan, edit::Cut};
-
-pub type AnyResult<T> = Result<T, Box<dyn Error>>;
-
-fn demo() -> AnyResult<(Audio, Vec<Word>, String)> {
-    Ok((
-        Audio::demo()?,
-        serde_json::from_str(include_str!("../samples/demo.json"))?,
-        "A little audio diary".to_owned(),
-    ))
-}
 
 #[cfg(target_arch = "wasm32")]
 fn main() {}
@@ -85,8 +56,10 @@ fn run() -> AnyResult<()> {
     edit::validate(&words, audio.duration())?;
     #[cfg(feature = "whisper")]
     let whisper_model = match args.as_slice() {
-        [cmd, _, flag, model] if cmd == "open" && flag == "--model" => Some(PathBuf::from(model)),
-        _ => std::env::var_os("WHISPER_MODEL").map(PathBuf::from),
+        [cmd, _, flag, model] if cmd == "open" && flag == "--model" => {
+            Some(std::path::PathBuf::from(model))
+        }
+        _ => std::env::var_os("WHISPER_MODEL").map(std::path::PathBuf::from),
     };
     let speech = detect_speech(&audio)?;
     let suggestions = edit::suggestions(&words, |gap| {
@@ -124,49 +97,4 @@ fn run() -> AnyResult<()> {
         }),
     )
     .map_err(|e| e.to_string().into())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn open(input: &Path, trailing: &[OsString]) -> AnyResult<(Audio, Vec<Word>, String)> {
-    let audio = Audio::read_wav(input)?;
-    let model = match trailing {
-        [json] if json != "--model" => {
-            let words = serde_json::from_reader(File::open(json)?)?;
-            return Ok((audio, words, title(input)));
-        }
-        [] => std::env::var_os("WHISPER_MODEL").map(PathBuf::from),
-        [flag, path] if flag == "--model" => Some(PathBuf::from(path)),
-        _ => return Err("Expected a transcript JSON file or --model <path>".into()),
-    }
-    .ok_or("Provide a transcript JSON file or set WHISPER_MODEL and enable the whisper feature")?;
-    #[cfg(feature = "whisper")]
-    {
-        let words = ml::transcribe(&audio, &model)?;
-        Ok((audio, words, title(input)))
-    }
-    #[cfg(not(feature = "whisper"))]
-    {
-        let _ = model;
-        Err(
-            "Build with --features whisper to use a model; alternatively provide transcript JSON"
-                .into(),
-        )
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn title(path: &Path) -> String {
-    path.file_stem()
-        .and_then(OsStr::to_str)
-        .unwrap_or("Untitled recording")
-        .to_owned()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn detect_speech(_audio: &Audio) -> AnyResult<Option<Vec<Cut>>> {
-    #[cfg(feature = "silero")]
-    if let Some(model) = std::env::var_os("SILERO_MODEL") {
-        return ml::silero(_audio, Path::new(&model)).map(Some);
-    }
-    Ok(None)
 }
