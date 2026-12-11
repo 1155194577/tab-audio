@@ -7,20 +7,25 @@ const unspokenToken = /^[\p{P}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regi
 
 export function transcriptWords(text) {
   const words = [];
-  let leading = [];
+  let leading = "";
+  let leadingParagraph;
+  const separator = (paragraph) => leadingParagraph === paragraph ? " " : "\n";
   text.trim().split(/\n\s*\n/).forEach((line, paragraph) => {
     for (const [text] of line.matchAll(/\S+/g)) {
       if (unspokenToken.test(text)) {
         const previous = words.at(-1);
         if (previous?.paragraph === paragraph) previous.text += " " + text;
-        else leading.push(text);
+        else {
+          leading += (leading ? separator(paragraph) : "") + text;
+          leadingParagraph = paragraph;
+        }
       } else {
-        words.push({ text: [...leading, text].join(" "), paragraph });
-        leading = [];
+        words.push({ text: leading ? leading + separator(paragraph) + text : text, paragraph });
+        leading = "";
       }
     }
   });
-  if (words.length && leading.length) words.at(-1).text += " " + leading.join(" ");
+  if (words.length && leading) words.at(-1).text += "\n" + leading;
   return words;
 }
 

@@ -49,3 +49,11 @@ test("emoji do not prevent CTC alignment of words around them", () => {
     assert.deepEqual(ctcTarget(words).tokens, ctcTarget(transcriptWords("Go now")).tokens);
   }
 });
+
+test("punctuation-only paragraphs retain their line breaks without taking audio", () => {
+  const text = "Go\n\n---\n\nnow\n\n...";
+  const words = transcriptWords(text);
+  assert.deepEqual(words, [{ text: "Go", paragraph: 0 }, { text: "---\nnow\n...", paragraph: 2 }]);
+  assert.deepEqual(ctcTarget(words).tokens, ctcTarget(transcriptWords("Go now")).tokens);
+  assert.deepEqual(transcriptWords("---\n\nGo"), [{ text: "---\nGo", paragraph: 1 }]);
+});
