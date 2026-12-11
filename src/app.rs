@@ -603,9 +603,15 @@ impl Editor {
         let mut session = Session::new(detector_count);
         let save_key = save::key(&audio);
         #[cfg(not(target_arch = "wasm32"))]
-        let restore = true;
+        let checkpoint = save::load(&save_key);
+        #[cfg(target_arch = "wasm32")]
         let checkpoint = if restore {
-            save::load(&save_key)
+            let key = save::browser_key(&audio);
+            let checkpoint = save::load(&key).and_then(|saved| match saved {
+                Some(saved) => Ok(Some(saved)),
+                None => save::load(&save::key(&audio)),
+            });
+            checkpoint
         } else {
             Ok(None)
         };
@@ -1172,7 +1178,11 @@ impl Editor {
     fn finish_save(&mut self) {
         if matches!(self.save.state, save::State::Saving(_)) {
             self.save.finish(&self.checkpoint(), |pending| {
-                save::store(&self.save_key, pending)
+                #[cfg(target_arch = "wasm32")]
+                let key = save::browser_key(&self.audio);
+                #[cfg(not(target_arch = "wasm32"))]
+                let key = &self.save_key;
+                save::store(key.as_ref(), pending)
             });
         }
     }

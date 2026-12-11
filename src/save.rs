@@ -212,6 +212,20 @@ impl Save {
 }
 
 pub fn key(audio: &Audio) -> String {
+    audio_key(audio, "v2", f32::to_le_bytes)
+}
+
+pub fn browser_key(audio: &Audio) -> String {
+    audio_key(audio, "pcm16", |sample| {
+        crate::audio::pcm16(sample).to_le_bytes()
+    })
+}
+
+fn audio_key<const N: usize>(
+    audio: &Audio,
+    version: &str,
+    sample_bytes: impl Fn(f32) -> [u8; N],
+) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
     let mut add = |bytes: &[u8]| {
         for byte in bytes {
@@ -223,10 +237,10 @@ pub fn key(audio: &Audio) -> String {
     add(&(audio.frames.len() as u64).to_le_bytes());
     for frame in &audio.frames {
         for sample in frame {
-            add(&sample.to_le_bytes());
+            add(&sample_bytes(*sample));
         }
     }
-    format!("tab-audio-edits-v2-{hash:016x}")
+    format!("tab-audio-edits-{version}-{hash:016x}")
 }
 
 pub fn load(key: &str) -> Result<Option<Checkpoint>, String> {
@@ -307,6 +321,19 @@ mod tests {
             typing: Vec::new(),
             aligned_words: Vec::new(),
         }
+    }
+
+    #[test]
+    fn uncut_wav_export_keeps_recording_save_identity() {
+        let audio = Audio::mono(vec![-1.0, 0.123_456_7, -0.987_654_3, 1.0], 48_000);
+        let mut wav = std::io::Cursor::new(Vec::new());
+        crate::audio::Plan::build(&audio, &[], &[])
+            .write(&audio, &mut wav)
+            .unwrap();
+        wav.set_position(0);
+        let reimported = Audio::read(wav).unwrap();
+        assert_ne!(key(&audio), key(&reimported));
+        assert_eq!(browser_key(&audio), browser_key(&reimported));
     }
 
     #[test]
