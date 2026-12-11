@@ -97,6 +97,10 @@ impl UiEditor {
             let old_audio = e.audio.clone();
             e.poll_source(&self.ctx);
             if !Arc::ptr_eq(&old_audio, &e.audio) {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    e.wall_clock = Some(std::time::Instant::now());
+                }
                 self.preview = None;
                 self.preview_cut_count = 0;
                 self.source_revision += 1;
