@@ -17,6 +17,20 @@ const wordKey = (text) => {
   return normalized.replace(/^[\p{P}]+|[\p{P}]+$/gu, "") || normalized;
 };
 
+function* spanGroups(spans) {
+  let group = [];
+  let end = 0;
+  for (const span of spans) {
+    if (group.length && span.start >= end) {
+      yield group;
+      group = [];
+    }
+    group.push(span);
+    end = Math.max(end, span.end);
+  }
+  if (group.length) yield group;
+}
+
 export function alignTranscript(words, text, reference = words) {
   const grouped = new Map();
   for (const { text } of [...words, ...reference]) {
@@ -38,26 +52,30 @@ export function alignTranscript(words, text, reference = words) {
       const end = token.start + candidate.length;
       if (!text.startsWith(candidate, token.start) || (end !== text.length && !/\s/.test(text[end]))) continue;
       const priority = (candidate.includes("\n") ? 2 : 0) + (unspokenToken.test(token.text) ? 0 : 1);
-      spans.push({ i, end, text: candidate, priority });
+      spans.push({ i, start: token.start, end, text: candidate, priority });
     }
   }
   spans.sort((a, b) => a.i - b.i || b.end - a.end);
-  let furthestEnd = 0;
-  for (const span of spans) {
-    if (span.end <= furthestEnd) span.priority += 4;
-    furthestEnd = Math.max(furthestEnd, span.end);
-  }
-  spans.sort((a, b) => a.priority - b.priority || a.i - b.i || b.end - a.end);
+  const groups = [...spanGroups(spans)];
   const covered = new Uint8Array(tokens.length);
-  for (const { i, end, text } of spans) {
-    if (covered[i]) continue;
+  while (groups.length) {
+    const group = groups.pop();
+    let furthestEnd = 0;
+    let best;
+    for (const span of group) {
+      if (span.end <= furthestEnd) continue;
+      furthestEnd = span.end;
+      if (!best || span.priority < best.priority) best = span;
+    }
+    const { i, start, end, text } = best;
     let next = i + 1;
-    while (!covered[next] && tokens[next]?.start < end) next++;
-    if (tokens[next]?.start < end) continue;
+    while (tokens[next]?.start < end) next++;
     tokens[i].text = text;
     tokens[i].end = end;
     covered.fill(1, i + 1, next);
-    covered[i] = 2;
+    for (const remaining of spanGroups(group.filter(span => span.end <= start || span.start >= end))) {
+      groups.push(remaining);
+    }
   }
   const parts = tokens.filter((_, i) => covered[i] !== 1);
   const target = parts.filter((token) => !token.newline);

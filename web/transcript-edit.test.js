@@ -133,6 +133,15 @@ test("an intact multiline word keeps its punctuation despite a shorter same-line
   ]);
 });
 
+test("a rejected multiline match cannot displace an intact word across a paragraph", () => {
+  const words = ["Stop —", "Go —", "now", "—\nGo —", "—\nnow"]
+    .map((text, source) => ({ text, source, paragraph: source }));
+  assert.deepEqual(transcriptParts(words, transcriptText(words.slice(0, 3))), [
+    { text: "Stop —", source: 0 }, { newline: true }, { text: "Go —", source: 1 },
+    { newline: true }, { text: "now", source: 2 },
+  ]);
+});
+
 test("keeps the audio of the second take after applying a suggested retake cut", () => {
   const words = ["I", "started", "I", "started", "again"].map((text, source) => ({
     text, source, start: source, end: source + 0.5, paragraph: 0,
