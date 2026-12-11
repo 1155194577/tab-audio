@@ -32,4 +32,4 @@ cpal = { version = "0.17", features = ["wasm-bindgen"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "HtmlAnchorElement", "HtmlCanvasElement", "Url"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "HtmlAnchorElement", "HtmlCanvasElement", "Storage", "Url"] }
