@@ -43,7 +43,7 @@ function initialize() {
   })();
 }
 
-async function api(path, method = "GET") {
+async function api(path, method = "GET", options = {}) {
   await authgear.refreshAccessTokenIfNeeded();
   let idToken = authgear.getIDTokenHint();
   let expiresAt;
@@ -54,8 +54,8 @@ async function api(path, method = "GET") {
     await authgear.refreshIDToken();
     idToken = authgear.getIDTokenHint();
   }
-  const headers = { Authorization: `Bearer ${authgear.accessToken}`, "X-Authgear-ID-Token": idToken };
-  const response = await fetch(path, { method, headers });
+  const headers = { Authorization: `Bearer ${authgear.accessToken}`, "X-Authgear-ID-Token": idToken, ...options.headers };
+  const response = await fetch(path, { ...options, method, headers });
   const body = await response.json();
   return { ok: response.ok, status: response.status, body };
 }
@@ -125,19 +125,17 @@ export function useAccount(confirmNavigation) {
     }
   };
 
-  const recordRun = async () => {
+  const requestPlan = async body => {
     const latest = ++requestNumber.current;
-    try {
-      const result = await api("/api/usage/increment", "POST");
-      if ((result.ok || result.status === 429) && latest === requestNumber.current) {
-        setUsage(result.body);
-        setError(null);
-      }
-      if (result.ok) return null;
-      return result.status === 401 ? "Sign in again to use your account allowance." : result.body.error;
-    } catch {
-      return "Could not record account usage. Try again.";
+    const result = await api("/api/plan", "POST", {
+      body, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(30_000),
+    });
+    const usage = result.status === 429 ? result.body : result.body?.usage;
+    if (usage && latest === requestNumber.current) {
+      setUsage(usage);
+      setError(null);
     }
+    return result.ok ? result.body : null;
   };
 
   const openBilling = async action => {
@@ -157,5 +155,5 @@ export function useAccount(confirmNavigation) {
     }
   };
 
-  return { user, usage, ready, busy, error, refreshUsage, signIn, signOut, recordRun, openBilling };
+  return { user, usage, ready, busy, error, refreshUsage, signIn, signOut, requestPlan, openBilling };
 }

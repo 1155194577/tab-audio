@@ -17,6 +17,7 @@ import { createRoot } from "react-dom/client";
 import { useAccount } from "./account.js";
 import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
+import { planSuggestion } from "./agent-plan.js";
 import { Alignment } from "./alignment.jsx";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
@@ -505,16 +506,13 @@ function App({ engine, startupError }) {
         <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
           if (!goal?.trim() || planning) return;
-          if (account.user) {
-            setPlanning(true);
-            const error = await account.recordRun();
+          setPlanning(true);
+          let error;
+          try {
+            error = await planSuggestion(engine, goal, account.user ? account.requestPlan : null);
+          } finally {
             setPlanning(false);
-            if (error) {
-              setPlanError(error);
-              return;
-            }
           }
-          const error = engine.plan(goal);
           setPlanError(error ?? null);
           refresh();
           if (!error) setGoal(null);
@@ -524,8 +522,10 @@ function App({ engine, startupError }) {
           </Stack></DialogTitle>
           <DialogContent>
             <DialogContentText sx={{ mb: 2 }}>
-              Describe the edits you want. The offline agent reviews {session?.selection ? "the selected words" : "the entire take"};
-              you decide which suggestions to apply.
+              Describe the edits you want. {account.user
+                ? `Workers AI receives your goal and ${session?.selection ? "the selected words" : "the transcript"} (not audio). If AI is unavailable, the agent plans offline.`
+                : `The offline agent reviews ${session?.selection ? "the selected words" : "the entire take"}. Sign in to use Workers AI.`}
+              {" "}You decide which suggestions to apply.
             </DialogContentText>
             <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"
               error={!!planError} helperText={planError}
@@ -533,7 +533,7 @@ function App({ engine, startupError }) {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setGoal(null)} disabled={planning}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={planning || !goal?.trim()}>Plan edits</Button>
+            <Button type="submit" variant="contained" loading={planning} disabled={!goal?.trim()}>Plan edits</Button>
           </DialogActions>
         </Box>
       </Dialog>

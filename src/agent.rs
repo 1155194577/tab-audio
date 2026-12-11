@@ -4,7 +4,6 @@ use crate::{
     codec::{Codec, TokenTrack},
     edit::{Cut, Kind, Suggestion, Word},
 };
-#[cfg(not(target_arch = "wasm32"))]
 use serde::Deserialize;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
@@ -45,7 +44,6 @@ pub struct Review {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg(not(target_arch = "wasm32"))]
 struct Proposal {
     reason: String,
     first_word: Option<usize>,
@@ -55,7 +53,6 @@ struct Proposal {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg(not(target_arch = "wasm32"))]
 struct Proposals {
     edits: Vec<Proposal>,
 }
@@ -166,7 +163,7 @@ pub fn run(request: Request, local_only: bool) -> AnyResult<Review> {
         return Err("Wait for the active codec to finish encoding before planning.".into());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let (source, mut edits, note) = match (!local_only).then(api_key).flatten() {
+    let (source, edits, note) = match (!local_only).then(api_key).flatten() {
         Some(key) => {
             let base = std::env::var("OPENAI_BASE_URL")
                 .unwrap_or_else(|_| "https://api.openai.com/v1".into());
@@ -176,10 +173,25 @@ pub fn run(request: Request, local_only: bool) -> AnyResult<Review> {
         _ => offline_review(&request)?,
     };
     #[cfg(target_arch = "wasm32")]
-    let (source, mut edits, note) = {
+    let (source, edits, note) = {
         let _ = local_only;
         offline_review(&request)?
     };
+    review(&request, source, edits, note)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn review_proposals(request: &Request, proposals: &str) -> AnyResult<Review> {
+    let edits = parse(request, proposals)?;
+    review(request, "AI planner", edits, None)
+}
+
+fn review(
+    request: &Request,
+    source: &'static str,
+    mut edits: Vec<Edit>,
+    note: Option<String>,
+) -> AnyResult<Review> {
     let mut model = request
         .track
         .as_ref()
@@ -211,7 +223,7 @@ pub fn run(request: Request, local_only: bool) -> AnyResult<Review> {
     }
     Ok(Review {
         codec: request.codec,
-        track: request.track,
+        track: request.track.clone(),
         source,
         edits,
         note,
@@ -308,7 +320,6 @@ fn planner_endpoint(base: &str) -> AnyResult<reqwest::Url> {
     Ok(url)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn parse(request: &Request, text: &str) -> AnyResult<Vec<Edit>> {
     let plan: Proposals =
         serde_json::from_str(text).map_err(|_| "Planner returned invalid edit JSON.")?;

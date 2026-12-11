@@ -36,6 +36,25 @@ impl BrowserEditor {
     fn active(&mut self) -> &mut Editor {
         self.preview.as_mut().unwrap_or(&mut self.editor)
     }
+
+    fn plan_request(&self, goal: String) -> Result<agent::Request, String> {
+        let (scope, selection) = if let Some(preview) = &self.preview {
+            if let Some(selection) = preview.cursor.selection() {
+                (
+                    crate::transcript_edit::selected_source_scope(&self.preview_sources, selection)
+                        .map_err(str::to_owned)?,
+                    true,
+                )
+            } else {
+                (0..self.editor.words.len(), false)
+            }
+        } else {
+            self.editor
+                .agent_scope(self.editor.cursor.selection())
+                .ok_or("Select at least one original transcript word for the agent.")?
+        };
+        Ok(self.editor.agent_request(goal, scope, selection))
+    }
 }
 
 #[wasm_bindgen]
@@ -377,31 +396,36 @@ impl BrowserEditor {
         e.move_caret(key, extend, jump);
     }
 
-    pub fn plan(&mut self, goal: String) -> Option<String> {
+    pub fn plan_input(&self, goal: String) -> Result<String, JsValue> {
+        let request = self
+            .plan_request(goal)
+            .map_err(|error| JsValue::from_str(&error))?;
+        let words: Vec<_> = request
+            .scope
+            .map(|id| {
+                let word = &request.words[id];
+                json!({ "id": id, "text": word.text, "start": word.start, "end": word.end })
+            })
+            .collect();
+        Ok(json!({ "goal": request.goal, "words": words, "source_revision": self.source_revision }).to_string())
+    }
+
+    pub fn plan(&mut self, goal: String, proposals: Option<String>) -> Option<String> {
         if goal.trim().is_empty() {
-            return self.editor.prompt_error.map(str::to_owned);
+            return None;
         }
-        if let Some(preview) = &self.preview {
-            let scope = if let Some(selection) = preview.cursor.selection() {
-                let scope =
-                    crate::transcript_edit::selected_source_scope(&self.preview_sources, selection);
-                match scope {
-                    Ok(scope) => Some(scope),
-                    Err(error) => return Some(error.to_owned()),
-                }
-            } else {
-                None
-            };
-            let selection = scope.is_some();
-            let scope = scope.unwrap_or(0..self.editor.words.len());
-            let request = self.editor.agent_request(goal, scope, selection);
-            self.editor.run_agent(&self.ctx, request, false);
-            None
+        let request = match self.plan_request(goal) {
+            Ok(request) => request,
+            Err(error) => return Some(error),
+        };
+        if let Some(proposals) = proposals
+            && let Ok(review) = agent::review_proposals(&request, &proposals)
+        {
+            self.editor.apply_review(Ok(review));
         } else {
-            self.editor.prompt = Some(goal);
-            self.editor.submit_agent(&self.ctx);
-            self.editor.prompt_error.map(str::to_owned)
+            self.editor.run_agent(&self.ctx, request, false);
         }
+        None
     }
 
     pub fn completion(&self, text: &str) -> Option<String> {
