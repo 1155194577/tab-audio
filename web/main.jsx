@@ -274,7 +274,6 @@ function App({ engine, startupError }) {
                 refresh();
               }} onFocusSuggestion={(i) => {
                 engine.focus_suggestion(i);
-                transcript.current.focus({ preventScroll: true });
                 refresh();
               }} />
             <Suggestions session={session} onCommand={command} mac={mac} />

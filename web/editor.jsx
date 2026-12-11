@@ -133,6 +133,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     const rect = el.getBoundingClientRect();
     return { index: Number(el.dataset.word), after: x > (rect.left + rect.right) / 2 };
   };
+  const focusTranscript = () => (typingInput.current ?? root.current).focus({ preventScroll: true });
   const pointerDown = (event) => {
     if (draft) return;
     const word = atWord(event.target, event.clientX);
@@ -141,7 +142,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey, touch };
     if (touch) return;
     event.preventDefault();
-    root.current.focus({ preventScroll: true });
+    focusTranscript();
     root.current.setPointerCapture(event.pointerId);
     onDragState(true);
   };
@@ -184,7 +185,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     pointer.current = null;
     if (!start.touch) onDragState(false);
     if (click && !start.moved) {
-      if (start.touch) root.current.focus({ preventScroll: true });
+      if (start.touch) focusTranscript();
       onPlaceWord(start.index, start.after, start.extend, true);
     }
   };
@@ -212,7 +213,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
         <Divider sx={{ mt: visible.length === 0 ? 2 : 0 }} />
         <Box ref={root} tabIndex={0} aria-label="Transcript editor" role="group"
           onFocus={(event) => {
-            if (event.target === event.currentTarget && !draft && event.relatedTarget !== typingInput.current) {
+            if (event.target === event.currentTarget && !event.currentTarget.contains(event.relatedTarget)) {
               typingInput.current?.focus({ preventScroll: true });
             }
           }}
@@ -280,7 +281,10 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
                     {draftIndex === index && draftAfter && draftField}
                     {(gapTags.get(index) ?? []).map(([item, id]) => (
                       <Chip key={id} size="small" component={item.decision === "pending" ? "button" : "span"}
-                        onClick={item.decision === "pending" ? () => onFocusSuggestion(id) : undefined}
+                        onClick={item.decision === "pending" ? () => {
+                          focusTranscript();
+                          onFocusSuggestion(id);
+                        } : undefined}
                         label={`${item.kind} ${(item.cut.end - item.cut.start).toFixed(1)}s`}
                         color={item.decision === "accepted" ? "success" : "primary"}
                         variant={id === focus ? "filled" : "outlined"} sx={{ mr: 0.5, verticalAlign: "middle" }} />
