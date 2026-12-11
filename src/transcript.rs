@@ -15,7 +15,7 @@ impl Cursor {
     }
 
     pub fn place_with_affinity(&mut self, caret: usize, extend: bool, trailing: bool) {
-        self.anchor = extend.then_some(self.anchor.unwrap_or(self.caret));
+        self.anchor = (extend && self.active).then_some(self.anchor.unwrap_or(self.caret));
         self.caret = caret;
         self.active = true;
         self.trailing = trailing;
@@ -88,6 +88,16 @@ pub fn selection_text(words: &[Word], range: Range<usize>, cuts: &[Cut]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_extended_placement_does_not_select_from_word_zero() {
+        let mut cursor = Cursor::default();
+        cursor.place_with_affinity(5, true, true);
+        assert_eq!(cursor.caret, 5);
+        assert_eq!(cursor.selection(), None);
+        cursor.place(3, true);
+        assert_eq!(cursor.selection(), Some(3..5));
+    }
 
     #[test]
     fn trailing_boundary_renders_on_previous_word_without_changing_selection() {
