@@ -186,3 +186,19 @@ test("overlapping queue deliveries cannot change published word IDs", async () =
   assert.equal(acks, 3);
   sqlite.close();
 });
+
+test("accepts extensible 16-bit PCM WAVs but rejects non-PCM subformats", () => {
+  const extensible = Buffer.alloc(wav.byteLength + 24);
+  Buffer.from(wav).copy(extensible, 0, 0, 36);
+  Buffer.from(wav).copy(extensible, 60, 36);
+  extensible.writeUInt32LE(extensible.length - 8, 4);
+  extensible.writeUInt32LE(40, 16);
+  extensible.writeUInt16LE(0xfffe, 20);
+  extensible.writeUInt16LE(22, 36);
+  extensible.writeUInt16LE(16, 38);
+  extensible.writeUInt32LE(4, 40);
+  Buffer.from("0100000000001000800000aa00389b71", "hex").copy(extensible, 44);
+  assert.deepEqual(readWav(extensible.buffer), readWav(wav));
+  extensible[44] = 3;
+  assert.throws(() => readWav(extensible.buffer), /Only 16-bit PCM/);
+});

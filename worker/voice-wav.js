@@ -5,6 +5,8 @@ export const maxSeconds = 120;
 
 export class VoiceError extends Error {}
 
+const pcmSubformat = [0x01000000, 0x00001000, 0x800000aa, 0x00389b71];
+
 function check(ok, message) {
   if (!ok) throw new VoiceError(message);
 }
@@ -22,7 +24,11 @@ export function readWav(buffer) {
     offset += 8;
     check(offset + length <= v.byteLength, "Truncated WAV chunk.");
     if (kind === 0x666d7420 && channels === undefined) {
-      check(length >= 16 && u16(offset) === 1 && u16(offset + 14) === 16, "Only 16-bit PCM WAV is supported.");
+      const extensiblePcm = length >= 40 && u16(offset) === 0xfffe &&
+        u16(offset + 16) >= 22 && u16(offset + 16) + 18 <= length && u16(offset + 18) === 16 &&
+        pcmSubformat.every((part, i) => tag(offset + 24 + 4 * i) === part);
+      check(length >= 16 && (u16(offset) === 1 || extensiblePcm) && u16(offset + 14) === 16,
+        "Only 16-bit PCM WAV is supported.");
       channels = u16(offset + 2);
       rate = u32(offset + 4);
       block = channels * 2;
