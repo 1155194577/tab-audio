@@ -79,7 +79,7 @@ export function Transport({ session, transport, onSeek, onCommand }) {
   );
 }
 
-export function Transcript({ session, transport, root, onPlaceWord, onFocusSuggestion, onCommand, onAgent }) {
+export function Transcript({ session, transport, root, onPlaceWord, onDragState, onFocusSuggestion, onCommand, onAgent }) {
   const { words, removed, selection, suggestions, focus } = session;
   const { auditioning, caret, playingWord, position } = transport;
   const pointer = useRef(null);
@@ -115,15 +115,16 @@ export function Transcript({ session, transport, root, onPlaceWord, onFocusSugge
   };
   const pointerDown = (event) => {
     const word = atWord(event.target, event.clientX);
-    if (!word || event.button !== 0) return;
+    if (!word || event.button !== 0 || pointer.current) return;
     event.preventDefault();
     root.current.focus({ preventScroll: true });
     root.current.setPointerCapture(event.pointerId);
-    pointer.current = { ...word, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey };
+    pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey };
+    onDragState(true);
   };
   const pointerMove = (event) => {
     const start = pointer.current;
-    if (!start) return;
+    if (!start || start.id !== event.pointerId) return;
     if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) return;
     const { clientX, clientY } = event;
     let word = atWord(document.elementFromPoint(clientX, clientY), clientX);
@@ -150,10 +151,12 @@ export function Transcript({ session, transport, root, onPlaceWord, onFocusSugge
       start.lastAfter = word.after;
     }
   };
-  const pointerUp = () => {
+  const endPointer = (event, click = false) => {
     const start = pointer.current;
+    if (!start || start.id !== event.pointerId) return;
     pointer.current = null;
-    if (start && !start.moved) onPlaceWord(start.index, start.after, start.extend, true);
+    onDragState(false);
+    if (click && !start.moved) onPlaceWord(start.index, start.after, start.extend, true);
   };
 
   return (
@@ -172,8 +175,8 @@ export function Transcript({ session, transport, root, onPlaceWord, onFocusSugge
         </Typography>
         <Divider />
         <Box ref={root} tabIndex={0} aria-label="Transcript editor" role="group"
-          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
-          onLostPointerCapture={() => { pointer.current = null; }}
+          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
+          onPointerCancel={endPointer} onLostPointerCapture={endPointer}
           sx={{
             minHeight: { xs: 120, sm: 220 }, maxHeight: { xs: 420, lg: 430 }, overflow: "auto",
             py: 1.5, px: 0.5, userSelect: "none", borderRadius: 1,

@@ -185,7 +185,8 @@ function App({ engine, startupError }) {
           }} />
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) 300px" }, gap: 2.5, alignItems: "start" }}>
             <Transcript session={session} transport={playback} root={transcript}
-              onCommand={command} onAgent={() => setGoal("")} onPlaceWord={(...args) => {
+              onCommand={command} onAgent={() => setGoal("")} onDragState={(dragging) => engine.set_dragging(dragging)}
+              onPlaceWord={(...args) => {
                 engine.place_word(...args);
                 refresh();
               }} onFocusSuggestion={(i) => {
