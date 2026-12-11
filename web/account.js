@@ -1,0 +1,156 @@
+import authgear, { SessionState } from "@authgear/web";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { clientID, issuer } from "../worker/auth.js";
+
+const redirectURI = window.location.origin;
+const logoutURI = `${redirectURI}/`;
+const stateKey = "tab-audio-auth-state";
+let initialized;
+
+async function authFetch(request) {
+  // The SDK derives the callback URI from location and adds a trailing slash.
+  // Authgear compares it with the exact URI sent in the authorization request.
+  if (request.url === `${issuer}/oauth2/token` && request.method === "POST") {
+    const form = new URLSearchParams(await request.clone().text());
+    if (form.get("grant_type") === "authorization_code" && form.get("redirect_uri") === logoutURI) {
+      form.set("redirect_uri", redirectURI);
+      return fetch(new Request(request, { body: form.toString() }));
+    }
+  }
+  return fetch(request);
+}
+
+function initialize() {
+  return initialized ??= (async () => {
+    const callback = new URL(window.location.href);
+    const returning = callback.pathname === "/" && (callback.searchParams.has("code") || callback.searchParams.has("error"));
+    try {
+      await authgear.configure({ clientID, endpoint: issuer, fetch: authFetch });
+      if (returning) {
+        const state = sessionStorage.getItem(stateKey);
+        if (!state || state !== callback.searchParams.get("state")) throw new Error("Unexpected sign-in response");
+        return (await authgear.finishAuthentication()).userInfo;
+      }
+      if (authgear.sessionState === SessionState.Authenticated) return authgear.fetchUserInfo();
+      return null;
+    } finally {
+      if (returning) {
+        sessionStorage.removeItem(stateKey);
+        for (const key of ["code", "state", "error", "error_description", "iss"]) callback.searchParams.delete(key);
+        history.replaceState(history.state, "", callback);
+      }
+    }
+  })();
+}
+
+async function api(path, method = "GET") {
+  await authgear.refreshAccessTokenIfNeeded();
+  let idToken = authgear.getIDTokenHint();
+  let expiresAt;
+  try {
+    expiresAt = JSON.parse(atob(idToken.split(".")[1].replaceAll("-", "+").replaceAll("_", "/"))).exp;
+  } catch { /* Refresh missing or unreadable ID tokens. */ }
+  if (!expiresAt || expiresAt <= Date.now() / 1000 + 30) {
+    await authgear.refreshIDToken();
+    idToken = authgear.getIDTokenHint();
+  }
+  const headers = { Authorization: `Bearer ${authgear.accessToken}`, "X-Authgear-ID-Token": idToken };
+  const response = await fetch(path, { method, headers });
+  const body = await response.json();
+  return { ok: response.ok, status: response.status, body };
+}
+
+export function useAccount() {
+  const [user, setUser] = useState(null);
+  const [usage, setUsage] = useState(null);
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const requestNumber = useRef(0);
+
+  const refreshUsage = useCallback(async () => {
+    const latest = ++requestNumber.current;
+    try {
+      const result = await api("/api/usage");
+      if (latest !== requestNumber.current) return;
+      if (!result.ok) throw new Error();
+      setUsage(result.body);
+      setError(null);
+    } catch {
+      if (latest === requestNumber.current) setError("Could not load account usage. Try again.");
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    initialize().then(profile => {
+      if (!active) return;
+      setUser(profile);
+      if (profile) void refreshUsage();
+    }).catch(() => {
+      if (active) setError("Could not complete sign-in. Try again.");
+    }).finally(() => { if (active) setReady(true); });
+    return () => { active = false; };
+  }, [refreshUsage]);
+
+  const signIn = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const state = crypto.randomUUID();
+      sessionStorage.setItem(stateKey, state);
+      await authgear.startAuthentication({ redirectURI, state, page: "login", oauthProviderAlias: "google" });
+    } catch {
+      setError("Could not start Google sign-in. Try again.");
+      setBusy(false);
+    }
+  };
+
+  const signOut = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await authgear.logout({ redirectURI: logoutURI });
+      initialized = Promise.resolve(null);
+      requestNumber.current++;
+      setUser(null);
+      setUsage(null);
+      window.location.assign(logoutURI);
+    } catch {
+      setError("Could not sign out. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const recordRun = async () => {
+    const latest = ++requestNumber.current;
+    try {
+      const result = await api("/api/usage/increment", "POST");
+      if ((result.ok || result.status === 429) && latest === requestNumber.current) {
+        setUsage(result.body);
+        setError(null);
+      }
+      if (result.ok) return null;
+      return result.status === 401 ? "Sign in again to use your account allowance." : result.body.error;
+    } catch {
+      return "Could not record account usage. Try again.";
+    }
+  };
+
+  const openBilling = async action => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api(`/api/billing/${action}`, "POST");
+      if (result.ok) window.location.assign(result.body.url);
+      else setError(result.status === 503 ? "Billing is unavailable right now." : result.body.error);
+    } catch {
+      setError("Could not open Stripe. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return { user, usage, ready, busy, error, refreshUsage, signIn, signOut, recordRun, openBilling };
+}

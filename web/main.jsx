@@ -12,6 +12,8 @@ import StopCircleOutlinedIcon from "@mui/icons-material/StopCircleOutlined";
 import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { useAccount } from "./account.js";
+import { AccountPanel } from "./account-panel.jsx";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { editorShortcut, transcriptText, typingShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
@@ -41,6 +43,9 @@ function App({ engine, startupError }) {
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const [planError, setPlanError] = useState(null);
+  const [planning, setPlanning] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(null);
+  const account = useAccount();
   const transcript = useRef(null);
   const workspace = useRef(null);
   const sourceButton = useRef(null);
@@ -109,6 +114,7 @@ function App({ engine, startupError }) {
     if (!engine) return;
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing || (event.target instanceof Node && !event.target.isConnected)) return;
+      if (accountOpen || planning || event.target?.closest?.("[data-account-controls]")) return;
       const action = editorShortcut(event, reviewing, mac);
       if (action === "save") {
         event.preventDefault();
@@ -166,7 +172,7 @@ function App({ engine, startupError }) {
       }
     };
     const onPaste = (event) => {
-      if (!canEditTranscript || drafting || prompting || menu ||
+      if (!canEditTranscript || drafting || prompting || menu || accountOpen ||
           ![document.body, transcript.current, workspace.current,
             transcript.current.querySelector("[data-transcript-input]")].includes(event.target)) return;
       const text = event.clipboardData?.getData("text/plain");
@@ -181,7 +187,7 @@ function App({ engine, startupError }) {
       window.removeEventListener("paste", onPaste);
     };
   }, [engine, reviewing, prompting, menu, command, refresh, drafting, recording, reviewingTyping,
-    canEditTranscript, typeText, decideTyping]);
+    canEditTranscript, typeText, decideTyping, accountOpen, planning]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
@@ -223,7 +229,7 @@ function App({ engine, startupError }) {
         </Toolbar>
       </AppBar>
       <Container maxWidth={false} component="main" tabIndex={-1} ref={workspace} aria-label="Editing workspace"
-        sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 3, md: 4 }, outline: "none" }}>
+        sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, pt: { xs: 3, md: 4 }, pb: 11, outline: "none" }}>
         {startupError && <Alert severity="error">Could not start Tab Audio: {startupError}</Alert>}
         {!startupError && !session && <Stack role="status" direction="row" spacing={2} sx={{ alignItems: "center" }}>
           <CircularProgress size={20} /><Typography>Loading Tab Audio…</Typography>
@@ -282,10 +288,20 @@ function App({ engine, startupError }) {
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>
-      <Dialog open={prompting} onClose={() => setGoal(null)} aria-labelledby="agent-title" fullWidth maxWidth="sm">
-        <Box component="form" onSubmit={(event) => {
+      <AccountPanel account={account} open={accountOpen} setOpen={setAccountOpen} />
+      <Dialog open={prompting} onClose={() => { if (!planning) setGoal(null); }} aria-labelledby="agent-title" fullWidth maxWidth="sm">
+        <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
-          if (!goal?.trim()) return;
+          if (!goal?.trim() || planning) return;
+          if (account.user) {
+            setPlanning(true);
+            const error = await account.recordRun();
+            setPlanning(false);
+            if (error) {
+              setPlanError(error);
+              return;
+            }
+          }
           const error = engine.plan(goal);
           setPlanError(error ?? null);
           refresh();
@@ -299,13 +315,13 @@ function App({ engine, startupError }) {
               Describe the edits you want. The offline agent reviews {session?.selection ? "the selected words" : "the entire take"};
               you decide which suggestions to apply.
             </DialogContentText>
-            <TextField fullWidth autoFocus label="Editing goal" placeholder="Remove filler words and tighten long pauses"
+            <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"
               error={!!planError} helperText={planError}
               value={goal ?? ""} onChange={(event) => setGoal(event.target.value)} />
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setGoal(null)}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={!goal?.trim()}>Plan edits</Button>
+            <Button onClick={() => setGoal(null)} disabled={planning}>Cancel</Button>
+            <Button type="submit" variant="contained" disabled={planning || !goal?.trim()}>Plan edits</Button>
           </DialogActions>
         </Box>
       </Dialog>

@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { test } from "node:test";
+import { verifySignature } from "../worker/billing.js";
+import worker from "../worker/index.js";
+import { describeUsage, usageCycle } from "../worker/usage.js";
+
+test("monthly reset clamps to the end of short months without drifting", () => {
+  const anchor = "2025-01-31T10:00:00.000Z";
+  assert.deepEqual(usageCycle(anchor, new Date("2025-02-28T09:59:59Z")), {
+    cycle: 0, resets_at: "2025-02-28T10:00:00.000Z",
+  });
+  const account = { created_at: anchor, cycle: 0, used: 49, plan: "Free" };
+  const now = new Date("2025-02-28T10:00:00Z");
+  assert.deepEqual(describeUsage(account, now, false), {
+    plan: "Free", used: 0, limit: 50, percent: 0, resets_at: "2025-03-31T10:00:00.000Z",
+    billing_enabled: false, can_manage_billing: false,
+  });
+  const pro = describeUsage({ ...account, cycle: 1, used: 200, plan: "Pro", stripe_customer: "cus_test" }, now, true);
+  assert.equal(pro.percent, 20);
+  assert.equal(pro.limit, 1000);
+  assert.equal(pro.can_manage_billing, true);
+});
+
+test("Stripe signature requires the raw body, a matching v1 digest and a fresh timestamp", async () => {
+  const timestamp = 1_800_000_000;
+  const secret = "test-only-signing-key";
+  const encode = value => new TextEncoder().encode(value).buffer;
+  const payload = '{"name":"測試"}';
+  const digest = createHmac("sha256", secret).update(`${timestamp}.${payload}`).digest("hex");
+  const signature = `t=${timestamp},v1=${"0".repeat(64)},v1=${digest}`;
+  const now = timestamp * 1000;
+  assert.equal(await verifySignature(encode(payload), signature, secret, now), true);
+  assert.equal(await verifySignature(encode(payload + " "), signature, secret, now), false);
+  assert.equal(await verifySignature(encode(payload), signature, secret, now + 301_000), false);
+  assert.equal(await verifySignature(encode(payload), signature, secret, now - 301_000), false);
+  assert.equal(await verifySignature(encode(payload), null, secret, now), false);
+});
+
+test("account and billing routes reject unauthenticated requests; unconfigured webhook returns 503", async () => {
+  for (const [path, method] of [["/api/usage", "GET"], ["/api/usage/increment", "POST"], ["/api/billing/checkout", "POST"], ["/api/billing/portal", "POST"]]) {
+    const result = await worker.fetch(new Request("https://app.test" + path, { method }), {});
+    assert.equal(result.status, 401);
+  }
+  const result = await worker.fetch(new Request("https://app.test/api/stripe/webhook", { method: "POST" }), {});
+  assert.equal(result.status, 503);
+  assert.deepEqual(await result.json(), { error: "Billing not configured" });
+});
