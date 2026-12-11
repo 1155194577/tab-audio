@@ -46,6 +46,10 @@ async function emissions(audio) {
 
 self.onmessage = async ({ data: { text, audio, duration } }) => {
   const words = transcriptWords(text);
+  if (!words.length) {
+    self.postMessage({ error: "Enter the words spoken in the recording." });
+    return;
+  }
   try {
     const target = ctcTarget(words);
     if (audio.length / 320 * (target.tokens.length * 2 + 1) > 40_000_000) {

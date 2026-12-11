@@ -5,8 +5,22 @@ const ids = Object.fromEntries([...alphabet].map((char, i) => [char, i + 4]));
 const vocabSize = 32;
 
 export function transcriptWords(text) {
-  return text.trim().split(/\n\s*\n/).flatMap((line, paragraph) =>
-    [...line.matchAll(/\S+/g)].map(([text]) => ({ text, paragraph })));
+  const words = [];
+  let leading = [];
+  text.trim().split(/\n\s*\n/).forEach((line, paragraph) => {
+    for (const [text] of line.matchAll(/\S+/g)) {
+      if (/^\p{P}+$/u.test(text)) {
+        const previous = words.at(-1);
+        if (previous?.paragraph === paragraph) previous.text += " " + text;
+        else leading.push(text);
+      } else {
+        words.push({ text: [...leading, text].join(" "), paragraph });
+        leading = [];
+      }
+    }
+  });
+  if (words.length && leading.length) words.at(-1).text += " " + leading.join(" ");
+  return words;
 }
 
 export function ctcTarget(words) {
@@ -14,22 +28,15 @@ export function ctcTarget(words) {
   const tokens = [];
   for (const { text } of words) {
     const normalized = text.normalize("NFD").replace(/\p{Mark}/gu, "").replaceAll("’", "'").toUpperCase();
-    if (/[^A-Z'\p{P}\p{S}]/u.test(normalized)) throw new Error("Unsupported transcript characters");
+    if (/[^A-Z'\s\p{P}\p{S}]/u.test(normalized)) throw new Error("Unsupported transcript characters");
     const letters = normalized.replace(/[^A-Z']/g, "").replace(/^'+|'+$/g, "");
-    if (letters) {
-      if (tokens.length) tokens.push(ids[" "]);
-      const start = tokens.length;
-      for (const char of letters) tokens.push(ids[char]);
-      spans.push([start, tokens.length - 1]);
-    } else if (spans.length) {
-      spans.push(spans.at(-1));
-    } else {
-      spans.push(null);
-    }
+    if (!letters) throw new Error("No English letters to align");
+    if (tokens.length) tokens.push(ids[" "]);
+    const start = tokens.length;
+    for (const char of letters) tokens.push(ids[char]);
+    spans.push([start, tokens.length - 1]);
   }
-  const first = spans.find(Boolean);
-  if (!first) throw new Error("No English words to align");
-  return { tokens, spans: spans.map(span => span ?? first) };
+  return { tokens, spans };
 }
 
 export function alignCtc(words, target, logits, frameTimes, duration) {
@@ -84,20 +91,11 @@ export function alignCtc(words, target, logits, frameTimes, duration) {
   const boundary = (t) => t === 0 ? Math.max(0, frameTimes[0] - 0.01)
     : t === frames ? Math.min(duration, frameTimes[t - 1] + 0.01)
       : (frameTimes[t - 1] + frameTimes[t]) / 2;
-  const aligned = [];
-  for (let lead = 0; lead < spans.length;) {
-    const [first, last] = spans[lead];
-    const start = boundary(starts[first]);
-    const end = boundary(ends[last] + 1);
-    let tail = lead + 1;
-    while (tail < spans.length && spans[tail] === spans[lead]) tail++;
-    const share = (i) => start + (end - start) * (i - lead) / (tail - lead);
-    for (let i = lead; i < tail; i++) {
-      aligned.push({ ...words[i], start: share(i), end: share(i + 1) });
-    }
-    lead = tail;
-  }
-  return aligned;
+  return spans.map(([first, last], i) => ({
+    ...words[i],
+    start: boundary(starts[first]),
+    end: boundary(ends[last] + 1),
+  }));
 }
 
 export function alignBySpeech(words, audio, duration) {

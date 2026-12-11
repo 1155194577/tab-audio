@@ -27,3 +27,17 @@ test("approximate alignment skips silence and rejects a silent recording", () =>
   assert.ok(second.start > 1.9 && second.end < 2.6);
   assert.throws(() => alignBySpeech(words, audio.fill(0), 3), /No speech detected/);
 });
+
+test("standalone punctuation has no independent audio range", () => {
+  const words = transcriptWords("Go — now");
+  const target = ctcTarget(words);
+  assert.deepEqual(target.tokens, [21, 8, 4, 9, 8, 18]);
+  const path = [0, 0, 21, 8, 0, 0, 4, 0, 9, 8, 18, 0];
+  const logits = new Float32Array(path.length * 32).fill(-10);
+  path.forEach((token, i) => { logits[i * 32 + token] = 0; });
+  const result = alignCtc(words, target, logits, path.map((_, i) => (i + 0.5) / 50), 0.24);
+  assert.deepEqual(result.map(({ text }) => text), ["Go —", "now"]);
+  assert.ok(Math.abs(result[0].start - 0.04) < 1e-9);
+  assert.ok(Math.abs(result[0].end - 0.08) < 1e-9);
+  assert.deepEqual(transcriptWords("Go\n\n— now").map(({ text }) => text), ["Go", "— now"]);
+});
