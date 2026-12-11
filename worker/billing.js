@@ -26,9 +26,9 @@ export async function checkout(env, account, user, returnURL) {
   }
   const subscriptions = await customerSubscriptions(env, customer);
   if (subscriptions.some(sub => ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"].includes(sub.status))) {
-    return null;
+    return { portalURL: (await portal(env, customer, returnURL)).url };
   }
-  return stripe(env, "/checkout/sessions", {
+  const session = await stripe(env, "/checkout/sessions", {
     mode: "subscription",
     customer,
     "line_items[0][price]": env.STRIPE_PRICE_ID,
@@ -36,6 +36,7 @@ export async function checkout(env, account, user, returnURL) {
     success_url: `${returnURL}?billing=success`,
     cancel_url: returnURL,
   }, `tab-audio-checkout-${customer}-${Math.floor(Date.now() / 60_000)}`);
+  return { checkoutURL: session.url };
 }
 
 export function portal(env, customer, returnURL) {

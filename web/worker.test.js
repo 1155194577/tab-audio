@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
-import { updateSubscription, verifySignature } from "../worker/billing.js";
+import { checkout, updateSubscription, verifySignature } from "../worker/billing.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
 
@@ -91,4 +91,18 @@ test("subscription webhooks use the live subscription, not the event snapshot", 
   liveStatus = "canceled";
   await updateSubscription(env, event("customer.subscription.updated", { id: "sub_current", status: "active" }));
   assert.deepEqual(writes, [["Pro", "cus_current"], ["Pro", "cus_current"], ["Free", "cus_current"]]);
+});
+
+test("checkout sends a customer with a live subscription to the billing portal", async t => {
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.startsWith("https://api.stripe.com/v1/subscriptions?")) {
+      assert.equal(new URL(url).searchParams.get("customer"), "cus_current");
+      return Response.json({ data: [{ status: "active" }] });
+    }
+    assert.equal(url, "https://api.stripe.com/v1/billing_portal/sessions");
+    assert.equal(options.body.get("customer"), "cus_current");
+    return Response.json({ url: "https://billing.stripe.com/example" });
+  });
+  assert.deepEqual(await checkout({}, { plan: "Free", stripe_customer: "cus_current" }, {}, "https://app.test/"),
+    { portalURL: "https://billing.stripe.com/example" });
 });

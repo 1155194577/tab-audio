@@ -143,7 +143,9 @@ export function useAccount() {
     setError(null);
     try {
       const result = await api(`/api/billing/${action}`, "POST");
-      if (result.ok) window.location.assign(result.body.url);
+      if (result.ok || (action === "checkout" && result.status === 409 && result.body.url)) {
+        window.location.assign(result.body.url);
+      }
       else setError(result.status === 503 ? "Billing is unavailable right now." : result.body.error);
     } catch {
       setError("Could not open Stripe. Try again.");

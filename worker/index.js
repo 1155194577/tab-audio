@@ -76,9 +76,9 @@ export default {
 
       const returnURL = `${url.origin}/`;
       if (path === "/api/billing/checkout") {
-        if (account.plan === "Pro") return fail("Manage your subscription in the billing portal", 409);
-        const session = await checkout(env, account, user, returnURL);
-        return session ? json({ url: session.url }) : fail("Manage your subscription in the billing portal", 409);
+        const { checkoutURL, portalURL } = await checkout(env, account, user, returnURL);
+        if (portalURL) return json({ error: "Manage your subscription in the billing portal", url: portalURL }, 409);
+        return json({ url: checkoutURL });
       }
       if (!account.stripe_customer) return fail("No billing account yet", 409);
       const session = await portal(env, account.stripe_customer, returnURL);
