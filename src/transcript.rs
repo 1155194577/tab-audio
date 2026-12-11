@@ -80,7 +80,9 @@ impl Cursor {
                 if let Some(range) = self.selection().filter(|_| !extend) {
                     if backward { range.start } else { range.end }
                 } else if let Some(i) = self.adjacent(words, cuts, backward) {
-                    i + usize::from(!backward && !self.target(len).is_some_and(|word| word.after))
+                    let after_word = previous.is_some_and(|word| word.after);
+                    trailing = !backward && extend && after_word;
+                    i + usize::from(!backward && (extend || !after_word))
                 } else if backward {
                     0
                 } else {
@@ -289,6 +291,38 @@ mod tests {
         cursor.navigate(Key::ArrowRight, false, false, &words, &cuts, &rects);
         let target = cursor.target(words.len()).unwrap();
         assert!(is_cut(&words[target.index], &cuts));
+    }
+
+    #[test]
+    fn shift_right_from_a_trailing_caret_selects_the_next_word() {
+        let words: Vec<_> = (0..4)
+            .map(|i| Word {
+                text: i.to_string(),
+                start: i as f64,
+                end: i as f64 + 0.5,
+                paragraph: 0,
+            })
+            .collect();
+        let mut cursor = Cursor::default();
+        cursor.place_with_affinity(1, false, true);
+        assert!(cursor.navigate(Key::ArrowRight, true, false, &words, &[], &[]));
+        assert_eq!(cursor.selection(), Some(1..2));
+        assert_eq!(
+            cursor.target(words.len()),
+            Some(CaretWord {
+                index: 1,
+                after: true
+            })
+        );
+        assert!(cursor.navigate(Key::ArrowRight, true, true, &words, &[], &[]));
+        assert_eq!(cursor.selection(), Some(1..3));
+        assert_eq!(
+            cursor.target(words.len()),
+            Some(CaretWord {
+                index: 2,
+                after: true
+            })
+        );
     }
 
     #[test]
