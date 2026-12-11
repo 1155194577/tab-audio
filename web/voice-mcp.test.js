@@ -202,3 +202,29 @@ test("accepts extensible 16-bit PCM WAVs but rejects non-PCM subformats", () => 
   extensible[44] = 3;
   assert.throws(() => readWav(extensible.buffer), /Only 16-bit PCM/);
 });
+
+test("supports legacy JSON-RPC batches and returns no response for notifications", async () => {
+  const { env, sqlite } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at) VALUES (?, ?)").run("editor", new Date().toISOString());
+  const { key } = await manageKey(env.DB, "editor", "POST");
+  const send = (messages, version) => worker.fetch(new Request(origin + "/mcp", { method: "POST", headers: {
+    "Content-Type": "application/json", Authorization: `Bearer ${key}`,
+    ...(version && { "MCP-Protocol-Version": version }),
+  }, body: JSON.stringify(messages) }), env);
+  const notification = { jsonrpc: "2.0", method: "notifications/initialized" };
+  const ping = { jsonrpc: "2.0", method: "ping", id: 2 };
+  const batch = [notification, ping, false, { jsonrpc: "2.0", method: "tools/list", id: "tools" }];
+  const response = await send(batch, "2025-03-26");
+  assert.equal(response.status, 200);
+  const [pong, invalid, discovery] = await response.json();
+  assert.deepEqual(pong, { jsonrpc: "2.0", id: 2, result: {} });
+  assert.equal(invalid.error.code, -32600);
+  assert.equal(discovery.id, "tools");
+  assert.equal(discovery.result.tools.length, 9);
+  const accepted = await send([notification, notification]);
+  assert.equal(accepted.status, 202);
+  assert.equal(await accepted.text(), "");
+  assert.equal((await send([], "2025-03-26")).status, 400);
+  assert.equal((await send([ping], "2025-06-18")).status, 400);
+  sqlite.close();
+});

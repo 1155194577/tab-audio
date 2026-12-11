@@ -121,8 +121,8 @@ async function readPayload(request) {
 
 const reply = (body, status = 200, headers) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
-const rpcError = (id, code, message, status) => reply({ jsonrpc: "2.0", id, error: { code, message } }, status);
-const success = (id, result) => reply({ jsonrpc: "2.0", id, result });
+const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
+const success = (id, result) => ({ jsonrpc: "2.0", id, result });
 
 export async function handleMcp(request, env, origin) {
   if (request.headers.has("Origin") && request.headers.get("Origin") !== origin) return reply({ error: "Origin not allowed" }, 403);
@@ -138,14 +138,31 @@ export async function handleMcp(request, env, origin) {
   try {
     message = await readPayload(request);
   } catch (error) {
-    return error instanceof VoiceError ? reply({ error: error.message }, 413) : rpcError(null, -32700, "Parse error", 400);
+    return error instanceof VoiceError ? reply({ error: error.message }, 413) : reply(rpcError(null, -32700, "Parse error"), 400);
   }
+  if (Array.isArray(message)) {
+    if ((version !== null && version !== "2025-03-26") || message.length === 0 || message.length > 32) {
+      return reply(rpcError(null, -32600, "JSON-RPC batches of 1–32 messages require MCP 2025-03-26."), 400);
+    }
+    const responses = [];
+    for (const item of message) {
+      const response = await dispatch(item, env, account, origin);
+      if (response) responses.push(response);
+    }
+    return responses.length ? reply(responses) : new Response(null, { status: 202 });
+  }
+  const response = await dispatch(message, env, account, origin);
+  if (!response) return new Response(null, { status: 202 });
+  return reply(response, response.error?.code === -32600 ? 400 : 200);
+}
+
+async function dispatch(message, env, account, origin) {
   if (!record(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string" ||
       ("id" in message && typeof message.id !== "string" && !Number.isInteger(message.id))) {
-    return rpcError(null, -32600, "Invalid Request", 400);
+    return rpcError(null, -32600, "Invalid Request");
   }
   const { id, method, params } = message;
-  if (id === undefined) return new Response(null, { status: 202 });
+  if (id === undefined) return null;
   if (params !== undefined && !record(params)) return rpcError(id, -32602, "Invalid params");
   switch (method) {
     case "initialize":
