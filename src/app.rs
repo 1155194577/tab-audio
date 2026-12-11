@@ -2336,11 +2336,26 @@ impl Editor {
 
     fn waveform(&mut self, ui: &mut Ui, position: f64) {
         let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 69.0), Sense::click());
+            ui.allocate_exact_size(vec2(ui.available_width(), 69.0), Sense::click_and_drag());
+        let response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        let duration = self.timeline_audio().duration();
+        let primary = egui::PointerButton::Primary;
+        let position = if rect.width() > 0.0
+            && (response.clicked_by(primary)
+                || (response.dragged_by(primary) && response.drag_delta().x != 0.0)
+                || response.drag_stopped_by(primary))
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let time = f64::from(((at.x - rect.left()) / rect.width()).clamp(0.0, 1.0)) * duration;
+            self.seek_playhead(time);
+            time
+        } else {
+            position
+        };
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 7.0, BG);
         let dx = rect.width() / self.peaks.len() as f32;
-        let duration = self.timeline_audio().duration().max(0.001);
+        let duration = duration.max(0.001);
         let mid = rect.center().y;
         let cuts = self.timeline_cuts(false);
         let focus = self.session.focus.map(|i| {
@@ -2372,12 +2387,6 @@ impl Editor {
             [pos2(cursor, rect.top()), pos2(cursor, rect.bottom())],
             Stroke::new(1.5_f32, TEXT),
         );
-        if response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            let time = f64::from((at.x - rect.left()) / rect.width()) * duration;
-            self.seek_playhead(time);
-        }
     }
 
     fn transcript(
@@ -2977,6 +2986,59 @@ fn clock(seconds: f64) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_seeks_on_click_and_drag_through_release() {
+        let mut editor = editor_with_wrapped_transcript();
+        let ctx = Context::default();
+        let mut render = |events| {
+            let mut rect = egui::Rect::NOTHING;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        rect = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(ui.available_width(), 69.0),
+                        );
+                        let position = editor.transport.lock().unwrap().position / 1_000.0;
+                        editor.waveform(ui, position);
+                    });
+                },
+            );
+            (rect, editor.transport.lock().unwrap().position)
+        };
+        let (rect, _) = render(vec![]);
+        let point = |fraction| pos2(rect.left() + rect.width() * fraction, rect.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let center = point(0.5);
+        render(vec![
+            egui::Event::PointerMoved(center),
+            button(center, true),
+        ]);
+        assert_eq!(render(vec![button(center, false)]).1, 1_500.0);
+
+        render(vec![button(center, true)]);
+        let moved = point(0.75);
+        assert_eq!(render(vec![egui::Event::PointerMoved(moved)]).1, 2_250.0);
+        let outside = point(1.1);
+        assert_eq!(
+            render(vec![
+                egui::Event::PointerMoved(outside),
+                button(outside, false),
+            ])
+            .1,
+            3_000.0
+        );
+    }
 
     #[test]
     fn transcript_dispatches_plain_clicks_for_playback_but_not_shift_clicks() {
