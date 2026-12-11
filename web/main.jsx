@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
+import { retainModifyDraft } from "./modify.js";
 import { editorShortcut, transcriptText, typingShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
 
@@ -50,7 +51,9 @@ function App({ engine, startupError }) {
   const workspace = useRef(null);
   const sourceButton = useRef(null);
   const refresh = useCallback(() => {
-    setSession(JSON.parse(engine.snapshot()));
+    const next = JSON.parse(engine.snapshot());
+    setSession(next);
+    setModify((draft) => retainModifyDraft(draft, next));
     setTransport(engine.transport());
   }, [engine]);
 
@@ -303,7 +306,7 @@ function App({ engine, startupError }) {
             <Transcript session={session} transport={playback} root={transcript}
               onType={typeText} onDecideTyping={decideTyping}
               completion={(value) => engine.completion(value)}
-              modify={modify} onModifyChange={(goal) => setModify((draft) => ({ ...draft, goal }))}
+              modify={modify} onModifyChange={(goal) => setModify((draft) => draft && { ...draft, goal })}
               onModifyClose={() => setModify(null)} onModifySubmit={() => {
                 const error = engine.rewrite(modify.start, modify.end, modify.goal);
                 setModify(error ? { ...modify, error } : null);
@@ -333,14 +336,17 @@ function App({ engine, startupError }) {
         <MenuItem onClick={() => {
           flushSync(() => {
             setRewrite(null);
-            setModify({ ...session.selection, goal: "" });
+            if (session.selection) {
+              setModify({ ...session.selection, words: session.words, goal: "" });
+            }
           });
           transcript.current.querySelector("[data-modify-input]")?.focus({ preventScroll: true });
         }}>Modify</MenuItem>
         <MenuItem onClick={() => {
           setRewrite(null);
+          if (!session.selection) return;
           const error = engine.rewrite(session.selection.start, session.selection.end);
-          if (error) setModify({ ...session.selection, goal: "", error });
+          if (error) setModify({ ...session.selection, words: session.words, goal: "", error });
           else transcript.current.focus({ preventScroll: true });
           refresh();
         }}>Review</MenuItem>
