@@ -185,6 +185,8 @@ mod platform {
         fn left(this: &DecodedAudio) -> Float32Array;
         #[wasm_bindgen(method, getter)]
         fn right(this: &DecodedAudio) -> Option<Float32Array>;
+        #[wasm_bindgen(method, getter)]
+        fn wav(this: &DecodedAudio) -> Option<js_sys::Uint8Array>;
     }
 
     impl Recorder {
@@ -198,6 +200,11 @@ mod platform {
             return Ok(Event::Cancelled);
         }
         let source: DecodedAudio = value.unchecked_into();
+        if let Some(bytes) = source.wav() {
+            let audio = Audio::read(std::io::Cursor::new(bytes.to_vec()))
+                .map_err(|error| format!("Could not decode this WAV: {error}"))?;
+            return Take::new(audio, source.name()).map(Event::Ready);
+        }
         let left = source.left().to_vec();
         let (channels, frames) = match source.right() {
             Some(right) => (
