@@ -1,4 +1,4 @@
-import { Box, Button, Card, CardContent, Chip, Divider, IconButton, Paper, Slider, Stack, Tooltip, Typography, useTheme } from "@mui/material";
+import { Box, Button, Card, CardContent, Chip, Divider, IconButton, Paper, Slider, Stack, TextField, Tooltip, Typography, useTheme } from "@mui/material";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
 import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
@@ -19,16 +19,16 @@ const includesTime = (cut, time) => cut && cut.start <= time && time < cut.end;
 const overlapsWord = (cut, word) => cut && cut.start < word.end && word.start < cut.end;
 
 export function Transport({ session, transport, onSeek, onCommand }) {
-  const { duration, peaks, suggestions, focus, cuts, playbackAvailable } = session;
+  const { duration, peaks, suggestions, focus, cuts, waveformCuts, playbackAvailable } = session;
   const { position, playing, previewWord } = transport;
   const theme = useTheme();
-  const current = suggestions[focus]?.cut;
+  const current = suggestions[focus]?.timelineCuts ?? [];
   const max = Math.max(duration, 0.001);
   const bars = peaks.map((peak, i) => {
     const time = i / peaks.length * max;
     const height = Math.max(2, Math.sqrt(peak) * 40);
-    const color = cuts.some((c) => includesTime(c, time)) ? theme.palette.success.main
-      : includesTime(current, time) ? theme.palette.primary.main
+    const color = waveformCuts.some((c) => includesTime(c, time)) ? theme.palette.success.main
+      : current.some((c) => includesTime(c, time)) ? theme.palette.primary.main
         : alpha(theme.palette.primary.main, 0.46);
     return <line key={i} x1={i + 0.5} x2={i + 0.5} y1={50 - height} y2={50 + height}
       stroke={color} strokeWidth="2.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />;
@@ -79,8 +79,8 @@ export function Transport({ session, transport, onSeek, onCommand }) {
   );
 }
 
-export function Transcript({ session, transport, root, onPlaceWord, onDragState, onFocusSuggestion, onCommand, onAgent }) {
-  const { words, removed, cutWords, selection, suggestions, focus } = session;
+export function Transcript({ session, transport, root, onPlaceWord, onDragState, onFocusSuggestion, onCommand, onAgent, onType, onDecideTyping }) {
+  const { words, removed, cutWords, pendingWords, draft, typingReview, selection, suggestions, focus } = session;
   const { auditioning, caret, playingWord, position } = transport;
   const pointer = useRef(null);
   const visible = words.flatMap((_, index) => removed[index] ? [] : [index]);
@@ -97,6 +97,14 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     if (rect.top < view.top) region.scrollTop -= view.top - rect.top;
     else if (rect.bottom > view.bottom) region.scrollTop += rect.bottom - view.bottom;
   }, [revealIndex, root]);
+  const draftAfter = draft?.range.start === draft?.range.end && draft?.trailing;
+  const draftIndex = draft && (draftAfter
+    ? visible.findLast((i) => i < draft.range.start)
+    : visible.find((i) => i >= draft.range.start));
+  const draftField = draft && <Box component="span" sx={{ display: "inline-flex", verticalAlign: "middle", mx: 0.5 }}>
+    <TextField autoFocus size="small" value={draft.text} onChange={(event) => onType(event.target.value)}
+      placeholder="Delete selected words" slotProps={{ htmlInput: { "aria-label": "Transcript edit" } }} />
+  </Box>;
 
   const gapTags = new Map();
   suggestions.forEach((item, index) => {
@@ -119,6 +127,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     return { index: Number(el.dataset.word), after: x > (rect.left + rect.right) / 2 };
   };
   const pointerDown = (event) => {
+    if (draft) return;
     const word = atWord(event.target, event.clientX);
     if (!word || event.button !== 0 || pointer.current) return;
     const touch = event.pointerType === "touch";
@@ -181,12 +190,17 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
             <Tooltip title="Undo"><IconButton size="small" aria-label="Undo" onClick={() => onCommand("undo")}><UndoRoundedIcon /></IconButton></Tooltip>
             <Tooltip title="Redo"><IconButton size="small" aria-label="Redo" onClick={() => onCommand("redo")}><RedoRoundedIcon /></IconButton></Tooltip>
+            {words.length > 0 && <Button size="small" disabled={!!draft} onClick={() => onType("")}>Edit text</Button>}
             <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />} onClick={onAgent}>Ask agent</Button>
           </Stack>
         </Stack>
         {visible.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
-          Click a word to seek. Select words, then press Delete to cut.
+          Click a word to seek. Type or paste to edit, or press Delete to propose a cut.
         </Typography>}
+        {(draft || typingReview) && <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
+          <Button size="small" variant="contained" onClick={() => onDecideTyping("applyTyping")}>Apply edit · Tab</Button>
+          <Button size="small" onClick={() => onDecideTyping("skipTyping")}>Skip edit · Esc</Button>
+        </Stack>}
         <Divider sx={{ mt: visible.length === 0 ? 2 : 0 }} />
         <Box ref={root} tabIndex={0} aria-label="Transcript editor" role="group"
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
@@ -203,19 +217,24 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
             <Typography key={paragraph} component="p" sx={{ fontSize: { xs: 17, sm: 20 }, lineHeight: 1.9, my: 1 }}>
               {entries.map(([word, index]) => {
                 const selected = selection && selection.start <= index && index < selection.end;
-                const marker = !selection && caretIndex === index;
+                const marker = !draft && !selection && caretIndex === index;
                 const spoken = playingWord === index;
-                const pending = suggestions.findIndex((item) => item.decision === "pending" && overlapsWord(item.cut, word));
+                const pending = suggestions.findIndex((item) => item.decision === "pending" &&
+                  item.timelineCuts.some((cut) => overlapsWord(cut, word)));
                 const ghost = pending !== -1;
                 const focused = ghost && pending === focus;
                 const cut = cutWords[index];
+                const infill = pendingWords[index];
+                const replacing = draft && draft.range.start <= index && index < draft.range.end;
                 const decoration = [
-                  (cut || ghost) && "line-through",
-                  auditioning && includesTime(word, position) && "underline",
+                  (cut || ghost || replacing) && "line-through",
+                  (infill || (auditioning && includesTime(word, position))) && "underline",
                 ].filter(Boolean).join(" ") || "none";
                 return (
                   <Box component="span" key={index} sx={{ whiteSpace: "normal" }}>
+                    {draftIndex === index && !draftAfter && draftField}
                     {!removed[index] && <><Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
+                      title={infill ? "Pending infill · omitted from WAV export" : undefined}
                       data-caret={marker ? (caretAfter ? "after" : "before") : undefined} sx={(theme) => ({
                       position: "relative", display: "inline-block", cursor: "text", px: 0.2,
                       borderRadius: 0.25,
@@ -223,12 +242,14 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
                       bgcolor: spoken ? "success.main" : selected || focused ? alpha(theme.palette.primary.main, selected ? 0.28 : 0.16) : "transparent",
                       opacity: cut && !spoken ? 0.62 : 1,
                       textDecoration: decoration,
+                      ...(infill && { textDecorationColor: theme.palette.warning.main }),
                       "&:hover": { bgcolor: spoken ? "success.main" : alpha(theme.palette.primary.main, 0.18) },
                       ...(marker && { "&::after": {
                         content: '""', position: "absolute", top: "18%", bottom: "18%",
                         [caretAfter ? "right" : "left"]: -1, width: "2px", bgcolor: "primary.main",
                       } }),
                     })}>{word.text}</Box>{" "}</>}
+                    {draftIndex === index && draftAfter && draftField}
                     {(gapTags.get(index) ?? []).map(([item, id]) => (
                       <Chip key={id} size="small" component={item.decision === "pending" ? "button" : "span"}
                         onClick={item.decision === "pending" ? () => onFocusSuggestion(id) : undefined}
@@ -241,6 +262,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
               })}
             </Typography>
           ))}
+          {draftIndex == null && draftField}
         </Box>
       </CardContent>
     </Card>
@@ -288,7 +310,7 @@ export function Suggestions({ session, onCommand, mac }) {
           <Stack spacing={1.1} sx={{ mt: 1.25 }}>
             {[
               ["Space", "Play / pause"], ["Shift + arrows", "Select words"],
-              ["Delete", "Cut words"], [mac ? "⌘ + Z" : "Ctrl + Z", "Undo"],
+              ["Delete", "Propose a cut"], [mac ? "⌘ + Z" : "Ctrl + Z", "Undo"],
               [mac ? "⌘ + S" : "Ctrl + S", "Save edits"],
               [mac ? "⌘ + I" : "Ctrl + I", "Ask agent"], ["F6", "Focus app controls"],
             ].map(([key, label]) => (

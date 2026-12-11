@@ -1022,13 +1022,15 @@ impl Editor {
             .get_or_insert_with(|| (index, crate::web::speak(&span.text)));
         match result.try_recv() {
             Err(mpsc::TryRecvError::Empty) => {
-                self.reveal_caret |= self.cursor.follow(
-                    transcript::CaretWord {
-                        index: word,
-                        after: false,
-                    },
-                    self.transcript_words.len(),
-                );
+                if !self.drag_selecting && self.typing.is_none() {
+                    self.reveal_caret |= self.cursor.follow(
+                        transcript::CaretWord {
+                            index: word,
+                            after: false,
+                        },
+                        self.transcript_words.len(),
+                    );
+                }
                 ctx.request_repaint_after(Duration::from_millis(24));
                 Some(word)
             }

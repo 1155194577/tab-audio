@@ -13,7 +13,7 @@ import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
-import { editorShortcut } from "./shortcuts.js";
+import { editorShortcut, transcriptText, typingShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -40,6 +40,7 @@ function App({ engine, startupError }) {
   const playback = useMemo(() => transport && JSON.parse(transport), [transport]);
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
+  const [planError, setPlanError] = useState(null);
   const transcript = useRef(null);
   const workspace = useRef(null);
   const sourceButton = useRef(null);
@@ -91,28 +92,57 @@ function App({ engine, startupError }) {
   const reviewing = !recording && session?.focus != null;
   const prompting = goal !== null;
   useEffect(() => {
+    if (!prompting) setPlanError(null);
+  }, [prompting]);
+  const drafting = session?.draft != null;
+  const reviewingTyping = session?.typingReview;
+  const hasTranscript = !!session?.words.length;
+  const typeText = useCallback((value) => {
+    engine.type_text(value);
+    refresh();
+  }, [engine, refresh]);
+  const decideTyping = useCallback((action) => {
+    transcript.current.focus({ preventScroll: true });
+    command(action);
+  }, [command]);
+  useEffect(() => {
     if (!engine) return;
     const onKey = (event) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || (event.target instanceof Node && !event.target.isConnected)) return;
       const action = editorShortcut(event, reviewing, mac);
       if (action === "save") {
         event.preventDefault();
         if (!event.repeat) command(action);
         return;
       }
+      const targets = [document.body, transcript.current, workspace.current];
+      const typingAction = !prompting && !menu && typingShortcut(event,
+        drafting && transcript.current.contains(event.target), !recording && reviewingTyping && targets.includes(event.target));
+      if (typingAction) {
+        event.preventDefault();
+        if (!event.repeat) decideTyping(typingAction);
+        return;
+      }
+      if (drafting && targets.includes(event.target)) return;
+      if (drafting && transcript.current.contains(event.target)) return;
       if (action === "agent" && !menu) {
         event.preventDefault();
         setGoal((previous) => previous === null ? "" : null);
         return;
       }
       if (prompting || menu) return;
-      const targets = [document.body, transcript.current, workspace.current];
       if (action === "controls" && sourceButton.current && !sourceButton.current.disabled) {
         event.preventDefault();
         sourceButton.current.focus();
         return;
       }
       if (!targets.includes(event.target) || action === "controls") return;
+      const text = hasTranscript && transcriptText(event);
+      if (text) {
+        event.preventDefault();
+        typeText(text);
+        return;
+      }
       if (event.repeat && (event.key === " " || (event.key === "Tab" && reviewing))) {
         event.preventDefault();
       }
@@ -134,9 +164,22 @@ function App({ engine, startupError }) {
         command(action);
       }
     };
+    const onPaste = (event) => {
+      if (!hasTranscript || drafting || prompting || menu ||
+          ![document.body, transcript.current, workspace.current].includes(event.target)) return;
+      const text = event.clipboardData?.getData("text/plain");
+      if (!text?.trim()) return;
+      event.preventDefault();
+      typeText(text);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [engine, reviewing, prompting, menu, command, refresh]);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("paste", onPaste);
+    };
+  }, [engine, reviewing, prompting, menu, command, refresh, drafting, recording, reviewingTyping,
+    hasTranscript, typeText, decideTyping]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
@@ -222,6 +265,7 @@ function App({ engine, startupError }) {
           }} />
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) 300px" }, gap: 2.5, alignItems: "start" }}>
             <Transcript session={session} transport={playback} root={transcript}
+              onType={typeText} onDecideTyping={decideTyping}
               onCommand={command} onAgent={() => setGoal("")} onDragState={(dragging) => engine.set_dragging(dragging)}
               onPlaceWord={(...args) => {
                 engine.place_word(...args);
@@ -233,7 +277,7 @@ function App({ engine, startupError }) {
               }} />
             <Suggestions session={session} onCommand={command} mac={mac} />
           </Box>
-          <Typography variant="body2" color="text.secondary" role="status">{session.status}</Typography>
+          <Typography variant="body2" color="text.secondary" role="status">{playback.status}</Typography>
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>
@@ -241,9 +285,10 @@ function App({ engine, startupError }) {
         <Box component="form" onSubmit={(event) => {
           event.preventDefault();
           if (!goal?.trim()) return;
-          engine.plan(goal);
+          const error = engine.plan(goal);
+          setPlanError(error ?? null);
           refresh();
-          setGoal(null);
+          if (!error) setGoal(null);
         }}>
           <DialogTitle id="agent-title"><Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <AutoAwesomeIcon color="primary" /><span>Plan edits with the agent</span>
@@ -254,6 +299,7 @@ function App({ engine, startupError }) {
               you decide which suggestions to apply.
             </DialogContentText>
             <TextField fullWidth autoFocus label="Editing goal" placeholder="Remove filler words and tighten long pauses"
+              error={!!planError} helperText={planError}
               value={goal ?? ""} onChange={(event) => setGoal(event.target.value)} />
           </DialogContent>
           <DialogActions>

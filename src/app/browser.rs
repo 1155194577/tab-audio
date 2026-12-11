@@ -46,16 +46,25 @@ impl BrowserEditor {
             save::State::Failed(error) => ("failed", Some(error.as_str())),
         };
         let cuts = e.cuts();
+        let waveform_cuts = e.timeline_cuts(false);
         let removed: Vec<_> = e
-            .words
+            .transcript_words
             .iter()
-            .map(|word| transcript::is_removed(word, &cuts))
+            .map(|word| transcript::is_removed(word, &waveform_cuts))
             .collect();
         let cut_words: Vec<_> = e
-            .words
+            .transcript_words
             .iter()
-            .map(|word| transcript::is_cut(word, &cuts))
+            .map(|word| transcript::is_cut(word, &waveform_cuts))
             .collect();
+        let pending_words: Vec<_> = e
+            .transcript_words
+            .iter()
+            .map(|word| e.pending_span(word).is_some())
+            .collect();
+        let draft = e.typing.as_ref().map(|typing| {
+            json!({ "range": typing.visible, "trailing": typing.trailing, "text": typing.text })
+        });
         let suggestions: Vec<_> = e
             .suggestions
             .iter()
@@ -69,9 +78,14 @@ impl BrowserEditor {
                     "kind": if agent.is_some() { Kind::Agent } else { s.kind },
                     "label": if agent.is_some() { Kind::Agent.label() } else { s.kind.label() },
                     "cut": e.display_cut(s.cut),
+                    "timelineCuts": e.timeline.as_ref().map_or_else(
+                        || vec![e.display_cut(s.cut)],
+                        |timeline| timeline.cuts(&e.audio, &[s.cut], false),
+                    ),
                     "reason": reason,
                     "warning": agent.and_then(|edit| edit.warning),
-                    "gapAfter": (0..e.words.len()).find(|&i| gap_tag_after(&e.words, i, s)),
+                    "gapAfter": e.transcript_sources.iter().position(|source|
+                        source.is_some_and(|i| gap_tag_after(&e.words, i, s))),
                     "decision": match decision {
                         Decision::Pending => "pending",
                         Decision::Accepted => "accepted",
@@ -81,10 +95,12 @@ impl BrowserEditor {
             })
             .collect();
         json!({
-            "title": e.title, "duration": e.audio.duration(), "words": e.words,
+            "title": e.title, "duration": e.timeline_audio().duration(), "words": e.transcript_words,
             "removed": removed, "cutWords": cut_words, "cuts": cuts, "peaks": e.peaks,
+            "waveformCuts": waveform_cuts, "pendingWords": pending_words, "draft": draft,
+            "typingReview": e.typing_focus.is_some(),
             "suggestions": suggestions, "focus": e.session.focus,
-            "selection": e.cursor.selection(), "status": e.status,
+            "selection": e.cursor.selection(),
             "source": source, "sourceMessage": source_message, "sourceError": e.source_error,
             "saveState": save_state, "canSave": e.save.can_save(), "saveError": save_error,
             "playbackAvailable": e.playback_available(), "feedbackError": e.feedback.error,
@@ -94,13 +110,14 @@ impl BrowserEditor {
 
     pub fn transport(&mut self) -> String {
         let e = &mut self.editor;
-        let playback_word = if self.dragging {
+        let playback_word = if self.dragging || e.typing.is_some() {
             e.playback_target()
                 .and_then(|word| (!word.after).then_some(word.index))
         } else {
             e.follow_playback()
         };
-        let caret = e.cursor.target(e.words.len()).map(|word| {
+        let speech_word = e.poll_speech(&self.ctx);
+        let caret = e.cursor.target(e.transcript_words.len()).map(|word| {
             json!({
                 "index": word.index, "after": word.after,
             })
@@ -110,12 +127,13 @@ impl BrowserEditor {
         let preview_word = t.scrub.as_ref().map(|scrub| scrub.word);
         let auditioning = t.stop.is_some();
         json!({
-            "position": e.audio.time(position as usize),
+            "position": e.timeline_audio().time(position as usize),
             "playing": t.playing,
             "auditioning": auditioning,
             "previewWord": preview_word,
-            "playingWord": preview_word.or(playback_word.filter(|_| t.playing && !auditioning)),
+            "playingWord": speech_word.or(preview_word).or(playback_word.filter(|_| t.playing && !auditioning)),
             "caret": caret,
+            "status": e.status,
         })
         .to_string()
     }
@@ -127,8 +145,14 @@ impl BrowserEditor {
             "record" => e.change_source(&self.ctx, AudioAction::Start),
             "stopRecording" => e.change_source(&self.ctx, AudioAction::Finish),
             "play" => e.toggle(),
-            "apply" => e.decide(Decision::Accepted),
-            "skip" => e.decide(Decision::Skipped),
+            "apply" => e.decide_suggestion(Decision::Accepted),
+            "skip" => e.decide_suggestion(Decision::Skipped),
+            "applyTyping" => {
+                e.decide_typing(Decision::Accepted);
+            }
+            "skipTyping" => {
+                e.decide_typing(Decision::Skipped);
+            }
             "previous" => e.previous_suggestion(),
             "undo" => e.history(false),
             "redo" => e.history(true),
@@ -141,11 +165,20 @@ impl BrowserEditor {
             "exportDataset" => e.export_dataset(),
             _ => {}
         }
-        if matches!(
-            action,
-            "apply" | "undo" | "redo" | "delete" | "backspace" | "cut"
-        ) {
-            e.cursor.align_to_visible_word(&e.words, &e.cuts());
+        if matches!(action, "apply" | "applyTyping" | "undo" | "redo") {
+            e.cursor
+                .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
+        }
+    }
+
+    pub fn type_text(&mut self, text: String) {
+        let e = &mut self.editor;
+        if let Some(draft) = &mut e.typing {
+            draft.text = text;
+        } else {
+            e.cursor
+                .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
+            e.begin_typing(text);
         }
     }
 
@@ -163,14 +196,15 @@ impl BrowserEditor {
 
     pub fn set_dragging(&mut self, dragging: bool) {
         self.dragging = dragging;
+        self.editor.drag_selecting = dragging;
     }
 
     pub fn place_word(&mut self, index: usize, after: bool, extend: bool, seek: bool) {
         let e = &mut self.editor;
-        let Some(word) = e.words.get(index) else {
+        let Some(word) = e.transcript_words.get(index) else {
             return;
         };
-        e.token_anchor = Some(word.start);
+        e.token_anchor = e.transcript_sources[index].map(|source| e.words[source].start);
         e.token_selection = None;
         e.cursor
             .place_with_affinity(index + usize::from(after), extend, after);
@@ -214,10 +248,11 @@ impl BrowserEditor {
         }
     }
 
-    pub fn plan(&mut self, goal: String) {
+    pub fn plan(&mut self, goal: String) -> Option<String> {
         if !goal.trim().is_empty() {
             self.editor.prompt = Some(goal);
             self.editor.submit_agent();
         }
+        self.editor.prompt_error.map(str::to_owned)
     }
 }
