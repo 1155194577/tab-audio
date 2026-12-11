@@ -20,7 +20,7 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 | Tab / Esc | Apply / skip the current suggestion |
 | Shift + Tab | Return to the previous pending suggestion |
 | Space | Play/pause the edited audio. The transcript follows and highlights the playing word without clearing a selection. |
-| Click a word | Place the word caret and seek |
+| Click a word | Place the word caret and play just that word |
 | Click the waveform | Seek in source time |
 | Drag, Shift + click, or Shift + arrows | Select words (Shift + click also selects token frames on desktop) |
 | Arrows | Move the caret by word or row. The landing word is highlighted while it plays; arrows skip cut words. The playhead stays at the caret for Space to resume. |

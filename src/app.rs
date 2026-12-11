@@ -1480,6 +1480,29 @@ impl Editor {
         })
     }
 
+    fn try_scrub_word(&mut self, target: transcript::CaretWord, cuts: &[Cut]) -> bool {
+        if !self.can_preview() || !self.ensure_playback() {
+            return false;
+        }
+        let word = &self.transcript_words[target.index];
+        let time = if target.after { word.end } else { word.start };
+        let pending = self.pending_span(word);
+        let preview = (pending.is_none() && !transcript::is_removed(word, cuts)).then_some((
+            target.index,
+            Cut {
+                start: word.start,
+                end: word.end,
+            },
+        ));
+        let mut t = self.transport.lock().unwrap();
+        t.scrub_word(self.timeline_audio(), time, preview);
+        #[cfg(target_arch = "wasm32")]
+        {
+            t.speech = pending;
+        }
+        true
+    }
+
     fn move_caret(&mut self, key: Key, extend: bool, jump: bool) {
         self.token_selection = None;
         let cuts = self.timeline_cuts(false);
@@ -1499,41 +1522,22 @@ impl Editor {
             key,
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
         ) && let Some(target) = self.cursor.target(self.transcript_words.len())
-            && self.can_preview()
-            && self.ensure_playback()
+            && self.try_scrub_word(target, &cuts)
+        {
+            return;
+        }
+        let mut t = self.transport.lock().unwrap();
+        t.scrub = None;
+        if matches!(key, Key::Home | Key::End)
+            && !extend
+            && t.playing
+            && t.stop.is_none()
+            && let Some(target) = self.cursor.target(self.transcript_words.len())
         {
             let word = &self.transcript_words[target.index];
             let time = if target.after { word.end } else { word.start };
-            let pending = self.pending_span(word);
-            let preview = (pending.is_none() && !transcript::is_removed(word, &cuts)).then_some((
-                target.index,
-                Cut {
-                    start: word.start,
-                    end: word.end,
-                },
-            ));
-            self.transport
-                .lock()
-                .unwrap()
-                .scrub_word(self.timeline_audio(), time, preview);
-            #[cfg(target_arch = "wasm32")]
-            {
-                self.transport.lock().unwrap().speech = pending;
-            }
-        } else {
-            let mut t = self.transport.lock().unwrap();
-            t.scrub = None;
-            if matches!(key, Key::Home | Key::End)
-                && !extend
-                && t.playing
-                && t.stop.is_none()
-                && let Some(target) = self.cursor.target(self.transcript_words.len())
-            {
-                let word = &self.transcript_words[target.index];
-                let time = if target.after { word.end } else { word.start };
-                t.position = self.timeline_audio().at(time) as f64;
-                t.last_played = None;
-            }
+            t.position = self.timeline_audio().at(time) as f64;
+            t.last_played = None;
         }
     }
 
@@ -2213,7 +2217,7 @@ impl Editor {
         audition_position: Option<f64>,
         playing_word: Option<usize>,
         height: f32,
-    ) {
+    ) -> Option<usize> {
         let mut typing = self.typing.take();
         let cuts = self.timeline_cuts(false);
         let mut last = None;
@@ -2457,13 +2461,14 @@ impl Editor {
             self.token_selection = None;
             self.cursor
                 .place_with_affinity(i + usize::from(after), shift, after);
-            if !shift {
-                self.seek(self.transcript_words[i].start);
-            } else {
-                self.transport.lock().unwrap().scrub = None;
-            }
             ui.ctx().request_repaint();
+            if shift {
+                self.transport.lock().unwrap().scrub = None;
+            } else {
+                return Some(i);
+            }
         }
+        None
     }
 
     fn inspector(&mut self, ui: &mut Ui) {
@@ -2694,7 +2699,7 @@ impl eframe::App for Editor {
                             .color(MUTED),
                         );
                         if preview_word.is_some() {
-                            ui.label(caption("ARROW PREVIEW", VIOLET));
+                            ui.label(caption("WORD PREVIEW", VIOLET));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let cuts = self.cuts().len();
@@ -2732,21 +2737,27 @@ impl eframe::App for Editor {
                             panel().show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 self.agent_prompt(ui);
-                                ui.label(caption("TRANSCRIPT  /  CLICK ANY WORD TO SEEK", MUTED));
+                                ui.label(caption("TRANSCRIPT  /  CLICK ANY WORD TO PLAY", MUTED));
                                 ui.add_space(16.0);
                                 if self.transcript_words.is_empty() && self.typing.is_none() {
                                     ui.label(
                                         RichText::new("No transcript for this audio.").color(MUTED),
                                     );
-                                } else {
-                                    self.transcript(
-                                        ui,
-                                        auditioning.then_some(position),
-                                        speech_word
-                                            .or(preview_word)
-                                            .or(playback_word.filter(|_| playing && !auditioning)),
-                                        (bottom - 65.0).max(70.0),
-                                    );
+                                } else if let Some(index) = self.transcript(
+                                    ui,
+                                    auditioning.then_some(position),
+                                    speech_word
+                                        .or(preview_word)
+                                        .or(playback_word.filter(|_| playing && !auditioning)),
+                                    (bottom - 65.0).max(70.0),
+                                ) && !self.try_scrub_word(
+                                    transcript::CaretWord {
+                                        index,
+                                        after: false,
+                                    },
+                                    &self.timeline_cuts(false),
+                                ) {
+                                    self.seek(self.transcript_words[index].start);
                                 }
                             });
                         },
@@ -2802,6 +2813,61 @@ fn clock(seconds: f64) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_dispatches_plain_clicks_for_playback_but_not_shift_clicks() {
+        let mut editor = editor_with_wrapped_transcript();
+        let ctx = Context::default();
+        let render = |editor: &mut Editor, events, modifiers| {
+            let mut clicked_word = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        clicked_word = editor.transcript(ui, None, None, 200.0);
+                    });
+                },
+            );
+            clicked_word
+        };
+        assert_eq!(render(&mut editor, vec![], Modifiers::NONE), None);
+        for (index, shift, expected) in [(1, false, Some(1)), (1, false, Some(1)), (2, true, None)]
+        {
+            let rect = editor.word_rects[index].1;
+            let pos = pos2(rect.center().x + rect.width() / 4.0, rect.center().y);
+            let modifiers = Modifiers {
+                shift,
+                ..Modifiers::NONE
+            };
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            assert_eq!(
+                render(
+                    &mut editor,
+                    vec![egui::Event::PointerMoved(pos), button(true)],
+                    modifiers,
+                ),
+                None
+            );
+            assert_eq!(
+                render(&mut editor, vec![button(false)], modifiers),
+                expected
+            );
+            assert_eq!(
+                editor.cursor.target(editor.transcript_words.len()),
+                Some(transcript::CaretWord { index, after: true })
+            );
+        }
+        assert_eq!(editor.cursor.selection(), Some(2..3));
+    }
 
     #[test]
     fn shift_home_and_end_extend_selection_without_seeking_playback() {
