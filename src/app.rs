@@ -1827,16 +1827,25 @@ impl Editor {
                 Color32::from_rgb(39, 115, 156)
             },
         );
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            if snoozed { "Ⅱ" } else { "Tab ⇥" },
-            egui::FontId::proportional(11.0),
-            TEXT,
-        );
+        let painter = ui.painter();
+        let center = rect.center();
+        let stroke = Stroke::new(1.2_f32, TEXT);
         if snoozed {
+            for x in [-2.0, 2.0] {
+                painter.line_segment([center + vec2(x, -4.0), center + vec2(x, 4.0)], stroke);
+            }
             return badge.clicked().then_some(SuggestionAction::Resume);
         }
+        let label = painter.layout_no_wrap("Tab".into(), egui::FontId::proportional(11.0), TEXT);
+        let left = center.x - (label.size().x + 12.0) * 0.5;
+        let icon = pos2(left + label.size().x + 3.0, center.y);
+        let tip = icon + vec2(6.0, 0.0);
+        painter.galley(pos2(left, center.y - label.size().y * 0.5), label, TEXT);
+        painter.line_segment([icon, tip], stroke);
+        for y in [-2.5, 2.5] {
+            painter.line_segment([tip + vec2(-2.5, y), tip], stroke);
+        }
+        painter.line_segment([icon + vec2(9.0, -4.0), icon + vec2(9.0, 4.0)], stroke);
         let mut open = self.suggestion_menu == Some(index);
         if badge.clicked() {
             open = !open;
@@ -4103,6 +4112,32 @@ mod tests {
         editor.suggestion_visible = Some(0);
         editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
         assert_eq!(editor.session.decisions[0], Decision::Accepted);
+    }
+
+    #[test]
+    fn gutter_badge_paints_icons_without_font_glyphs() {
+        let mut editor = editor_with_wrapped_transcript();
+        let ctx = Context::default();
+        for (snoozed, strokes, text) in [(false, 4, vec!["Tab"]), (true, 2, vec![])] {
+            editor.suggestion_snoozed_until = snoozed.then_some(5.0);
+            let frame = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::hover());
+                    editor.suggestion_badge(ui, rect, 0);
+                });
+            });
+            let mut painted_text = Vec::new();
+            let mut line_count = 0;
+            for shape in &frame.shapes {
+                match &shape.shape {
+                    egui::Shape::Text(shape) => painted_text.push(shape.galley.text()),
+                    egui::Shape::LineSegment { .. } => line_count += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!(painted_text, text);
+            assert_eq!(line_count, strokes);
+        }
     }
 
     #[test]
