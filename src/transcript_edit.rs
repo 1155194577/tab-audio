@@ -19,6 +19,7 @@ pub struct Arrangement {
     pub pending: Vec<bool>,
     pub sources: Vec<Option<usize>>,
     pub deleted: usize,
+    pub cut_count: usize,
 }
 
 pub fn arrange(
@@ -136,6 +137,7 @@ pub fn arrange(
     }
     silence(&mut frames, pause * breaks, limit)?;
 
+    let deleted = kept.into_iter().filter(|keep| !keep).count();
     Ok(Arrangement {
         audio: Audio {
             frames,
@@ -145,7 +147,8 @@ pub fn arrange(
         words: arranged_words,
         pending,
         sources,
-        deleted: kept.into_iter().filter(|keep| !keep).count(),
+        deleted,
+        cut_count: cuts.len() + deleted,
     })
 }
 
@@ -228,6 +231,39 @@ mod tests {
     }
 
     #[test]
+    fn counts_an_accepted_cut_in_arranged_audio_without_counting_its_words_twice() {
+        let audio = Audio::mono(vec![1.; 40], 100);
+        let words = ["one", "two", "three", "four"].map(str::to_owned);
+        let words: Vec<_> = words
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| Word {
+                text,
+                start: audio.time(i * 10),
+                end: audio.time((i + 1) * 10),
+                paragraph: 0,
+            })
+            .collect();
+        let rendered = arrange(
+            &audio,
+            &words,
+            &[Cut {
+                start: 0.1,
+                end: 0.3,
+            }],
+            &[],
+            vec![
+                word("one", Some(0)),
+                Part::Break { newline: true },
+                word("four", Some(3)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rendered.deleted, 0);
+        assert_eq!(rendered.cut_count, 1);
+    }
+
+    #[test]
     fn renders_moves_deletions_repeated_clips_line_breaks_and_pending_words() {
         let audio = Audio::mono(
             [1.; 10]
@@ -262,6 +298,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rendered.deleted, 1);
+        assert_eq!(rendered.cut_count, 1);
         assert_eq!(rendered.pending, [false, false, true, false]);
         assert_eq!(rendered.sources, [Some(2), Some(0), None, Some(2)]);
         assert_eq!(selected_source_scope(&rendered.sources, 0..1), Ok(2..3));

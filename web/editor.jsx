@@ -15,7 +15,7 @@ export const clock = (time) => {
 const includesTime = (cut, time) => cut && cut.start <= time && time < cut.end;
 
 export function Transport({ session, transport, onSeek, onCommand }) {
-  const { duration, peaks, cuts, deletedWords, playbackAvailable } = session;
+  const { duration, peaks, cuts, cutCount, playbackAvailable } = session;
   const { position, playing, previewWord } = transport;
   const theme = useTheme();
   const max = Math.max(duration, 0.001);
@@ -50,7 +50,7 @@ export function Transport({ session, transport, onSeek, onCommand }) {
           </Typography>
           <Box sx={{ flexGrow: 1 }} />
           {previewWord !== null && <Chip size="small" label="Word preview" color="primary" />}
-          <Chip size="small" label={`${cuts.length + deletedWords} ${cuts.length + deletedWords === 1 ? "cut" : "cuts"}`} />
+          <Chip size="small" label={`${cutCount} ${cutCount === 1 ? "cut" : "cuts"}`} />
         </Stack>
         <Paper variant="outlined" sx={{ bgcolor: "background.default", borderRadius: 2, overflow: "hidden" }}>
           <Box component="svg" viewBox={`0 0 ${peaks.length} 100`} preserveAspectRatio="none" aria-hidden="true"

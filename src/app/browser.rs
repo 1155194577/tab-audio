@@ -9,6 +9,7 @@ pub struct BrowserEditor {
     preview_sources: Vec<Option<usize>>,
     pending_words: Vec<bool>,
     deleted_words: usize,
+    preview_cut_count: usize,
     source_revision: u32,
     ctx: Context,
     dragging: bool,
@@ -38,6 +39,7 @@ impl BrowserEditor {
             preview_sources: Vec::new(),
             pending_words: Vec::new(),
             deleted_words: 0,
+            preview_cut_count: 0,
             source_revision: 0,
             ctx,
             dragging: false,
@@ -54,6 +56,7 @@ impl BrowserEditor {
                 self.preview_sources.clear();
                 self.pending_words.clear();
                 self.deleted_words = 0;
+                self.preview_cut_count = 0;
                 self.source_revision += 1;
             }
         }
@@ -111,6 +114,10 @@ impl BrowserEditor {
             .collect();
         let p = self.preview.as_ref().unwrap_or(e);
         let cuts = p.timeline_cuts(false);
+        let cut_count = self
+            .preview
+            .as_ref()
+            .map_or(cuts.len(), |_| self.preview_cut_count);
         let removed: Vec<_> = p
             .transcript_words
             .iter()
@@ -132,7 +139,7 @@ impl BrowserEditor {
         );
         json!({
             "title": e.title, "duration": p.timeline_audio().duration(), "words": p.transcript_words,
-            "removed": removed, "cutWords": cut_words, "cuts": cuts, "peaks": p.peaks,
+            "removed": removed, "cutWords": cut_words, "cuts": cuts, "cutCount": cut_count, "peaks": p.peaks,
             "pendingWords": pending_words, "deletedWords": self.deleted_words,
             "sourceKey": e.save_key, "sourceRevision": self.source_revision,
             "editWords": edit_words, "sourceCuts": source_cuts, "hasTranscript": !e.words.is_empty(),
@@ -357,7 +364,7 @@ impl BrowserEditor {
     }
 
     pub fn set_transcript(&mut self, parts: Option<String>) -> Result<(), JsValue> {
-        let (preview, sources, pending, deleted) = if let Some(parts) = parts {
+        let (preview, sources, pending, deleted, cut_count) = if let Some(parts) = parts {
             let e = &self.editor;
             let parts = serde_json::from_str(&parts)
                 .map_err(|error| JsValue::from_str(&error.to_string()))?;
@@ -387,15 +394,22 @@ impl BrowserEditor {
                 e.title.clone(),
                 false,
             );
-            (Some(preview), sources, arranged.pending, arranged.deleted)
+            (
+                Some(preview),
+                sources,
+                arranged.pending,
+                arranged.deleted,
+                arranged.cut_count,
+            )
         } else {
-            (None, Vec::new(), Vec::new(), 0)
+            (None, Vec::new(), Vec::new(), 0, 0)
         };
         self.pause();
         self.preview = preview;
         self.preview_sources = sources;
         self.pending_words = pending;
         self.deleted_words = deleted;
+        self.preview_cut_count = cut_count;
         Ok(())
     }
 }
