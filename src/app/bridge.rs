@@ -486,6 +486,11 @@ impl UiEditor {
                 .map(|i| e.suggestions[i])
                 .collect();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !local_only {
+            e.run_agent(&self.ctx, request, false);
+            return None;
+        }
         match agent::run(request, local_only) {
             Ok(review) => {
                 e.apply_review(Ok(review));
