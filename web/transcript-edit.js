@@ -17,6 +17,20 @@ const wordKey = (text) => {
   return normalized.replace(/^[\p{P}]+|[\p{P}]+$/gu, "") || normalized;
 };
 
+function* spanGroups(spans) {
+  let group = [];
+  let end = 0;
+  for (const span of spans) {
+    if (group.length && span.start >= end) {
+      yield group;
+      group = [];
+    }
+    group.push(span);
+    end = Math.max(end, span.end);
+  }
+  if (group.length) yield group;
+}
+
 export function alignTranscript(words, text, reference = words) {
   const grouped = new Map();
   for (const { text } of [...words, ...reference]) {
@@ -30,30 +44,37 @@ export function alignTranscript(words, text, reference = words) {
     const span = { start, end: start + text.length };
     return /^[\r\n]/.test(text) ? { ...span, newline: true } : { ...span, text };
   });
+  const spans = [];
+  for (const [i, token] of tokens.entries()) {
+    const candidates = grouped.get(token.text);
+    if (!candidates) continue;
+    for (const candidate of candidates) {
+      const end = token.start + candidate.length;
+      if (!text.startsWith(candidate, token.start) || (end !== text.length && !/\s/.test(text[end]))) continue;
+      const priority = (candidate.includes("\n") ? 2 : 0) + (unspokenToken.test(token.text) ? 0 : 1);
+      spans.push({ i, start: token.start, end, text: candidate, priority });
+    }
+  }
+  spans.sort((a, b) => a.i - b.i || b.end - a.end);
+  const groups = [...spanGroups(spans)];
   const covered = new Uint8Array(tokens.length);
-  for (const leadingPunctuation of [true, false]) {
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
-      if (covered[i] || unspokenToken.test(token.text ?? "") !== leadingPunctuation) continue;
-      const candidates = grouped.get(token.text);
-      if (!candidates) continue;
-      let longest;
-      let next;
-      for (const candidate of candidates) {
-        const end = token.start + candidate.length;
-        if ((longest && candidate.length <= longest.length) || !text.startsWith(candidate, token.start) ||
-            (end !== text.length && !/\s/.test(text[end]))) continue;
-        let j = i + 1;
-        while (!covered[j] && tokens[j]?.start < end) j++;
-        if (tokens[j]?.start < end) continue;
-        longest = candidate;
-        next = j;
-      }
-      if (!longest) continue;
-      token.text = longest;
-      token.end = token.start + longest.length;
-      covered.fill(1, i + 1, next);
-      covered[i] = 2;
+  while (groups.length) {
+    const group = groups.pop();
+    let furthestEnd = 0;
+    let best;
+    for (const span of group) {
+      if (span.end <= furthestEnd) continue;
+      furthestEnd = span.end;
+      if (!best || span.priority < best.priority) best = span;
+    }
+    const { i, start, end, text } = best;
+    let next = i + 1;
+    while (tokens[next]?.start < end) next++;
+    tokens[i].text = text;
+    tokens[i].end = end;
+    covered.fill(1, i + 1, next);
+    for (const remaining of spanGroups(group.filter(span => span.end <= start || span.start >= end))) {
+      groups.push(remaining);
     }
   }
   const parts = tokens.filter((_, i) => covered[i] !== 1);
@@ -61,12 +82,53 @@ export function alignTranscript(words, text, reference = words) {
   const available = new Set(words.map((word) => word.source));
   const sourceKeys = reference.map((word) => wordKey(word.text));
   const targetKeys = target.map((token) => wordKey(token.text));
+  const sourceForms = new Map();
+  const targetCounts = new Map();
+  sourceKeys.forEach((key, i) => {
+    if (!sourceForms.has(key)) sourceForms.set(key, { indices: [], texts: new Set() });
+    const forms = sourceForms.get(key);
+    forms.indices.push(i);
+    forms.texts.add(reference[i].text);
+  });
+  for (const key of targetKeys) targetCounts.set(key, (targetCounts.get(key) ?? 0) + 1);
+  const preferredSources = new Map();
+  const neighbors = sourceKeys.map((key, i) => [i - 1, i + 1]);
+  for (let i = 1; i < sourceKeys.length; i++) {
+    if (sourceKeys[i] === sourceKeys[i - 1]) neighbors[i][0] = neighbors[i - 1][0];
+  }
+  for (let i = sourceKeys.length - 2; i >= 0; i--) {
+    if (sourceKeys[i] === sourceKeys[i + 1]) neighbors[i][1] = neighbors[i + 1][1];
+  }
+  targetKeys.forEach((key, i) => {
+    const candidates = sourceForms.get(key)?.indices;
+    if (targetCounts.get(key) !== 1 || !candidates || candidates.length < 2) return;
+    let bestScore = -1;
+    for (const j of candidates) {
+      const context = neighbors[j].filter((index, side) =>
+        sourceKeys[index] !== undefined && sourceKeys[index] === targetKeys[i + (side ? 1 : -1)]
+      ).length;
+      const score = 2 * context + Number(reference[j].text === target[i].text);
+      if (score <= bestScore) continue;
+      bestScore = score;
+      preferredSources.set(key, j);
+    }
+  });
   const used = new Set();
   const matched = new Set();
   let sourceIndex = 0;
   let targetIndex = 0;
   // Bound the diff cost for large replacements; unmatched tokens still reuse source clips.
-  const changes = diffArrays(sourceKeys, targetKeys, { maxEditLength: 1024 }) ?? [];
+  const changes = diffArrays(reference.map(({ text }, i) => ({ text, key: sourceKeys[i], index: i })),
+    target.map(({ text }, i) => ({ text, key: targetKeys[i] })), {
+      maxEditLength: 1024,
+      comparator: (source, target) => {
+        if (source.key !== target.key) return false;
+        const preferred = preferredSources.get(source.key);
+        if (preferred !== undefined) return source.index === preferred;
+        const forms = sourceForms.get(source.key);
+        return source.text === target.text || forms.indices.length <= targetCounts.get(target.key) || !forms.texts.has(target.text);
+      },
+    }) ?? [];
   for (const { count, added, removed } of changes) {
     if (added) targetIndex += count;
     else if (removed) sourceIndex += count;
