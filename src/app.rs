@@ -95,6 +95,13 @@ enum SuggestionAction {
     Feedback,
 }
 
+struct SuggestionFeedback {
+    proposal_id: u64,
+    edit: feedback::Edit,
+    note: String,
+    error: Option<String>,
+}
+
 fn sentence_range(words: &[Word], start: usize, end: usize) -> Range<usize> {
     let boundary = |word: &Word| {
         word.text
@@ -432,7 +439,7 @@ pub struct Editor {
     suggestion_snoozed_until: Option<f64>,
     suggestion_collapsed: bool,
     suggestion_menu: Option<usize>,
-    suggestion_feedback: Option<(usize, String, Option<String>)>,
+    suggestion_feedback: Option<SuggestionFeedback>,
     save: Save,
     save_key: String,
     feedback: Dataset,
@@ -1588,7 +1595,7 @@ impl Editor {
     }
 
     fn suggestion_feedback_prompt(&mut self, ctx: &Context) {
-        let Some((index, note, error)) = &mut self.suggestion_feedback else {
+        let Some(draft) = &mut self.suggestion_feedback else {
             return;
         };
         let mut open = true;
@@ -1600,11 +1607,11 @@ impl Editor {
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.label("Saved locally in the edit dataset.");
-                if let Some(error) = error.as_deref() {
+                if let Some(error) = &draft.error {
                     ui.label(RichText::new(error).color(REMOVAL));
                 }
                 ui.add(
-                    egui::TextEdit::multiline(note)
+                    egui::TextEdit::multiline(&mut draft.note)
                         .hint_text("What should this suggestion do differently?")
                         .desired_width(280.0)
                         .desired_rows(3)
@@ -1612,25 +1619,25 @@ impl Editor {
                 );
                 ui.horizontal(|ui| {
                     submit = ui
-                        .add_enabled(!note.trim().is_empty(), egui::Button::new("Save feedback"))
+                        .add_enabled(
+                            !draft.note.trim().is_empty(),
+                            egui::Button::new("Save feedback"),
+                        )
                         .clicked();
                 });
             });
         if submit {
-            let index = *index;
-            let note = note.trim().to_owned();
-            if self.session.decisions.get(index) == Some(&Decision::Pending)
-                && let Some((id, edit)) = self.suggestion_feedback_edit(index)
-            {
-                match self.feedback.note(id, edit, note) {
-                    Ok(()) => {
-                        self.suggestion_feedback = None;
-                        self.status = "Suggestion feedback recorded".into();
-                    }
-                    Err(error) => {
-                        self.suggestion_feedback.as_mut().unwrap().2 =
-                            Some(format!("Could not save feedback: {error}"))
-                    }
+            match self.feedback.note(
+                draft.proposal_id,
+                draft.edit.clone(),
+                draft.note.trim().to_owned(),
+            ) {
+                Ok(()) => {
+                    self.suggestion_feedback = None;
+                    self.status = "Suggestion feedback recorded".into();
+                }
+                Err(error) => {
+                    draft.error = Some(format!("Could not save feedback: {error}"));
                 }
             }
         } else if !open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -1767,7 +1774,16 @@ impl Editor {
             }
             SuggestionAction::Resume => {}
             SuggestionAction::Feedback => {
-                self.suggestion_feedback = Some((index, String::new(), None))
+                if self.suggestion_feedback.is_none()
+                    && let Some((proposal_id, edit)) = self.suggestion_feedback_edit(index)
+                {
+                    self.suggestion_feedback = Some(SuggestionFeedback {
+                        proposal_id,
+                        edit,
+                        note: String::new(),
+                        error: None,
+                    });
+                }
             }
         }
     }
@@ -4067,6 +4083,27 @@ mod tests {
         editor.suggestion_visible = Some(0);
         editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
         assert_eq!(editor.session.decisions[0], Decision::Accepted);
+    }
+
+    #[test]
+    fn feedback_keeps_original_proposal_after_accepting_or_reopening() {
+        let mut editor = editor_with_wrapped_transcript();
+        let ctx = Context::default();
+        editor.suggestions.push(Suggestion {
+            kind: Kind::Filler,
+            cut: Cut {
+                start: 0.25,
+                end: 0.75,
+            },
+        });
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(9);
+        editor.suggestion_action(SuggestionAction::Feedback, &ctx);
+        editor.decide_suggestion(Decision::Accepted, &ctx);
+        editor.history(false);
+        editor.detector_proposals[0] = 10;
+        editor.suggestion_action(SuggestionAction::Feedback, &ctx);
+        assert_eq!(editor.suggestion_feedback.as_ref().unwrap().proposal_id, 9);
     }
 
     #[test]
