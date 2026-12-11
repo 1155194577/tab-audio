@@ -1648,7 +1648,8 @@ impl Editor {
     fn suggestion_anchor(&self, mut s: Suggestion) -> Option<usize> {
         s.cut = self.display_cut(s.cut);
         let cuts = self.timeline_cuts(false);
-        self.transcript_sources
+        let anchor = self
+            .transcript_sources
             .iter()
             .enumerate()
             .position(|(n, source)| {
@@ -1657,7 +1658,20 @@ impl Editor {
                         gap_tag_after(&self.words, i, &s)
                             || transcript::is_cut(&self.words[i], &[s.cut])
                     })
-            })
+            });
+        anchor.or_else(|| {
+            let time = self.source_to_timeline(s.cut.start);
+            let visible = || {
+                self.transcript_words
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, word)| !transcript::is_removed(word, &cuts))
+            };
+            visible()
+                .find(|(_, word)| word.start >= time)
+                .or_else(|| visible().next_back())
+                .map(|(index, _)| index)
+        })
     }
 
     fn suggestion_preview(
@@ -2945,9 +2959,15 @@ impl Editor {
         let active = active.filter(|_| !self.suggestion_collapsed);
         let tail = active
             .and_then(|s| {
-                self.transcript_sources.iter().rposition(|source| {
-                    source.is_some_and(|i| transcript::is_cut(&self.words[i], &[s.cut]))
-                })
+                self.transcript_sources
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(n, source)| {
+                        (!transcript::is_removed(&self.transcript_words[n], &cuts)
+                            && source.is_some_and(|i| transcript::is_cut(&self.words[i], &[s.cut])))
+                        .then_some(n)
+                    })
             })
             .or(anchor);
         let mut suggestion_marker = None;
@@ -4104,6 +4124,38 @@ mod tests {
         editor.detector_proposals[0] = 10;
         editor.suggestion_action(SuggestionAction::Feedback, &ctx);
         assert_eq!(editor.suggestion_feedback.as_ref().unwrap().proposal_id, 9);
+    }
+
+    #[test]
+    fn pause_after_a_cut_jumps_to_the_next_visible_word_before_accepting() {
+        let mut editor = editor_with_wrapped_transcript();
+        let ctx = Context::default();
+        let pause = Suggestion {
+            kind: Kind::Pause,
+            cut: Cut {
+                start: 0.8,
+                end: 1.2,
+            },
+        };
+        editor.suggestions.push(pause);
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(0);
+        assert_eq!(editor.suggestion_anchor(pause), Some(0));
+        editor.session.add_manual(Cut {
+            start: 0.25,
+            end: 0.75,
+        });
+        editor.refresh_suggestion();
+        assert_eq!(editor.suggestion_anchor(pause), Some(1));
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        assert_eq!(editor.cursor.caret, 1);
+        assert_eq!(editor.session.decisions[0], Decision::Pending);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| editor.transcript(ui, None, None, 300.0));
+        });
+        assert_eq!(editor.suggestion_visible, Some(0));
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        assert_eq!(editor.session.decisions[0], Decision::Accepted);
     }
 
     #[test]
