@@ -44,3 +44,8 @@ export function increment(db, account, now, count = 1) {
     RETURNING *
   `).bind(cycle, account.subject, limits.Pro, limits.Free, count).first();
 }
+
+export function refund(db, { subject, cycle }, count) {
+  return db.prepare("UPDATE accounts SET used = MAX(0, used - ?) WHERE subject = ? AND cycle = ?")
+    .bind(count, subject, cycle).run();
+}

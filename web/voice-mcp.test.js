@@ -125,3 +125,27 @@ test("WAV edits merge overlapping ranges, support ordered joins, and reject tota
   assert.equal(merged.samples.at(-1), 400);
   assert.throws(() => renderWavs([clip], [{ start: 0, end: 2 }]), /entire clip/);
 });
+
+test("failed source storage, queue submission, and download registration do not spend credits", async () => {
+  const { env, sqlite } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, 10)").run("editor", new Date().toISOString());
+  const own = client(env, (await manageKey(env.DB, "editor", "POST")).key);
+  const call = async (name, args) => result(await own("tools/call", { name, arguments: args }));
+  const upload = () => call("upload_audio_batch", { files: [{ name: "part.wav", wav_base64: base64 }] });
+  const used = () => sqlite.prepare("SELECT used FROM accounts WHERE subject = 'editor'").get().used;
+  const put = env.VOICE.put, sendBatch = env.VOICE_JOBS.sendBatch;
+  env.VOICE.put = async () => { throw new Error("R2 write failed"); };
+  assert.equal((await upload()).isError, true);
+  assert.equal(used(), 10, "R2 write failure");
+  env.VOICE.put = put;
+  env.VOICE_JOBS.sendBatch = async () => { throw new Error("Queue unavailable"); };
+  assert.equal((await upload()).isError, true);
+  assert.equal(used(), 10, "queue failure");
+  env.VOICE_JOBS.sendBatch = sendBatch;
+  const { structuredContent: batch } = await upload();
+  assert.equal(used(), 11);
+  sqlite.exec("CREATE TRIGGER fail_download BEFORE INSERT ON voice_downloads BEGIN SELECT RAISE(ABORT, 'D1 write failed'); END");
+  assert.equal((await call("cut_audio", { audio_id: batch.audio[0].audio_id, cuts: [{ start: 0, end: 0.1 }] })).isError, true);
+  assert.equal(used(), 11, "download registration failure");
+  sqlite.close();
+});

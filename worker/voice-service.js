@@ -1,4 +1,4 @@
-import { increment } from "./usage.js";
+import { increment, refund } from "./usage.js";
 import { alignTranscript, proposeCuts } from "./voice-transcript.js";
 import { maxBatchBytes, maxFileBytes, maxSeconds, readWav, renderWavs, VoiceError } from "./voice-wav.js";
 
@@ -8,9 +8,16 @@ const rendered = id => `voice/render/${id}.wav`;
 const sevenDays = 7 * 86400_000;
 const cutoff = () => Date.now() - sevenDays;
 
-async function charge(env, account, count) {
-  if (!await increment(env.DB, account, new Date(), count)) {
+async function withCharge(env, account, count, operation) {
+  const charged = await increment(env.DB, account, new Date(), count);
+  if (!charged) {
     throw new VoiceError("Monthly plan allowance exceeded. Check Plan & billing.");
+  }
+  try {
+    return await operation();
+  } catch (error) {
+    await refund(env.DB, charged, count);
+    throw error;
   }
 }
 
@@ -32,22 +39,23 @@ async function upload(env, account, { files, glossary = [] }) {
   if (decoded.reduce((sum, file) => sum + file.buffer.byteLength, 0) > maxBatchBytes) {
     throw new VoiceError("A batch must be at most 16 MiB decoded.");
   }
-  await charge(env, account, decoded.length);
-  const batchId = crypto.randomUUID();
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO voice_batches (id, subject, created_at) VALUES (?, ?, ?)")
-      .bind(batchId, account.subject, Date.now()),
-    ...decoded.map(file => env.DB.prepare("INSERT INTO voice_audio (id, batch_id, name, duration, status) VALUES (?, ?, ?, ?, 'queued')")
-      .bind(file.id, batchId, file.name, file.duration)),
-  ]);
-  try {
-    await Promise.all(decoded.map(file => env.VOICE.put(source(file.id), file.buffer)));
-    await env.VOICE_JOBS.sendBatch(decoded.map(file => ({ body: { id: file.id, duration: file.duration, glossary } })));
-  } catch {
-    await env.DB.prepare("UPDATE voice_audio SET status = 'failed' WHERE batch_id = ? AND status = 'queued'").bind(batchId).run();
-    throw new VoiceError("Could not queue transcription. Check list_audio for the failed batch.");
-  }
-  return { job_id: batchId, status: "queued", audio: decoded.map(file => ({ audio_id: file.id, name: file.name })) };
+  return withCharge(env, account, decoded.length, async () => {
+    const batchId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO voice_batches (id, subject, created_at) VALUES (?, ?, ?)")
+        .bind(batchId, account.subject, Date.now()),
+      ...decoded.map(file => env.DB.prepare("INSERT INTO voice_audio (id, batch_id, name, duration, status) VALUES (?, ?, ?, ?, 'queued')")
+        .bind(file.id, batchId, file.name, file.duration)),
+    ]);
+    try {
+      await Promise.all(decoded.map(file => env.VOICE.put(source(file.id), file.buffer)));
+      await env.VOICE_JOBS.sendBatch(decoded.map(file => ({ body: { id: file.id, duration: file.duration, glossary } })));
+    } catch {
+      await env.DB.prepare("UPDATE voice_audio SET status = 'failed' WHERE batch_id = ? AND status = 'queued'").bind(batchId).run();
+      throw new VoiceError("Could not queue transcription. Check list_audio for the failed batch.");
+    }
+    return { job_id: batchId, status: "queued", audio: decoded.map(file => ({ audio_id: file.id, name: file.name })) };
+  });
 }
 
 export async function consumeVoiceJobs(batch, env) {
@@ -120,13 +128,14 @@ async function loadWav(env, row) {
 }
 
 async function output(env, account, origin, wav) {
-  await charge(env, account, 1);
-  const id = `${crypto.randomUUID()}${crypto.randomUUID()}`;
-  const expires = Date.now() + 15 * 60_000;
-  await env.VOICE.put(rendered(id), wav.buffer);
-  await env.DB.prepare("INSERT INTO voice_downloads (id, subject, expires_at) VALUES (?, ?, ?)")
-    .bind(id, account.subject, expires).run();
-  return { download_url: `${origin}/api/voice/download/${id}`, expires_at: new Date(expires).toISOString(), duration: wav.duration };
+  return withCharge(env, account, 1, async () => {
+    const id = `${crypto.randomUUID()}${crypto.randomUUID()}`;
+    const expires = Date.now() + 15 * 60_000;
+    await env.VOICE.put(rendered(id), wav.buffer);
+    await env.DB.prepare("INSERT INTO voice_downloads (id, subject, expires_at) VALUES (?, ?, ?)")
+      .bind(id, account.subject, expires).run();
+    return { download_url: `${origin}/api/voice/download/${id}`, expires_at: new Date(expires).toISOString(), duration: wav.duration };
+  });
 }
 
 export async function downloadVoice(request, env, id) {
