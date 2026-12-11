@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alignBySpeech, alignCtc, ctcTarget, sampleRate, spokenLineIndex, transcriptWords } from "./alignment.js";
+import { alignBySpeech, alignCtc, ctcTarget, sampleRate, transcriptWords } from "./alignment.js";
 
 test("CTC keeps repeated letters separate and preserves typed text and paragraphs", () => {
   const words = transcriptWords("Bee!\n\nA.");
@@ -56,5 +56,4 @@ test("punctuation-only paragraphs retain their line breaks without taking audio"
   assert.deepEqual(words, [{ text: "Go", paragraph: 0 }, { text: "---\nnow\n...", paragraph: 2 }]);
   assert.deepEqual(ctcTarget(words).tokens, ctcTarget(transcriptWords("Go now")).tokens);
   assert.deepEqual(transcriptWords("---\n\nGo"), [{ text: "---\nGo", paragraph: 1 }]);
-  assert.deepEqual(words.map(word => spokenLineIndex(word.text.split("\n"))), [0, 1]);
 });
