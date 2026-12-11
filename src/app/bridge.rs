@@ -325,7 +325,15 @@ impl UiEditor {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_dataset_to(&mut self, path: &std::path::Path) {
         let source = self.editor.feedback.path();
-        let result = if source.exists() {
+        let same_file = source.exists()
+            && path.exists()
+            && std::fs::canonicalize(source)
+                .ok()
+                .zip(std::fs::canonicalize(path).ok())
+                .is_some_and(|(a, b)| a == b);
+        let result = if same_file {
+            Ok(())
+        } else if source.exists() {
             std::fs::copy(source, path).map(|_| ())
         } else {
             std::fs::write(path, b"")
