@@ -74,6 +74,7 @@ struct Typing {
     visible: std::ops::Range<usize>,
     trailing: bool,
     text: String,
+    initialize_caret: bool,
     completion: Option<String>,
     complete_after: Option<f64>,
 }
@@ -177,14 +178,24 @@ fn fitting_completion(suffix: &str, fits: impl Fn(&str) -> bool) -> Option<&str>
 }
 
 fn typing_field(ui: &mut Ui, typing: &mut Typing, words: &[Word]) {
+    let id = ui.make_persistent_id("transcript-typing");
+    if std::mem::take(&mut typing.initialize_caret) {
+        let mut state = egui::text_edit::TextEditState::default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(typing.text.chars().count()),
+            )));
+        state.store(ui.ctx(), id);
+    }
+    ui.memory_mut(|memory| memory.request_focus(id));
     let output = egui::TextEdit::singleline(&mut typing.text)
-        .id_salt("transcript-typing")
+        .id(id)
         .desired_width(ui.available_width().clamp(180.0, 340.0))
         .text_color(VIOLET)
         .hint_text("Delete selected text")
         .show(ui);
     let response = output.response;
-    response.request_focus();
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
@@ -789,6 +800,7 @@ impl Editor {
             visible,
             trailing,
             text,
+            initialize_caret: true,
             completion: None,
             complete_after: None,
         });
@@ -2098,7 +2110,7 @@ impl Editor {
             let mut text = String::new();
             input.events.retain(|event| {
                 if let egui::Event::Text(value) | egui::Event::Paste(value) = event
-                    && !value.trim().is_empty()
+                    && (!text.is_empty() || !value.trim().is_empty())
                 {
                     text.push_str(value);
                     false
@@ -2424,7 +2436,7 @@ impl Editor {
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let send = ui
-                    .add_enabled(!goal.trim().is_empty(), egui::Button::new("Send"))
+                    .add_enabled(!goal.trim().is_empty(), egui::Button::new("↑"))
                     .on_hover_text("Send instruction")
                     .clicked();
                 let close = ui.button("×").on_hover_text("Close Modify").clicked();
@@ -3721,6 +3733,61 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| editor.transcript(ui, None, None, 300.0));
         });
         assert!(ctx.memory(|memory| memory.focused().is_some()));
+    }
+
+    #[test]
+    fn typing_from_a_closed_draft_preserves_key_order_even_with_old_widget_state() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place_with_affinity(3, false, true);
+        let ctx = Context::default();
+        let mut frame = |events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    editor.shortcuts(ctx);
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| editor.transcript(ui, None, None, 300.0));
+                },
+            );
+            editor.typing.as_ref().map(|typing| typing.text.clone())
+        };
+        assert_eq!(
+            frame(vec![egui::Event::Text("old".into())]).as_deref(),
+            Some("old")
+        );
+        let key = |key| {
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect()
+        };
+        frame(key(Key::Home));
+        assert_eq!(frame(key(Key::Escape)), None);
+        for (letter, expected) in [("m", "m"), ("a", "ma"), ("y", "may")] {
+            assert_eq!(
+                frame(vec![egui::Event::Text(letter.into())]).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(frame(key(Key::Escape)), None);
+        assert_eq!(
+            frame(
+                ["M", "a", "y"]
+                    .map(|ch| egui::Event::Text(ch.into()))
+                    .to_vec()
+            )
+            .as_deref(),
+            Some("May")
+        );
     }
 
     #[test]
