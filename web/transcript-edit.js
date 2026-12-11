@@ -73,16 +73,27 @@ export function alignTranscript(words, text, reference = words) {
     forms.texts.add(reference[i].text);
   });
   for (const key of targetKeys) targetCounts.set(key, (targetCounts.get(key) ?? 0) + 1);
-  const contextualSources = new Map();
+  const preferredSources = new Map();
+  const neighbors = sourceKeys.map((key, i) => [i - 1, i + 1]);
+  for (let i = 1; i < sourceKeys.length; i++) {
+    if (sourceKeys[i] === sourceKeys[i - 1]) neighbors[i][0] = neighbors[i - 1][0];
+  }
+  for (let i = sourceKeys.length - 2; i >= 0; i--) {
+    if (sourceKeys[i] === sourceKeys[i + 1]) neighbors[i][1] = neighbors[i + 1][1];
+  }
   targetKeys.forEach((key, i) => {
     const candidates = sourceForms.get(key)?.indices;
     if (targetCounts.get(key) !== 1 || !candidates || candidates.length < 2) return;
-    const score = (j) => [-1, 1].filter(step => {
-      const neighbor = targetKeys[i + step];
-      return neighbor !== undefined && neighbor !== key && sourceKeys[j + step] === neighbor;
-    }).length;
-    const ranked = candidates.map(j => [j, score(j)]).sort((a, b) => b[1] - a[1]);
-    if (ranked[0][1] > ranked[1][1]) contextualSources.set(key, ranked[0][0]);
+    let bestScore = -1;
+    for (const j of candidates) {
+      const context = neighbors[j].filter((index, side) =>
+        sourceKeys[index] !== undefined && sourceKeys[index] === targetKeys[i + (side ? 1 : -1)]
+      ).length;
+      const score = 2 * context + Number(reference[j].text === target[i].text);
+      if (score <= bestScore) continue;
+      bestScore = score;
+      preferredSources.set(key, j);
+    }
   });
   const used = new Set();
   const matched = new Set();
@@ -94,8 +105,8 @@ export function alignTranscript(words, text, reference = words) {
       maxEditLength: 1024,
       comparator: (source, target) => {
         if (source.key !== target.key) return false;
-        const contextual = contextualSources.get(source.key);
-        if (contextual !== undefined) return source.index === contextual;
+        const preferred = preferredSources.get(source.key);
+        if (preferred !== undefined) return source.index === preferred;
         const forms = sourceForms.get(source.key);
         return source.text === target.text || forms.indices.length <= targetCounts.get(target.key) || !forms.texts.has(target.text);
       },

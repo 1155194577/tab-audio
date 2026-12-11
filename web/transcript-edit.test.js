@@ -109,6 +109,16 @@ test("matching neighbors identify the surviving take even when its spelling chan
   ]);
 });
 
+test("deleting an adjacent retake keeps the unchanged first take's audio", () => {
+  const words = ["Go", "go —", "now"].map((text, source) => ({ text, source }));
+  assert.deepEqual(transcriptParts(words, "Go now"), [
+    { text: "Go", source: 0 }, { text: "now", source: 2 },
+  ]);
+  assert.deepEqual(transcriptParts(words, "go now"), [
+    { text: "go", source: 0 }, { text: "now", source: 2 },
+  ]);
+});
+
 test("an intact multiline word keeps its punctuation despite a shorter same-line match", () => {
   const words = [
     { text: "Go —", paragraph: 0, source: 0 },
