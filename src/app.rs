@@ -274,6 +274,7 @@ pub struct Editor {
     token_anchor: Option<f64>,
     token_selection: Option<(usize, usize)>,
     prompt: Option<String>,
+    prompt_error: Option<&'static str>,
     focus_prompt: bool,
     #[cfg(not(target_arch = "wasm32"))]
     edit_revision: u64,
@@ -393,6 +394,7 @@ impl Editor {
             token_anchor: None,
             token_selection: None,
             prompt: None,
+            prompt_error: None,
             focus_prompt: false,
             #[cfg(not(target_arch = "wasm32"))]
             edit_revision: 0,
@@ -1465,6 +1467,7 @@ impl Editor {
             });
             if close {
                 self.prompt = None;
+                self.prompt_error = None;
             }
             return;
         }
@@ -1534,18 +1537,22 @@ impl Editor {
     }
 
     fn submit_agent(&mut self, #[cfg(not(target_arch = "wasm32"))] ctx: &Context) {
-        let goal = self.prompt.take().unwrap_or_default();
         let selection = self.cursor.selection();
         let scope = if let Some(range) = &selection {
             let mut sources = self.transcript_sources[range.clone()].iter().flatten();
             let Some(&first) = sources.next() else {
-                self.status = "Select at least one original transcript word for the agent.".into();
+                self.prompt_error =
+                    Some("Select at least one original transcript word for the agent.");
                 return;
             };
             first..sources.next_back().copied().unwrap_or(first) + 1
         } else {
             0..self.words.len()
         };
+        let Some(goal) = self.prompt.take() else {
+            return;
+        };
+        self.prompt_error = None;
         let request = self.agent_request(goal, scope, selection.is_some());
         #[cfg(target_arch = "wasm32")]
         self.apply_review(agent::run(request).map_err(|error| error.to_string()));
@@ -1721,6 +1728,9 @@ impl Editor {
                     #[cfg(not(target_arch = "wasm32"))]
                     ui.ctx(),
                 );
+            }
+            if let Some(error) = self.prompt_error {
+                ui.label(RichText::new(error).small().color(Color32::LIGHT_YELLOW));
             }
         }
     }
@@ -2828,9 +2838,10 @@ mod tests {
         editor.prompt = Some("remove filler".into());
         editor.submit_agent(&Context::default());
         assert!(editor.agent_job.is_none());
+        assert_eq!(editor.prompt.as_deref(), Some("remove filler"));
         assert_eq!(
-            editor.status,
-            "Select at least one original transcript word for the agent."
+            editor.prompt_error,
+            Some("Select at least one original transcript word for the agent.")
         );
     }
 
