@@ -28,12 +28,14 @@ impl Transport {
             return;
         }
         self.playing = false;
+        self.position = audio.at(caret) as f64;
+        self.stop = None;
         let rate = f64::from(audio.rate);
         let (position, remaining) = if let Some(codec) = &self.decoded {
             let (start, duration) = codec.preview(caret);
             (start * rate, duration * rate)
         } else {
-            let (start, frames) = self.plan.preview(audio, audio.at(caret));
+            let (start, frames) = self.plan.preview(audio, self.position as usize);
             (start as f64, frames as f64)
         };
         self.scrub = (remaining > 0.0).then_some(Scrub {
@@ -70,7 +72,9 @@ impl Transport {
 
     fn next_frame(&mut self, audio: &Audio, step: f64) -> Frame {
         if let Some(mut scrub) = self.scrub.take() {
-            if let Some((position, frame)) = self.sample_at(audio, scrub.position) {
+            if let Some((position, frame)) = self.sample_at(audio, scrub.position)
+                && position < self.position
+            {
                 scrub.position = position + step;
                 scrub.remaining -= step;
                 self.scrub = (scrub.remaining > 0.0).then_some(scrub);
@@ -154,10 +158,14 @@ mod tests {
     use crate::edit::Cut;
 
     #[test]
-    fn scrub_restarts_and_crosses_seam_without_moving_paused_playhead() {
+    fn scrub_restarts_and_crosses_seam_then_leaves_playhead_at_caret() {
         let audio = Audio::mono(
             (0..4_000)
-                .map(|i| if i < 1_000 { 0.25 } else { 0.75 })
+                .map(|i| match i {
+                    0..1_000 => 0.25,
+                    3_508.. => -0.5,
+                    _ => 0.75,
+                })
                 .collect(),
             1_000,
         );
@@ -177,14 +185,29 @@ mod tests {
             scrub: None,
         };
         t.scrub_at(&audio, 3.9);
-        assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
-        t.scrub_at(&audio, 2.0);
-        let frames: Vec<_> = (0..1_492).map(|_| t.next_frame(&audio, 1.0)[0]).collect();
+        assert_eq!(t.next_frame(&audio, 1.0), [0.25; 2]);
+        for _ in 0..1_000 {
+            t.next_frame(&audio, 1.0);
+        }
+        t.scrub_at(&audio, 3.508);
+        let frames: Vec<_> = (0..1_500).map(|_| t.next_frame(&audio, 1.0)[0]).collect();
         assert_eq!(frames[0], 0.25);
-        assert!(frames[499] > 0.25 && frames[499] < 0.75);
-        assert_eq!(frames[500], 0.75);
+        assert!(frames[999] > 0.25 && frames[999] < 0.75);
+        assert_eq!(frames[1_000], 0.75);
+        assert_eq!(frames[1_499], 0.75);
         assert!(t.scrub.is_none());
         assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
-        assert_eq!(t.position, 42.0);
+        assert_eq!(t.position, 3_508.0);
+        t.playing = true;
+        assert_eq!(t.next_frame(&audio, 1.0), [-0.5; 2]);
+
+        t.playing = false;
+        t.scrub_at(&audio, 2.0);
+        let frames: Vec<_> = (0..1_000).map(|_| t.next_frame(&audio, 1.0)[0]).collect();
+        assert_eq!(frames[0], 0.25);
+        assert!(frames[999] > 0.25 && frames[999] < 0.75);
+        assert!(t.scrub.is_none());
+        assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
+        assert_eq!(t.position, 2_000.0);
     }
 }

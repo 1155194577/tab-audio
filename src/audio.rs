@@ -7,8 +7,8 @@ use std::{
 
 pub type Frame = [f32; 2];
 
-pub fn preview_window(center: usize, len: usize, rate: u32) -> Range<usize> {
-    center.saturating_sub(rate as usize / 2)..center.saturating_add(rate as usize).min(len)
+pub fn preview_window(end: usize, rate: u32) -> Range<usize> {
+    end.saturating_sub(rate as usize + rate as usize / 2)..end
 }
 
 pub struct Audio {
@@ -215,7 +215,7 @@ impl Plan {
             }
             removed += resume - join.start;
         }
-        let window = preview_window(center, audio.frames.len() - removed, audio.rate);
+        let window = preview_window(center, audio.rate);
         let mut start = window.start;
         for join in &self.0 {
             if start < join.start {
@@ -386,10 +386,11 @@ mod tests {
             ],
             &[],
         );
-        assert_eq!(plan.preview(&audio, 1_500), (500, 1_500));
-        assert_eq!(plan.preview(&audio, 2_108), (600, 1_500));
-        assert_eq!(plan.preview(&audio, 3_000), (792, 1_500));
-        assert_eq!(plan.preview(&audio, 8_000), (7_500, 500));
+        assert_eq!(plan.preview(&audio, 1_500), (0, 1_000));
+        assert_eq!(plan.preview(&audio, 2_108), (0, 1_100));
+        assert_eq!(plan.preview(&audio, 3_000), (0, 1_292));
+        assert_eq!(plan.preview(&audio, 5_508), (292, 1_500));
+        assert_eq!(plan.preview(&audio, 8_000), (6_500, 1_500));
         assert_eq!(
             Plan::build(
                 &audio,
