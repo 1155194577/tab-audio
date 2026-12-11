@@ -51,6 +51,7 @@ export function installInlineReview(monaco, editor, model, { proposed, current, 
   const hide = () => {
     clearTimeout(timer);
     if (snoozed) return;
+    closeMenu();
     if (active) current().onProposal(null);
     active = null;
     jumped = false;
