@@ -859,7 +859,18 @@ impl Editor {
                 .unwrap()
                 .scrub_word(&self.audio, time, preview);
         } else {
-            self.transport.lock().unwrap().scrub = None;
+            let mut t = self.transport.lock().unwrap();
+            t.scrub = None;
+            if matches!(key, Key::Home | Key::End)
+                && t.playing
+                && t.stop.is_none()
+                && let Some(target) = self.cursor.target(self.words.len())
+            {
+                let word = &self.words[target.index];
+                let time = if target.after { word.end } else { word.start };
+                t.position = self.audio.at(time) as f64;
+                t.last_played = None;
+            }
         }
     }
 
@@ -1974,6 +1985,56 @@ fn clock(seconds: f64) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_and_end_seek_continuous_playback_without_using_the_old_played_word() {
+        let words: Vec<_> = (0..3)
+            .map(|i| Word {
+                text: i.to_string(),
+                start: i as f64 + 0.25,
+                end: i as f64 + 0.75,
+                paragraph: 0,
+            })
+            .collect();
+        let mut editor = Editor::new(
+            &Context::default(),
+            Arc::new(Audio::mono(vec![0.0; 3_000], 1_000)),
+            words,
+            vec![],
+            "Test".into(),
+            false,
+            #[cfg(feature = "whisper")]
+            None,
+        );
+        drop(editor.stream.take());
+        editor.word_rects = (0..3)
+            .map(|i| {
+                let (x, y) = ((i % 2) as f32 * 24.0, (i / 2) as f32 * 20.0);
+                (i, egui::Rect::from_min_size(pos2(x, y), vec2(20.0, 12.0)))
+            })
+            .collect();
+        for (key, frame, index, after) in
+            [(Key::End, 1_750.0, 1, true), (Key::Home, 250.0, 0, false)]
+        {
+            {
+                let mut t = editor.transport.lock().unwrap();
+                t.playing = true;
+                t.position = 1_501.0;
+                t.last_played = Some(1_500.0);
+            }
+            assert_eq!(editor.follow_playback(), Some(1));
+            editor.move_caret(key, false, false);
+            assert_eq!(editor.follow_playback(), None);
+            assert_eq!(
+                editor.cursor.target(editor.words.len()),
+                Some(transcript::CaretWord { index, after })
+            );
+            let t = editor.transport.lock().unwrap();
+            assert!(t.playing);
+            assert_eq!(t.position, frame);
+            assert!(t.scrub.is_none());
+        }
+    }
 
     #[test]
     fn waveform_boundaries_cover_long_clips_in_order() {
