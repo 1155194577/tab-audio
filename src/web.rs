@@ -1,4 +1,5 @@
 use crate::{app::Editor, edit};
+use eframe::egui;
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, BlobPropertyBag, Document, HtmlAnchorElement, HtmlCanvasElement, Url};
@@ -27,13 +28,26 @@ async fn mount(document: &Document) -> Result<(), JsValue> {
         .get_element_by_id("tab-audio")
         .ok_or("Missing editor canvas")?
         .dyn_into()?;
+    let scroll_canvas = canvas.clone();
+    let options = eframe::WebOptions {
+        should_prevent_default: Box::new(move |event| {
+            let page_can_scroll = || {
+                web_sys::window()
+                    .and_then(|window| window.inner_height().ok()?.as_f64())
+                    .is_some_and(|height| f64::from(scroll_canvas.client_height()) > height)
+            };
+            !matches!(event, egui::Event::MouseWheel { modifiers, .. }
+                if modifiers.is_none() && page_can_scroll())
+        }),
+        ..Default::default()
+    };
     let runner = eframe::WebRunner::new();
     runner
         .start(
             canvas.clone(),
-            eframe::WebOptions::default(),
+            options,
             Box::new(|cc| {
-                cc.egui_ctx.set_theme(eframe::egui::Theme::Dark);
+                cc.egui_ctx.set_theme(egui::Theme::Dark);
                 let (audio, words, title) = crate::demo().map_err(|error| error.to_string())?;
                 edit::validate(&words, audio.duration()).map_err(|error| error.to_string())?;
                 let suggestions = edit::suggestions(&words, |gap| {
