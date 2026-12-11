@@ -17,6 +17,7 @@ import { createRoot } from "react-dom/client";
 import { useAccount } from "./account.js";
 import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
+import { Alignment } from "./alignment.jsx";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
@@ -99,9 +100,9 @@ function App({ engine, startupError }) {
     words: initial?.session.editWords, cuts: JSON.stringify(initial?.session.sourceCuts) });
   const workspace = useRef(null);
   const sourceButton = useRef(null);
-  const refresh = useCallback(() => {
+  const refresh = useCallback((aligned) => {
     let next = JSON.parse(engine.snapshot());
-    if (next.sourceRevision !== sourceRevision.current) {
+    if (aligned === true || next.sourceRevision !== sourceRevision.current) {
       const document = openDocument(engine, next);
       next = document.session;
       sourceRevision.current = next.sourceRevision;
@@ -466,6 +467,8 @@ function App({ engine, startupError }) {
                 refresh();
               }} />
               <Transcript session={session} transport={playback} root={transcript}
+                alignment={session.source === "idle" && <Alignment key={session.sourceRevision}
+                  engine={engine} session={session} onAligned={() => refresh(true)} />}
                 onDragState={(dragging) => engine.set_dragging(dragging)}
                 onPlaceWord={(...args) => {
                   engine.place_word(...args);

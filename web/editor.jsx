@@ -71,7 +71,7 @@ export function Transport({ session, transport, onSeek, onCommand }) {
   );
 }
 
-export function Transcript({ session, transport, root, onPlaceWord, onDragState }) {
+export function Transcript({ session, transport, root, onPlaceWord, onDragState, alignment }) {
   const { words, removed, cutWords, selection, pendingWords } = session;
   const { caret, playingWord } = transport;
   const pointer = useRef(null);
@@ -162,6 +162,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
     <Card component="section" aria-labelledby="transcript-title" sx={{ minWidth: 0 }}>
       <CardContent sx={{ px: { xs: 2, sm: 3 }, pt: 2.5 }}>
         <Typography id="transcript-title" variant="h2">Transcript</Typography>
+        {alignment}
         {visible.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
           Press Space to play, or click a word or use the arrow keys to hear it.
         </Typography>}
@@ -178,7 +179,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
             "&:focus": { outline: "none" },
             "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
           }}>
-          {words.length === 0 && <Typography color="text.secondary">
+          {words.length === 0 && (session.hasTranscript || !alignment) && <Typography color="text.secondary">
             {session.hasTranscript ? "All transcript words have been cut." : "No transcript for this audio."}
           </Typography>}
           {words.length > 0 && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}

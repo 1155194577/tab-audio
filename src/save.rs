@@ -1,7 +1,7 @@
 use crate::{
     audio::Audio,
     codec::Codec,
-    edit::{Cut, Suggestion},
+    edit::{Cut, Suggestion, Word},
     infill::Proposal,
     session::{Decision, Session},
 };
@@ -13,6 +13,8 @@ pub struct Checkpoint {
     manual: Vec<Cut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     typing: Vec<Proposal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aligned_words: Vec<Word>,
     #[serde(default, deserialize_with = "decode_codec")]
     pub codec: Codec,
 }
@@ -61,6 +63,7 @@ impl Checkpoint {
                 .collect(),
             codec,
             typing: Vec::new(),
+            aligned_words: Vec::new(),
         }
     }
 
@@ -302,6 +305,7 @@ mod tests {
             }],
             codec: Codec::Crossfade,
             typing: Vec::new(),
+            aligned_words: Vec::new(),
         }
     }
 

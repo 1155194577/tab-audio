@@ -447,6 +447,7 @@ impl AudioAction {
 pub struct Editor {
     audio: Arc<Audio>,
     words: Vec<Word>,
+    aligned: bool,
     suggestions: Vec<Suggestion>,
     session: Session,
     suggestion_after: Option<f64>,
@@ -603,12 +604,22 @@ impl Editor {
         let save_key = save::key(&audio);
         #[cfg(not(target_arch = "wasm32"))]
         let restore = true;
-        let restored = if restore {
+        let checkpoint = if restore {
             save::load(&save_key)
         } else {
             Ok(None)
+        };
+        let mut words = words;
+        let mut aligned = false;
+        if let Ok(Some(checkpoint)) = &checkpoint
+            && words.is_empty()
+            && !checkpoint.aligned_words.is_empty()
+            && crate::edit::validate(&checkpoint.aligned_words, audio.duration()).is_ok()
+        {
+            words.clone_from(&checkpoint.aligned_words);
+            aligned = true;
         }
-        .and_then(|checkpoint| match checkpoint {
+        let restored = checkpoint.and_then(|checkpoint| match checkpoint {
             Some(checkpoint) => checkpoint
                 .restore(&mut session, &audio, &suggestions)
                 .map(|typing| Some((checkpoint.codec, typing))),
@@ -626,10 +637,12 @@ impl Editor {
             .and_then(|state| state.as_ref())
             .map_or_else(Vec::new, |(_, typing)| typing.clone());
         align_restored_typing(&mut typing_proposals, &audio, &words);
-        let save = Save::new(
-            Checkpoint::capture(&session, &suggestions, detector_count, codec)
-                .with_typing(typing_proposals.iter().enumerate()),
-        );
+        let mut saved = Checkpoint::capture(&session, &suggestions, detector_count, codec)
+            .with_typing(typing_proposals.iter().enumerate());
+        if aligned {
+            saved.aligned_words.clone_from(&words);
+        }
+        let save = Save::new(saved);
         #[cfg(not(target_arch = "wasm32"))]
         let codec_worker = codec::Worker::start(audio.clone(), bundled, ctx.clone());
         let mut editor = Self {
@@ -637,6 +650,7 @@ impl Editor {
             transcript_sources: (0..words.len()).map(Some).collect(),
             transcript_words: words.clone(),
             words,
+            aligned,
             suggestions,
             session,
             suggestion_after: None,
@@ -1131,13 +1145,17 @@ impl Editor {
     }
 
     fn checkpoint(&self) -> Checkpoint {
-        Checkpoint::capture(
+        let mut checkpoint = Checkpoint::capture(
             &self.session,
             &self.suggestions,
             self.detector_proposals.len(),
             self.codec,
         )
-        .with_typing(self.accepted_typing())
+        .with_typing(self.accepted_typing());
+        if self.aligned {
+            checkpoint.aligned_words.clone_from(&self.words);
+        }
+        checkpoint
     }
 
     fn edits_changed(&mut self) {
