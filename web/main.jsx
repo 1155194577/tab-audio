@@ -23,6 +23,7 @@ import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
 import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { wordRect } from "./transcript-pointer.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -320,7 +321,9 @@ function App({ engine, startupError }) {
       if (action === "move") {
         const elements = Array.from(transcript.current?.querySelectorAll("[data-word]") ?? []);
         const rects = new Float32Array(elements.flatMap((word) => {
-          const { left, top, right, bottom } = word.getBoundingClientRect();
+          const rect = wordRect(word);
+          if (!rect) return [];
+          const { left, top, right, bottom } = rect;
           return [Number(word.dataset.word), left, top, right, bottom];
         }));
         engine.move_caret(event.key, event.shiftKey, event.ctrlKey || event.metaKey, rects);
