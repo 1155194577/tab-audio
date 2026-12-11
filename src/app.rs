@@ -1508,19 +1508,7 @@ impl Editor {
         } else {
             0..self.words.len()
         };
-        let request = agent::Request {
-            goal,
-            audio: self.audio.clone(),
-            words: self.words.clone(),
-            scope,
-            selection: selection.is_some(),
-            suggestions: self.suggestions.clone(),
-            applied: self.cuts(),
-            codec: self.codec,
-            track: self.codec_track.clone(),
-            #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
-            whisper_model: self.whisper_model.clone(),
-        };
+        let request = self.agent_request(goal, scope, selection.is_some());
         #[cfg(target_arch = "wasm32")]
         self.apply_review(agent::run(request).map_err(|error| error.to_string()));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1533,6 +1521,32 @@ impl Editor {
                 let _ = send.send(agent::run(request).map_err(|error| error.to_string()));
                 ctx.request_repaint();
             });
+        }
+    }
+
+    fn agent_request(
+        &self,
+        goal: String,
+        scope: std::ops::Range<usize>,
+        selection: bool,
+    ) -> agent::Request {
+        let (codec, track) = if self.timeline.is_some() {
+            (Codec::Crossfade, None)
+        } else {
+            (self.codec, self.codec_track.clone())
+        };
+        agent::Request {
+            goal,
+            audio: self.audio.clone(),
+            words: self.words.clone(),
+            scope,
+            selection,
+            suggestions: self.suggestions.clone(),
+            applied: self.cuts(),
+            codec,
+            track,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
+            whisper_model: self.whisper_model.clone(),
         }
     }
 
@@ -2619,6 +2633,17 @@ mod tests {
             })
             .collect();
         editor
+    }
+
+    #[test]
+    fn agent_request_uses_crossfade_when_inserts_disable_the_token_codec() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.begin_typing("novel".into());
+        editor.decide_typing(Decision::Accepted);
+        editor.choose_codec(Codec::Mimi);
+        let request = editor.agent_request("remove filler".into(), 0..3, false);
+        assert_eq!(request.codec, Codec::Crossfade);
+        assert!(request.track.is_none());
     }
 
     #[test]
