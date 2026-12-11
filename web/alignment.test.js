@@ -41,3 +41,11 @@ test("standalone punctuation has no independent audio range", () => {
   assert.ok(Math.abs(result[0].end - 0.08) < 1e-9);
   assert.deepEqual(transcriptWords("Go\n\n— now").map(({ text }) => text), ["Go", "— now"]);
 });
+
+test("emoji do not prevent CTC alignment of words around them", () => {
+  for (const emoji of ["😊", "👩🏽‍💻", "🇬🇧"]) {
+    const words = transcriptWords(`Go ${emoji} now`);
+    assert.deepEqual(words.map(({ text }) => text), [`Go ${emoji}`, "now"]);
+    assert.deepEqual(ctcTarget(words).tokens, ctcTarget(transcriptWords("Go now")).tokens);
+  }
+});

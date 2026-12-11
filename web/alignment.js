@@ -3,13 +3,14 @@ export const maxAlignmentSeconds = 600;
 const alphabet = " ETAONIHSRDLUMWCFGYPBVK'XJQZ";
 const ids = Object.fromEntries([...alphabet].map((char, i) => [char, i + 4]));
 const vocabSize = 32;
+const unspokenToken = /^[\p{P}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]+$/u;
 
 export function transcriptWords(text) {
   const words = [];
   let leading = [];
   text.trim().split(/\n\s*\n/).forEach((line, paragraph) => {
     for (const [text] of line.matchAll(/\S+/g)) {
-      if (/^\p{P}+$/u.test(text)) {
+      if (unspokenToken.test(text)) {
         const previous = words.at(-1);
         if (previous?.paragraph === paragraph) previous.text += " " + text;
         else leading.push(text);
@@ -27,7 +28,7 @@ export function ctcTarget(words) {
   const spans = [];
   const tokens = [];
   for (const { text } of words) {
-    const normalized = text.normalize("NFD").replace(/\p{Mark}/gu, "").replaceAll("’", "'").toUpperCase();
+    const normalized = text.normalize("NFD").replace(/[\p{Mark}\u200d]/gu, "").replaceAll("’", "'").toUpperCase();
     if (/[^A-Z'\s\p{P}\p{S}]/u.test(normalized)) throw new Error("Unsupported transcript characters");
     const letters = normalized.replace(/[^A-Z']/g, "").replace(/^'+|'+$/g, "");
     if (!letters) throw new Error("No English letters to align");
