@@ -36,9 +36,11 @@ export function Alignment({ engine, session, onAligned }) {
         try {
           if (data.error) throw new Error(data.error);
           await engine.applyAlignment(revision, JSON.stringify(data.words));
-          setNotice(data.approximate
-            ? { severity: "warning", text: "Approximate timing only. English model alignment was unavailable or did not match; review the word positions." }
-            : { severity: "success", text: "Transcript aligned to the recording." });
+          setNotice(data.method === "ctc"
+            ? { severity: "success", text: "Transcript aligned to the recording." }
+            : data.method === "dtw"
+              ? { severity: "info", text: "Aligned with local speech synthesis (MFCC + DTW). Review the word positions." }
+              : { severity: "warning", text: "Estimated timings only. The English model and local speech alignment did not succeed; review the word positions." });
           await onAligned();
         } catch (error) {
           setNotice({ severity: "error", text: String(error) });
@@ -65,7 +67,7 @@ export function Alignment({ engine, session, onAligned }) {
         <TextField label="Transcript text" multiline minRows={3} value={text} disabled={!!progress}
           onChange={(event) => setText(event.target.value)} placeholder="Type or paste what you said" />
         <Typography variant="body2" color="text.secondary">
-          Align matches English speech on this device. The first run downloads a model; your audio and text are not uploaded.
+          Align matches English speech on this device. The first run may download alignment assets; your audio and text are not uploaded.
         </Typography>
         <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
           <Button type="submit" variant="contained" disabled={!!progress || !text.trim()}>Align</Button>

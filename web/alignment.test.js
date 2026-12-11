@@ -2,6 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { alignBySpeech, alignCtc, ctcTarget, sampleRate, transcriptWords } from "./alignment.js";
 
+test("the worker requests the hosted English model without an origin referrer", async (t) => {
+  const originalSelf = Object.getOwnPropertyDescriptor(globalThis, "self");
+  globalThis.self = { navigator: { onLine: true }, postMessage() {} };
+  t.after(() => {
+    if (originalSelf) Object.defineProperty(globalThis, "self", originalSelf);
+    else delete globalThis.self;
+  });
+  const fetch = t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  t.mock.method(console, "warn", () => {});
+  const audio = new Float32Array(sampleRate).fill(0.25);
+  await import("./alignment-worker.js");
+  await self.onmessage({ data: { text: "Go now", audio, duration: 1 } });
+  const [[url, options]] = fetch.mock.calls.map(({ arguments: args }) => args);
+  assert.match(url, /^https:\/\/huggingface\.co\/onnx-community\/wav2vec2-base-960h-ONNX\/resolve\/[a-f0-9]{40}\/onnx\/model_quantized\.onnx$/);
+  assert.equal(options.referrerPolicy, "no-referrer");
+});
+
 test("CTC keeps repeated letters separate and preserves typed text and paragraphs", () => {
   const words = transcriptWords("Bee!\n\nA.");
   const target = ctcTarget(words);

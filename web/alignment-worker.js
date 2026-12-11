@@ -1,14 +1,14 @@
 import { alignBySpeech, alignCtc, ctcTarget, sampleRate, transcriptWords } from "./alignment.js";
 
 const runtime = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
-const model = "https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/onnx/model_quantized.onnx";
+const model = "https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/729c1a6730fb549c20a1c73a3d3f96f11020225e/onnx/model_quantized.onnx";
 const progress = (message) => self.postMessage({ message });
 
 async function emissions(audio) {
   progress("Loading English alignment model (95 MB on first use)…");
   const [ort, response] = await Promise.all([
     import(runtime + "ort.wasm.min.mjs"),
-    fetch(model, { signal: AbortSignal.timeout(120_000) }),
+    fetch(model, { referrerPolicy: "no-referrer", signal: AbortSignal.timeout(120_000) }),
   ]);
   if (!response.ok) throw new Error("Model download failed");
   ort.env.wasm.numThreads = 1;
@@ -50,16 +50,30 @@ self.onmessage = async ({ data: { text, audio, duration } }) => {
     self.postMessage({ error: "Enter the words spoken in the recording." });
     return;
   }
-  try {
-    const target = ctcTarget(words);
-    if (audio.length / 320 * (target.tokens.length * 2 + 1) > 40_000_000) {
-      throw new Error("Take exceeds the model alignment budget");
-    }
-    const [logits, times] = await emissions(audio);
-    self.postMessage({ words: alignCtc(words, target, logits, times, duration), approximate: false });
-  } catch {
+  if (self.navigator.onLine) {
     try {
-      self.postMessage({ words: alignBySpeech(words, audio, duration), approximate: true });
+      const target = ctcTarget(words);
+      if (audio.length / 320 * (target.tokens.length * 2 + 1) > 40_000_000) {
+        throw new Error("Take exceeds the model alignment budget");
+      }
+      const [logits, times] = await emissions(audio);
+      self.postMessage({ words: alignCtc(words, target, logits, times, duration), method: "ctc" });
+      return;
+    } catch (error) {
+      console.warn("English model alignment failed:", error.message);
+    }
+  }
+  try {
+    progress("Aligning with local speech synthesis…");
+    const [{ synthesizeReference }, { alignSynthesized }] = await Promise.all([
+      import("./alignment-tts.js"), import("./alignment-dtw.js"),
+    ]);
+    const reference = await synthesizeReference(words);
+    self.postMessage({ words: alignSynthesized(words, reference, audio, duration), method: "dtw" });
+  } catch (error) {
+    console.warn("Local speech alignment failed:", error.message);
+    try {
+      self.postMessage({ words: alignBySpeech(words, audio, duration), method: "energy" });
     } catch (error) {
       self.postMessage({ error: error.message });
     }
