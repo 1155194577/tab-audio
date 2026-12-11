@@ -35,6 +35,16 @@ impl Kind {
             Self::Agent => "Agent edit",
         }
     }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Filler => "Remove a hesitation without touching the surrounding words.",
+            Self::Pause => "Tighten the gap while keeping a natural beat.",
+            Self::Retake => "Drop the first attempt and keep the clean restart.",
+            Self::Breath => "Trim low-level noise between spoken words.",
+            Self::Agent => "Review the proposed cut.",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]

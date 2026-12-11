@@ -42,10 +42,11 @@ Typed words that match the source transcript reuse audio from the nearest matchi
 
 The browser edition opens the bundled diary and supports the same Tab/Esc review, manual word cuts, Crossfade playback, and Ctrl+I (Cmd+I on macOS) offline agent. Use **Export WAV** to download your edit. Audio processing stays in your browser; model codecs and online planning are desktop-only.
 
-To run it locally, install [Trunk](https://trunkrs.dev/) 0.21.14, then run:
+The web interface uses Material UI for React and shares the Rust editor and audio engine with the desktop app. To run it locally, install Node.js 22+ and [Trunk](https://trunkrs.dev/) 0.21.14, then run:
 
 ```sh
 rustup target add wasm32-unknown-unknown
+npm ci
 trunk serve --locked
 ```
 
