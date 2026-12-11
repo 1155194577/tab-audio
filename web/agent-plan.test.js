@@ -29,3 +29,16 @@ test("uses offline planning when signed out, unavailable, or given a malformed p
     assert.equal(await planSuggestion(engine, "Remove fillers", request), "offline");
   }
 });
+
+test("uses the offline pause planner when AI returns no word cuts", async () => {
+  const goal = "Remove long pauses";
+  const engine = {
+    plan_input: () => "input",
+    plan: (text, proposals) => {
+      assert.equal(text, goal);
+      assert.equal(proposals, undefined);
+      return "offline";
+    },
+  };
+  assert.equal(await planSuggestion(engine, goal, async () => ({ edits: [] })), "offline");
+});
