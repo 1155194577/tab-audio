@@ -23,6 +23,15 @@ test("a transcript edit or undo invalidates the saved selection indexes", () => 
   }), null);
 });
 
+test("undoing text after the selection preserves the Modify instruction", () => {
+  assert.equal(retainModifyDraft(draft, {
+    ...session, words: words.slice(0, 2), removed: [false, false],
+  }), draft);
+  assert.equal(retainModifyDraft(draft, {
+    ...session, words: words.slice(0, 1), removed: [false],
+  }), null);
+});
+
 test("Modify closes when the transcript or selected words are no longer displayed", () => {
   assert.equal(retainModifyDraft(draft, { canEditTranscript: false, words: [], removed: [] }), null);
   assert.equal(retainModifyDraft(draft, { ...session, removed: [false, true, false] }), null);
