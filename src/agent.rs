@@ -191,6 +191,12 @@ pub fn run(request: Request, local_only: bool) -> AnyResult<Review> {
 #[cfg(target_arch = "wasm32")]
 pub fn review_proposals(request: &Request, proposals: &str) -> AnyResult<Review> {
     let edits = parse(request, proposals)?;
+    if edits.is_empty()
+        && let Ok((pauses, note)) = offline_with_mode(request, true)
+        && !pauses.is_empty()
+    {
+        return review(request, "Offline planner", pauses, note);
+    }
     review(request, "AI planner", edits, None)
 }
 
@@ -384,6 +390,13 @@ fn find_phrase(words: &[Word], scope: Range<usize>, phrase: &str) -> Option<Rang
 }
 
 fn offline(request: &Request) -> AnyResult<(Vec<Edit>, Option<String>)> {
+    offline_with_mode(request, false)
+}
+
+fn offline_with_mode(
+    request: &Request,
+    pauses_only: bool,
+) -> AnyResult<(Vec<Edit>, Option<String>)> {
     let goal = request.goal.trim().to_lowercase();
     let (intent, keep) = goal
         .split_once(" but keep ")
@@ -446,6 +459,9 @@ fn offline(request: &Request) -> AnyResult<(Vec<Edit>, Option<String>)> {
             .and_then(|s| s.strip_suffix('"'))
             .or_else(|| s.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
     }) {
+        if pauses_only {
+            return Ok((edits, note));
+        }
         let range = find_phrase(&request.words, request.scope.clone(), phrase)
             .ok_or("Offline planner could not find that phrase in scope.")?;
         add(
@@ -456,6 +472,9 @@ fn offline(request: &Request) -> AnyResult<(Vec<Edit>, Option<String>)> {
         .strip_prefix("cut the ")
         .and_then(|s| s.strip_suffix(" sentence"))
     {
+        if pauses_only {
+            return Ok((edits, note));
+        }
         let index = match ordinal {
             "first" => 0,
             "second" => 1,
@@ -494,6 +513,9 @@ fn offline(request: &Request) -> AnyResult<(Vec<Edit>, Option<String>)> {
                 Kind::Agent => false,
             })
         };
+        if pauses_only && !wanted(Kind::Pause) {
+            return Ok((edits, note));
+        }
         if duration.is_none()
             && ![Kind::Filler, Kind::Pause, Kind::Retake, Kind::Breath]
                 .into_iter()
@@ -506,6 +528,7 @@ fn offline(request: &Request) -> AnyResult<(Vec<Edit>, Option<String>)> {
         }
         let candidates = request.suggestions.iter().filter(|s| {
             s.kind != Kind::Agent
+                && (!pauses_only || s.kind == Kind::Pause)
                 && (wanted(s.kind) || duration.is_some() && (s.kind != Kind::Breath))
         });
         if let Some(target) = duration {
@@ -735,6 +758,21 @@ mod tests {
                 .unwrap()
                 .contains("not the target")
         );
+    }
+
+    #[test]
+    fn empty_cloud_plan_can_use_pauses_but_not_other_offline_cuts() {
+        let mut request = demo("remove long pauses and fillers");
+        let (edits, _) = offline_with_mode(&request, true).unwrap();
+        assert!(!edits.is_empty());
+        assert!(edits.iter().all(|edit| edit.reason == Kind::Pause.label()));
+        for goal in [
+            "remove fillers only in the intro",
+            r#"cut "little project""#,
+        ] {
+            request.goal = goal.to_owned();
+            assert!(offline_with_mode(&request, true).unwrap().0.is_empty());
+        }
     }
 
     #[test]
