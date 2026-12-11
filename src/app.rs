@@ -606,7 +606,16 @@ impl Editor {
         let mut session = Session::new(detector_count);
         let save_key = save::key(&audio);
         #[cfg(not(target_arch = "wasm32"))]
-        let checkpoint = save::load(&save_key);
+        let (mut save_key, checkpoint) = {
+            let key = save::browser_key(&audio);
+            match save::load(&key) {
+                Ok(None) => {
+                    let checkpoint = save::load(&save_key);
+                    (save_key, checkpoint)
+                }
+                checkpoint => (key, checkpoint),
+            }
+        };
         #[cfg(target_arch = "wasm32")]
         let (mut save_key, checkpoint) = if restore {
             let key = save::browser_key(&audio);
@@ -629,10 +638,7 @@ impl Editor {
         {
             words.clone_from(&checkpoint.aligned_words);
             aligned = true;
-            #[cfg(target_arch = "wasm32")]
-            {
-                save_key = save::browser_key(&audio);
-            }
+            save_key = save::browser_key(&audio);
         }
         let restored = checkpoint.and_then(|checkpoint| match checkpoint {
             Some(checkpoint) => checkpoint
