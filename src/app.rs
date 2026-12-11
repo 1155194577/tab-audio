@@ -2778,6 +2778,13 @@ impl Editor {
         };
         if let Some(first) = first {
             self.session.focus = Some(first);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.suggestion_ready = true;
+                self.suggestion_idle_until = None;
+                self.suggestion_after = None;
+                self.suggestion_menu = None;
+            }
             if self.cursor.active {
                 self.cursor.place(self.cursor.caret, false);
             }
@@ -4258,6 +4265,28 @@ mod tests {
         }));
         assert_eq!(editor.pending_reviews, [5]);
         assert_eq!(editor.session.focus, Some(5));
+    }
+
+    #[test]
+    fn explicit_review_shows_its_first_result_without_waiting_for_idle() {
+        let mut editor = detector_reviews(&[Kind::Filler, Kind::Pause]);
+        let ctx = Context::default();
+        editor.watch_suggestion(Some(0), true, &ctx);
+        editor.delay_suggestion(&ctx);
+        editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "Offline planner",
+            edits: vec![agent::Edit {
+                cut: editor.suggestions[1].cut,
+                reason: "test".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        assert_eq!(editor.inline_suggestion(), Some(1));
+        editor.advance_suggestion(SUGGESTION_IDLE.as_secs_f64(), &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(1));
     }
 
     #[test]
