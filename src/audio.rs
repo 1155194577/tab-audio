@@ -6,6 +6,10 @@ use std::{
 
 pub type Frame = [f32; 2];
 
+pub fn pcm16(sample: f32) -> i16 {
+    (sample * 32_768.0).round() as i16
+}
+
 pub struct Audio {
     pub frames: Vec<Frame>,
     pub rate: u32,
@@ -336,7 +340,7 @@ impl Plan {
                 break;
             }
             for &sample in &self.sample(audio, frame)[..audio.channels as usize] {
-                writer.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16)?;
+                writer.write_sample(pcm16(sample))?;
             }
             frame += 1;
         }

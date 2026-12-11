@@ -17,11 +17,13 @@ import { createRoot } from "react-dom/client";
 import { useAccount } from "./account.js";
 import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
+import { Alignment } from "./alignment.jsx";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
 import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { wordRect } from "./transcript-pointer.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -99,9 +101,9 @@ function App({ engine, startupError }) {
     words: initial?.session.editWords, cuts: JSON.stringify(initial?.session.sourceCuts) });
   const workspace = useRef(null);
   const sourceButton = useRef(null);
-  const refresh = useCallback(() => {
+  const refresh = useCallback((aligned) => {
     let next = JSON.parse(engine.snapshot());
-    if (next.sourceRevision !== sourceRevision.current) {
+    if (aligned === true || next.sourceRevision !== sourceRevision.current) {
       const document = openDocument(engine, next);
       next = document.session;
       sourceRevision.current = next.sourceRevision;
@@ -319,7 +321,9 @@ function App({ engine, startupError }) {
       if (action === "move") {
         const elements = Array.from(transcript.current?.querySelectorAll("[data-word]") ?? []);
         const rects = new Float32Array(elements.flatMap((word) => {
-          const { left, top, right, bottom } = word.getBoundingClientRect();
+          const rect = wordRect(word);
+          if (!rect) return [];
+          const { left, top, right, bottom } = rect;
           return [Number(word.dataset.word), left, top, right, bottom];
         }));
         engine.move_caret(event.key, event.shiftKey, event.ctrlKey || event.metaKey, rects);
@@ -466,6 +470,8 @@ function App({ engine, startupError }) {
                 refresh();
               }} />
               <Transcript session={session} transport={playback} root={transcript}
+                alignment={<Alignment key={session.sourceRevision}
+                  engine={engine} session={session} onAligned={() => refresh(true)} />}
                 onDragState={(dragging) => engine.set_dragging(dragging)}
                 onPlaceWord={(...args) => {
                   engine.place_word(...args);

@@ -16,6 +16,23 @@ pub struct BrowserEditor {
 }
 
 impl BrowserEditor {
+    fn alignment_target(&self, revision: u32) -> Result<&Editor, String> {
+        let editor = &self.editor;
+        if revision != self.source_revision
+            || !matches!(editor.source_input, AudioInput::Idle)
+            || !editor.words.is_empty()
+            || !editor.transcript_words.is_empty()
+        {
+            return Err("This recording is no longer ready for transcript alignment.".into());
+        }
+        if editor.audio.duration() > 600.0 {
+            return Err("Transcript alignment supports recordings up to 10 minutes.".into());
+        }
+        Ok(editor)
+    }
+}
+
+impl BrowserEditor {
     fn active(&mut self) -> &mut Editor {
         self.preview.as_mut().unwrap_or(&mut self.editor)
     }
@@ -225,6 +242,44 @@ impl BrowserEditor {
             e.cursor
                 .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
         }
+    }
+
+    pub fn alignment_audio(&self, revision: u32) -> Result<Vec<f32>, String> {
+        const MODEL_RATE: u64 = 16_000;
+        let audio = &self.alignment_target(revision)?.audio;
+        let rate = u64::from(audio.rate);
+        let len = audio.frames.len() as u64 * MODEL_RATE / rate;
+        let mut start = 0;
+        Ok((1..=len)
+            .map(|i| {
+                let end = (i * rate / MODEL_RATE) as usize;
+                let next = end.max(start + 1);
+                let mean = audio.frames[start..next]
+                    .iter()
+                    .map(|f| (f[0] + f[1]) * 0.5)
+                    .sum::<f32>()
+                    / (next - start) as f32;
+                start = end;
+                mean
+            })
+            .collect())
+    }
+
+    pub fn apply_alignment(&mut self, revision: u32, json: &str) -> Result<(), String> {
+        let duration = self.alignment_target(revision)?.audio.duration();
+        let words: Vec<Word> = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        if words.is_empty() {
+            return Err("Enter the transcript before aligning.".into());
+        }
+        crate::edit::validate(&words, duration)?;
+        let e = &mut self.editor;
+        e.aligned = true;
+        e.save_key = save::browser_key(&e.audio);
+        e.words = words;
+        e.rebuild_timeline(e.timeline.clone());
+        e.cursor.place(0, false);
+        e.edits_changed();
+        Ok(())
     }
 
     pub fn finish_save(&mut self) {

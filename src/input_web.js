@@ -1,5 +1,15 @@
 async function decode(blob, name) {
     const data = await blob.arrayBuffer();
+    if (data.byteLength >= 44) {
+        const wav = new DataView(data);
+        if (wav.getUint32(0) === 0x52494646 && wav.getUint32(8) === 0x57415645 &&
+            wav.getUint32(12) === 0x666d7420 && wav.getUint32(16, true) === 16 &&
+            wav.getUint16(20, true) === 1 && [1, 2].includes(wav.getUint16(22, true)) &&
+            wav.getUint32(24, true) === 48000 && wav.getUint16(34, true) === 16 &&
+            wav.getUint32(36) === 0x64617461 && wav.getUint32(40, true) === data.byteLength - 44) {
+            return { name, wav: new Uint8Array(data) };
+        }
+    }
     const decoder = new OfflineAudioContext(1, 1, 48000);
     let audio;
     try {

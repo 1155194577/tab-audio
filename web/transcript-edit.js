@@ -1,4 +1,5 @@
 import { diffArrays } from "diff";
+import { unspokenToken } from "./alignment.js";
 
 export function transcriptChanged(previous, text, reference) {
   return previous.text !== text || previous.reference !== reference;
@@ -11,18 +12,52 @@ export function transcriptText(words) {
 }
 
 const wordKey = (text) => {
-  const normalized = text.normalize("NFC").toLowerCase();
+  const spoken = (text.match(/\S+/g) ?? []).filter(token => !unspokenToken.test(token)).join(" ");
+  const normalized = (spoken || text).normalize("NFC").toLowerCase();
   return normalized.replace(/^[\p{P}]+|[\p{P}]+$/gu, "") || normalized;
 };
 
 export function alignTranscript(words, text, reference = words) {
+  const grouped = new Map();
+  for (const { text } of [...words, ...reference]) {
+    if (!/\s/.test(text)) continue;
+    const first = text.match(/^\S+/)?.[0];
+    if (first) grouped.set(first, (grouped.get(first) ?? new Set()).add(text));
+  }
   const tokens = [...text.matchAll(/\r\n?|\n|\S+/g)].map((match) => {
     const [text] = match;
     const start = match.index;
     const span = { start, end: start + text.length };
     return /^[\r\n]/.test(text) ? { ...span, newline: true } : { ...span, text };
   });
-  const target = tokens.filter((token) => !token.newline);
+  const covered = new Uint8Array(tokens.length);
+  for (const leadingPunctuation of [true, false]) {
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (covered[i] || unspokenToken.test(token.text ?? "") !== leadingPunctuation) continue;
+      const candidates = grouped.get(token.text);
+      if (!candidates) continue;
+      let longest;
+      let next;
+      for (const candidate of candidates) {
+        const end = token.start + candidate.length;
+        if ((longest && candidate.length <= longest.length) || !text.startsWith(candidate, token.start) ||
+            (end !== text.length && !/\s/.test(text[end]))) continue;
+        let j = i + 1;
+        while (!covered[j] && tokens[j]?.start < end) j++;
+        if (tokens[j]?.start < end) continue;
+        longest = candidate;
+        next = j;
+      }
+      if (!longest) continue;
+      token.text = longest;
+      token.end = token.start + longest.length;
+      covered.fill(1, i + 1, next);
+      covered[i] = 2;
+    }
+  }
+  const parts = tokens.filter((_, i) => covered[i] !== 1);
+  const target = parts.filter((token) => !token.newline);
   const available = new Set(words.map((word) => word.source));
   const sourceKeys = reference.map((word) => wordKey(word.text));
   const targetKeys = target.map((token) => wordKey(token.text));
@@ -59,7 +94,7 @@ export function alignTranscript(words, text, reference = words) {
     const group = options.get(targetKeys[index]);
     if (group) token.source = group.unused[group.next++] ?? group.all[0];
   });
-  return tokens;
+  return parts;
 }
 
 export function transcriptParts(words, text, reference) {

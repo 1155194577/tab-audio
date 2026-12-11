@@ -4,6 +4,8 @@ import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import { alpha } from "@mui/material/styles";
 import { useEffect, useRef } from "react";
+import { spokenLineIndex } from "./alignment.js";
+import { wordHit, wordRect } from "./transcript-pointer.js";
 import { waveformSeekHandlers } from "./waveform.js";
 
 export const clock = (time) => {
@@ -71,7 +73,7 @@ export function Transport({ session, transport, onSeek, onCommand }) {
   );
 }
 
-export function Transcript({ session, transport, root, onPlaceWord, onDragState }) {
+export function Transcript({ session, transport, root, onPlaceWord, onDragState, alignment }) {
   const { words, removed, cutWords, selection, pendingWords } = session;
   const { caret, playingWord } = transport;
   const pointer = useRef(null);
@@ -85,7 +87,8 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
     const word = region?.querySelector(`[data-word="${revealIndex}"]`);
     if (!word) return;
     const view = region.getBoundingClientRect();
-    const rect = word.getBoundingClientRect();
+    const rect = wordRect(word);
+    if (!rect) return;
     if (rect.top < view.top) region.scrollTop -= view.top - rect.top;
     else if (rect.bottom > view.bottom) region.scrollTop += rect.bottom - view.bottom;
   }, [revealIndex, root]);
@@ -97,14 +100,17 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
     groups.get(word.paragraph).push([word, index]);
   });
 
-  const atWord = (target, x) => {
+  const hitWord = (el, x, y) => {
+    const hit = wordHit(wordRect(el), x, y);
+    return hit && { ...hit, index: Number(el.dataset.word) };
+  };
+  const atWord = (target, x, y) => {
     const el = target?.closest("[data-word]");
     if (!el || !root.current?.contains(el)) return null;
-    const rect = el.getBoundingClientRect();
-    return { index: Number(el.dataset.word), after: x > (rect.left + rect.right) / 2 };
+    return hitWord(el, x, y);
   };
   const pointerDown = (event) => {
-    const word = atWord(event.target, event.clientX);
+    const word = atWord(event.target, event.clientX, event.clientY);
     if (!word || event.button !== 0 || pointer.current) return;
     const touch = event.pointerType === "touch";
     pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey, touch };
@@ -123,20 +129,12 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
       return;
     }
     const { clientX, clientY } = event;
-    let word = atWord(document.elementFromPoint(clientX, clientY), clientX);
+    let word = atWord(document.elementFromPoint(clientX, clientY), clientX, clientY);
     if (!word) {
-      let closest;
-      let distance = Infinity;
       for (const el of root.current.querySelectorAll("[data-word]")) {
-        const rect = el.getBoundingClientRect();
-        const d = Math.hypot(Math.max(rect.left - clientX, 0, clientX - rect.right),
-          Math.max(rect.top - clientY, 0, clientY - rect.bottom));
-        if (d < distance) {
-          closest = el;
-          distance = d;
-        }
+        const hit = hitWord(el, clientX, clientY);
+        if (hit && (!word || hit.distance < word.distance)) word = hit;
       }
-      word = atWord(closest, clientX);
     }
     if (!word) return;
     if (!start.moved) onPlaceWord(start.index, start.after, start.extend, false);
@@ -162,6 +160,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
     <Card component="section" aria-labelledby="transcript-title" sx={{ minWidth: 0 }}>
       <CardContent sx={{ px: { xs: 2, sm: 3 }, pt: 2.5 }}>
         <Typography id="transcript-title" variant="h2">Transcript</Typography>
+        {alignment}
         {visible.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
           Press Space to play, or click a word or use the arrow keys to hear it.
         </Typography>}
@@ -178,7 +177,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
             "&:focus": { outline: "none" },
             "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
           }}>
-          {words.length === 0 && <Typography color="text.secondary">
+          {words.length === 0 && (session.hasTranscript || session.source !== "idle" || !alignment) && <Typography color="text.secondary">
             {session.hasTranscript ? "All transcript words have been cut." : "No transcript for this audio."}
           </Typography>}
           {words.length > 0 && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}
@@ -190,23 +189,31 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState 
                 const spoken = playingWord === index;
                 const pending = pendingWords[index];
                 const cut = cutWords[index];
+                const lines = word.text.split("\n");
+                const multiline = lines.length > 1;
+                const line = multiline ? spokenLineIndex(lines) : 0;
                 return (
                   <Box component="span" key={index} sx={{ whiteSpace: "normal" }}>
                     <Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
                       title={pending ? "Pending audio infill" : undefined}
                       data-caret={marker ? (caretAfter ? "after" : "before") : undefined} sx={(theme) => ({
-                      position: "relative", display: "inline-block", cursor: "text", px: 0.2,
+                      position: "relative", display: multiline ? "inline" : "inline-block",
+                      whiteSpace: "pre-line", cursor: "text", px: 0.2,
                       borderRadius: 0.25,
                       color: spoken ? "success.contrastText" : pending ? "warning.main" : cut ? "text.secondary" : "text.primary",
                       bgcolor: spoken ? "success.main" : selected ? alpha(theme.palette.primary.main, 0.28) : "transparent",
                       opacity: cut && !spoken ? 0.62 : 1,
                       textDecoration: pending ? "underline dotted" : cut ? "line-through" : "none",
                       "&:hover": { bgcolor: spoken ? "success.main" : alpha(theme.palette.primary.main, 0.18) },
-                      ...(marker && { "&::after": {
+                      ...(marker && { [multiline ? "& [data-word-line]::after" : "&::after"]: {
                         content: '""', position: "absolute", top: "18%", bottom: "18%",
                         [caretAfter ? "right" : "left"]: -1, width: "2px", bgcolor: "primary.main",
                       } }),
-                    })}>{word.text}</Box>{" "}
+                    })}>{multiline ? <>
+                      {line > 0 && lines.slice(0, line).join("\n") + "\n"}
+                      <span data-word-line="" style={{ position: "relative" }}>{lines[line]}</span>
+                      {line + 1 < lines.length && "\n" + lines.slice(line + 1).join("\n")}
+                    </> : word.text}</Box>{" "}
                   </Box>
                 );
               })}
