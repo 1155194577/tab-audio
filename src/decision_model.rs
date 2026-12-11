@@ -71,10 +71,13 @@ impl DecisionModel {
             Action::Skip => 0.0,
             Action::Suggest | Action::Undo => return,
         };
-        let features = features(edit);
-        let error = target - self.predict(&features);
         self.undo.push(self.state);
         self.clear_redo();
+        if edit.effective_cut.end <= edit.effective_cut.start {
+            return;
+        }
+        let features = features(edit);
+        let error = target - self.predict(&features);
         for (w, x) in self.state.weights.iter_mut().zip(features) {
             *w += STEP * (error * x - L2 * *w);
         }
@@ -251,6 +254,38 @@ mod tests {
         let before = model.score(&manual);
         model.observe(Action::Manual, &manual);
         assert!(model.score(&manual) > before);
+    }
+
+    #[test]
+    fn zero_length_cuts_do_not_train_but_keep_undo_and_redo_aligned() {
+        let cut = edit(Kind::Pause);
+        let mut insertion = cut.clone();
+        insertion.source = Source::ManualTranscript;
+        insertion.kind = None;
+        insertion.requested_cut.end = insertion.requested_cut.start;
+        insertion.effective_cut = insertion.requested_cut;
+
+        for action in [Action::Accept, Action::Skip] {
+            let mut model = DecisionModel::default();
+            model.observe(Action::Accept, &cut);
+            let learned = model.state;
+            model.observe(Action::Skip, &cut);
+            assert_ne!(model.state, learned);
+            model.undo();
+
+            model.observe(action, &insertion);
+            assert_eq!(model.state, learned);
+            model.redo();
+            assert_eq!(model.state, learned);
+            model.undo();
+            assert_eq!(model.state, learned);
+            model.undo();
+            assert_eq!(model.state, State::default());
+            model.redo();
+            assert_eq!(model.state, learned);
+            model.redo();
+            assert_eq!(model.state, learned);
+        }
     }
 
     #[test]
