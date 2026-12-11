@@ -869,6 +869,7 @@ impl Editor {
             let mut t = self.transport.lock().unwrap();
             t.scrub = None;
             if matches!(key, Key::Home | Key::End)
+                && !extend
                 && t.playing
                 && t.stop.is_none()
                 && let Some(target) = self.cursor.target(self.words.len())
@@ -1990,7 +1991,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shift_home_and_end_extend_selection_without_seeking_playback() {
+        let mut editor = editor_with_wrapped_transcript();
+        for (key, range) in [(Key::Home, 0..1), (Key::End, 1..2)] {
+            {
+                let mut t = editor.transport.lock().unwrap();
+                t.playing = true;
+                t.position = 1_501.0;
+                t.last_played = Some(1_500.0);
+            }
+            editor.cursor.place(1, false);
+            editor.move_caret(key, true, false);
+            assert_eq!(editor.follow_playback(), Some(1));
+            assert_eq!(editor.cursor.selection(), Some(range));
+            let t = editor.transport.lock().unwrap();
+            assert!(t.playing);
+            assert_eq!(t.position, 1_501.0);
+            assert_eq!(t.last_played, Some(1_500.0));
+        }
+    }
+
+    #[test]
     fn home_and_end_seek_continuous_playback_without_using_the_old_played_word() {
+        let mut editor = editor_with_wrapped_transcript();
+        for (key, frame, index, after) in
+            [(Key::End, 1_750.0, 1, true), (Key::Home, 250.0, 0, false)]
+        {
+            {
+                let mut t = editor.transport.lock().unwrap();
+                t.playing = true;
+                t.position = 1_501.0;
+                t.last_played = Some(1_500.0);
+            }
+            assert_eq!(editor.follow_playback(), Some(1));
+            editor.move_caret(key, false, false);
+            assert_eq!(editor.follow_playback(), None);
+            assert_eq!(
+                editor.cursor.target(editor.words.len()),
+                Some(transcript::CaretWord { index, after })
+            );
+            let t = editor.transport.lock().unwrap();
+            assert!(t.playing);
+            assert_eq!(t.position, frame);
+            assert!(t.scrub.is_none());
+        }
+    }
+
+    fn editor_with_wrapped_transcript() -> Editor {
         let words: Vec<_> = (0..3)
             .map(|i| Word {
                 text: i.to_string(),
@@ -2016,27 +2063,7 @@ mod tests {
                 (i, egui::Rect::from_min_size(pos2(x, y), vec2(20.0, 12.0)))
             })
             .collect();
-        for (key, frame, index, after) in
-            [(Key::End, 1_750.0, 1, true), (Key::Home, 250.0, 0, false)]
-        {
-            {
-                let mut t = editor.transport.lock().unwrap();
-                t.playing = true;
-                t.position = 1_501.0;
-                t.last_played = Some(1_500.0);
-            }
-            assert_eq!(editor.follow_playback(), Some(1));
-            editor.move_caret(key, false, false);
-            assert_eq!(editor.follow_playback(), None);
-            assert_eq!(
-                editor.cursor.target(editor.words.len()),
-                Some(transcript::CaretWord { index, after })
-            );
-            let t = editor.transport.lock().unwrap();
-            assert!(t.playing);
-            assert_eq!(t.position, frame);
-            assert!(t.scrub.is_none());
-        }
+        editor
     }
 
     #[test]
