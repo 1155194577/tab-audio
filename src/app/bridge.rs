@@ -48,7 +48,8 @@ impl UiEditor {
             })
         });
         let ctx = Context::default();
-        let editor = Editor::new(
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut editor = Editor::new(
             &ctx,
             Arc::new(audio),
             words,
@@ -58,6 +59,10 @@ impl UiEditor {
             #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
             whisper_model,
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            editor.wall_clock = Some(std::time::Instant::now());
+        }
         Ok(Self {
             editor,
             preview: None,
@@ -404,7 +409,7 @@ impl UiEditor {
     pub fn review_suggestion(&mut self, index: usize, accept: bool) -> bool {
         let e = &mut self.editor;
         e.refresh_reviews();
-        e.advance_suggestion(Editor::suggestion_time(&self.ctx), &self.ctx);
+        e.advance_suggestion(e.suggestion_time(&self.ctx), &self.ctx);
         if !matches!(e.source_input, AudioInput::Idle)
             || !e.pending_reviews.contains(&index)
             || e.suggestion_after.is_some()
@@ -617,6 +622,19 @@ mod tests {
             .position(|s| s["decision"] == "pending")
             .expect("at least one pending suggestion in demo");
         assert!(ui.review_suggestion(pending_index, true));
+
+        let next_pending = serde_json::from_str::<serde_json::Value>(&ui.snapshot())
+            .expect("valid snapshot json")["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|s| s["decision"] == "pending")
+            .expect("second pending suggestion in demo");
+        std::thread::sleep(SUGGESTION_DELAY + Duration::from_millis(50));
+        assert!(
+            ui.review_suggestion(next_pending, false),
+            "subsequent skip must succeed once SUGGESTION_DELAY elapses on native"
+        );
 
         let temp =
             std::env::temp_dir().join(format!("tab-audio-bridge-test-{}.wav", std::process::id()));

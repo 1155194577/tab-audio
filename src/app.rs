@@ -452,6 +452,8 @@ pub struct Editor {
     suggestions: Vec<Suggestion>,
     session: Session,
     suggestion_after: Option<f64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    wall_clock: Option<std::time::Instant>,
     suggestion_spot: Option<usize>,
     suggestion_idle_until: Option<f64>,
     suggestion_ready: bool,
@@ -667,6 +669,8 @@ impl Editor {
             suggestions,
             session,
             suggestion_after: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            wall_clock: None,
             suggestion_spot: None,
             suggestion_idle_until: None,
             suggestion_ready: false,
@@ -1080,7 +1084,7 @@ impl Editor {
         self.suggestion_ready = false;
         self.suggestion_menu = None;
         self.suggestion_idle_until =
-            spot.map(|_| Self::suggestion_time(ctx) + SUGGESTION_IDLE.as_secs_f64());
+            spot.map(|_| self.suggestion_time(ctx) + SUGGESTION_IDLE.as_secs_f64());
         if spot.is_some() {
             ctx.request_repaint_after(SUGGESTION_IDLE);
         }
@@ -1102,17 +1106,22 @@ impl Editor {
     }
 
     fn delay_suggestion(&mut self, ctx: &Context) {
-        self.suggestion_after = Some(Self::suggestion_time(ctx) + SUGGESTION_DELAY.as_secs_f64());
+        self.suggestion_after = Some(self.suggestion_time(ctx) + SUGGESTION_DELAY.as_secs_f64());
         ctx.request_repaint_after(SUGGESTION_DELAY);
     }
 
     fn suggestion_time(
+        &self,
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] ctx: &Context,
     ) -> f64 {
         #[cfg(target_arch = "wasm32")]
         return js_sys::Date::now() / 1000.0;
         #[cfg(not(target_arch = "wasm32"))]
-        ctx.input(|i| i.time)
+        if let Some(started) = self.wall_clock {
+            started.elapsed().as_secs_f64()
+        } else {
+            ctx.input(|i| i.time)
+        }
     }
 
     fn advance_suggestion(&mut self, now: f64, ctx: &Context) {
@@ -2110,7 +2119,7 @@ impl Editor {
             }
             SuggestionAction::Snooze => {
                 self.suggestion_snoozed_until =
-                    Some(Self::suggestion_time(ctx) + SUGGESTION_SNOOZE.as_secs_f64());
+                    Some(self.suggestion_time(ctx) + SUGGESTION_SNOOZE.as_secs_f64());
                 ctx.request_repaint_after(SUGGESTION_SNOOZE);
             }
             SuggestionAction::Resume => {}
@@ -3887,7 +3896,7 @@ impl eframe::App for Editor {
         }
         let playback_word = self.follow_playback();
         self.refresh_suggestion();
-        self.advance_suggestion(Self::suggestion_time(ctx), ctx);
+        self.advance_suggestion(self.suggestion_time(ctx), ctx);
         self.shortcuts(ctx);
         self.suggestion_feedback_prompt(ctx);
         #[cfg(target_arch = "wasm32")]
