@@ -51,6 +51,18 @@ impl Cursor {
         })
     }
 
+    pub fn follow(&mut self, target: CaretWord, len: usize) -> bool {
+        if self.selection().is_some() || self.target(len) == Some(target) {
+            return false;
+        }
+        self.place_with_affinity(
+            target.index + usize::from(target.after),
+            false,
+            target.after,
+        );
+        true
+    }
+
     fn boundary_word(&self, len: usize) -> usize {
         self.caret
             .saturating_sub(usize::from(self.trailing))
@@ -194,6 +206,48 @@ pub fn is_cut(word: &Word, cuts: &[Cut]) -> bool {
     })
 }
 
+pub fn playback_word(words: &[Word], cuts: &[Cut], time: f64) -> Option<CaretWord> {
+    let end = words.partition_point(|word| word.start <= time);
+    (0..end).rev().find_map(|index| {
+        let word = &words[index];
+        let playing =
+            time < word.end && !cuts.iter().any(|cut| cut.start <= time && time < cut.end);
+        (playing || has_uncut_audio(word.start, word.end.min(time), cuts)).then_some(CaretWord {
+            index,
+            after: !playing,
+        })
+    })
+}
+
+pub fn seek_word(words: &[Word], cuts: &[Cut], time: f64) -> Option<CaretWord> {
+    let start = words.partition_point(|word| word.end <= time);
+    (start..words.len())
+        .find(|&index| {
+            let word = &words[index];
+            has_uncut_audio(word.start.max(time), word.end, cuts)
+        })
+        .map(|index| CaretWord {
+            index,
+            after: false,
+        })
+        .or_else(|| playback_word(words, cuts, time))
+}
+
+fn has_uncut_audio(mut start: f64, end: f64, cuts: &[Cut]) -> bool {
+    while start < end {
+        let Some(next) = cuts
+            .iter()
+            .filter(|cut| cut.start <= start && start < cut.end)
+            .map(|cut| cut.end)
+            .max_by(f64::total_cmp)
+        else {
+            return true;
+        };
+        start = next;
+    }
+    false
+}
+
 pub fn selection_cut(words: &[Word], range: Range<usize>) -> Option<Cut> {
     let selected = words.get(range)?;
     Some(Cut {
@@ -223,6 +277,115 @@ pub fn selection_text(words: &[Word], range: Range<usize>, cuts: &[Cut]) -> Stri
 mod tests {
     use super::*;
     use eframe::egui;
+
+    #[test]
+    fn partially_cut_words_follow_only_their_remaining_audio() {
+        let words = [Word {
+            text: "word".into(),
+            start: 1.0,
+            end: 4.0,
+            paragraph: 0,
+        }];
+        let cuts = [
+            Cut {
+                start: 2.5,
+                end: 3.0,
+            },
+            Cut {
+                start: 2.0,
+                end: 2.5,
+            },
+        ];
+        let word = CaretWord {
+            index: 0,
+            after: false,
+        };
+        let after = CaretWord {
+            after: true,
+            ..word
+        };
+        assert_eq!(playback_word(&words, &cuts, 1.0), Some(word));
+        assert_eq!(playback_word(&words, &cuts, 2.5), Some(after));
+        assert_eq!(seek_word(&words, &cuts, 2.5), Some(word));
+        assert_eq!(playback_word(&words, &cuts, 3.0), Some(word));
+        assert_eq!(playback_word(&words, &cuts, 4.0), Some(after));
+
+        let cuts = [
+            Cut {
+                start: 2.5,
+                end: 4.0,
+            },
+            Cut {
+                start: 1.0,
+                end: 2.5,
+            },
+        ];
+        assert_eq!(playback_word(&words, &cuts, 4.0), None);
+        assert_eq!(seek_word(&words, &cuts, 1.0), None);
+    }
+
+    #[test]
+    fn playback_and_seeking_resolve_uncut_word_edges() {
+        let words: Vec<_> = (0..3)
+            .map(|i| Word {
+                text: i.to_string(),
+                start: i as f64 + 0.25,
+                end: i as f64 + 0.75,
+                paragraph: 0,
+            })
+            .collect();
+        let cuts = [Cut {
+            start: 1.25,
+            end: 1.75,
+        }];
+        let first = CaretWord {
+            index: 0,
+            after: false,
+        };
+        let last = CaretWord {
+            index: 2,
+            after: false,
+        };
+        assert_eq!(playback_word(&words, &cuts, 0.0), None);
+        assert_eq!(seek_word(&words, &cuts, 0.0), Some(first));
+        assert_eq!(playback_word(&words, &cuts, 0.5), Some(first));
+        assert_eq!(
+            playback_word(&words, &cuts, 1.5),
+            Some(CaretWord {
+                after: true,
+                ..first
+            })
+        );
+        assert_eq!(seek_word(&words, &cuts, 1.5), Some(last));
+        assert_eq!(playback_word(&words, &cuts, 2.25), Some(last));
+        assert_eq!(
+            seek_word(&words, &cuts, 3.0),
+            Some(CaretWord {
+                after: true,
+                ..last
+            })
+        );
+        assert_eq!(seek_word(&[], &cuts, 0.0), None);
+    }
+
+    #[test]
+    fn following_preserves_selection_and_updates_affinity_without_moving_boundary() {
+        let mut cursor = Cursor::default();
+        cursor.place(1, false);
+        let target = CaretWord {
+            index: 0,
+            after: true,
+        };
+        assert!(cursor.follow(target, 3));
+        assert_eq!(cursor.caret, 1);
+        assert_eq!(cursor.target(3), Some(target));
+        assert!(!cursor.follow(target, 3));
+
+        cursor.place(3, true);
+        assert!(!cursor.follow(target, 3));
+        assert_eq!(cursor.selection(), Some(1..3));
+        assert_eq!(cursor.caret, 3);
+    }
 
     #[test]
     fn caret_placement_reports_only_position_or_selection_changes() {
