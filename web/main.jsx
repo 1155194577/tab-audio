@@ -34,7 +34,7 @@ function App({ engine, startupError }) {
   const [goal, setGoal] = useState(null);
   const transcript = useRef(null);
   const workspace = useRef(null);
-  const importButton = useRef(null);
+  const sourceButton = useRef(null);
   const refresh = useCallback(() => {
     setSession(JSON.parse(engine.snapshot()));
     setTransport(engine.transport());
@@ -61,7 +61,8 @@ function App({ engine, startupError }) {
     refresh();
   }, [engine, refresh]);
 
-  const reviewing = session?.focus != null;
+  const recording = session?.source === "recording";
+  const reviewing = !recording && session?.focus != null;
   const prompting = goal !== null;
   useEffect(() => {
     if (!engine) return;
@@ -74,13 +75,15 @@ function App({ engine, startupError }) {
         return;
       }
       if (prompting || menu) return;
-      if (action === "controls") {
+      const targets = [document.body, transcript.current, workspace.current];
+      const recordingTab = recording && event.key === "Tab" && !event.shiftKey &&
+        !event.ctrlKey && !event.metaKey && !event.altKey && targets.includes(event.target);
+      if ((action === "controls" || recordingTab) && sourceButton.current && !sourceButton.current.disabled) {
         event.preventDefault();
-        importButton.current?.focus();
+        sourceButton.current.focus();
         return;
       }
-      const targets = [document.body, transcript.current, workspace.current];
-      if (!targets.includes(event.target)) return;
+      if (!targets.includes(event.target) || action === "controls") return;
       if (event.repeat && (event.key === " " || (event.key === "Tab" && reviewing))) {
         event.preventDefault();
       }
@@ -104,7 +107,7 @@ function App({ engine, startupError }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, reviewing, prompting, menu, command, refresh]);
+  }, [engine, recording, reviewing, prompting, menu, command, refresh]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
@@ -164,10 +167,10 @@ function App({ engine, startupError }) {
             <Stack direction="row" useFlexGap sx={{ alignItems: "center", flexWrap: "wrap", flexShrink: 0 }} spacing={1}>
               {session.source === "recording" ? <>
                 <Chip color="error" label="Recording" />
-                <Button color="error" variant="outlined" startIcon={<StopCircleOutlinedIcon />}
+                <Button ref={sourceButton} color="error" variant="outlined" startIcon={<StopCircleOutlinedIcon />}
                   onClick={() => command("stopRecording")}>Stop recording</Button>
               </> : <>
-                <Button ref={importButton} variant="outlined" startIcon={<AudioFileOutlinedIcon />}
+                <Button ref={sourceButton} variant="outlined" startIcon={<AudioFileOutlinedIcon />}
                   disabled={session.source !== "idle"} onClick={() => command("import")}>Import audio file</Button>
                 <Button variant="outlined" startIcon={<MicNoneRoundedIcon />}
                   disabled={session.source !== "idle"} onClick={() => command("record")}>Record voice</Button>
