@@ -16,8 +16,11 @@ pub enum Part {
 pub struct Arrangement {
     pub audio: Audio,
     pub words: Vec<Word>,
+    #[cfg(test)]
     pub pending: Vec<bool>,
+    #[cfg(test)]
     pub sources: Vec<Option<usize>>,
+    #[cfg(test)]
     pub deleted: usize,
     pub cut_count: usize,
 }
@@ -41,7 +44,9 @@ pub fn arrange(
     let mut kept = vec![false; count];
     let mut frames = Vec::new();
     let mut arranged_words = Vec::new();
+    #[cfg(test)]
     let mut pending = Vec::new();
+    #[cfg(test)]
     let mut sources = Vec::new();
     let mut paragraph = 0;
     let mut breaks = 0;
@@ -119,8 +124,11 @@ pub fn arrange(
             let word = &words[index];
             append(&mut frames, audio.at(word.start), audio.at(word.end))?;
         }
-        pending.push(needs_infill);
-        sources.push(source);
+        #[cfg(test)]
+        {
+            pending.push(needs_infill);
+            sources.push(source);
+        }
         arranged_words.push(Word {
             text,
             start: audio.time(start),
@@ -145,8 +153,11 @@ pub fn arrange(
             channels: audio.channels,
         },
         words: arranged_words,
+        #[cfg(test)]
         pending,
+        #[cfg(test)]
         sources,
+        #[cfg(test)]
         deleted,
         cut_count: cuts.len() + deleted,
     })

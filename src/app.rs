@@ -572,11 +572,11 @@ impl Editor {
         }));
         #[cfg(not(target_arch = "wasm32"))]
         let (stream, status) = match playback::start(&audio, &transport) {
-            Ok(stream) => (Some(stream), "Original audio stays untouched.".to_owned()),
+            Ok(stream) => (Some(stream), String::new()),
             Err(error) => (None, format!("Audio output unavailable: {error}")),
         };
         #[cfg(target_arch = "wasm32")]
-        let (stream, status) = (None, "Original audio stays untouched.".to_owned());
+        let (stream, status) = (None, String::new());
         #[cfg(not(target_arch = "wasm32"))]
         let (prepare, prepared) = {
             let (prepare, jobs) = mpsc::channel::<Vec<Cut>>();
@@ -2712,6 +2712,7 @@ impl Editor {
             words: self.words.clone(),
             scope,
             selection,
+            editor_words: None,
             suggestions: self.suggestions.clone(),
             applied: self.cuts(),
             codec: self.effective_codec(),
@@ -4031,8 +4032,12 @@ impl eframe::App for Editor {
                         },
                     );
                 });
-                ui.add_space(11.0);
-                ui.label(RichText::new(&self.status).color(MUTED).size(13.0));
+                if !self.status.is_empty() || self.feedback.error.is_some() {
+                    ui.add_space(11.0);
+                }
+                if !self.status.is_empty() {
+                    ui.label(RichText::new(&self.status).color(MUTED).size(13.0));
+                }
                 if let Some(error) = &self.feedback.error {
                     ui.label(
                         RichText::new(format!("Some edit feedback could not be saved: {error}"))

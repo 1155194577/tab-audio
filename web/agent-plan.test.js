@@ -30,6 +30,22 @@ test("uses offline planning when signed out, unavailable, or given a malformed p
   }
 });
 
+test("passes Monaco scope through and discards results after the selection changes", async () => {
+  let scope = { visible: [0, 2], selected: [2] };
+  const engine = {
+    plan_input: (_, inputScope) => {
+      assert.deepEqual(JSON.parse(inputScope), scope);
+      return "input";
+    },
+    plan: (_, proposals, scope) => ({ proposals, scope: JSON.parse(scope) }),
+  };
+  const result = await planSuggestion(engine, "Remove fillers", async () => {
+    scope = { visible: [0, 2], selected: [0] };
+    return { edits: [] };
+  }, () => scope);
+  assert.deepEqual(result, { proposals: undefined, scope });
+});
+
 test("passes an empty AI plan to the editor instead of requesting full offline planning", async () => {
   const goal = "Remove long pauses";
   const engine = {

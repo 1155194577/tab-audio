@@ -1,7 +1,5 @@
 import "@fontsource-variable/roboto";
 import { Alert, AppBar, Box, Button, Card, CardContent, Chip, CircularProgress, Container, CssBaseline, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, FormControlLabel, IconButton, ListItemIcon, Menu, MenuItem, Stack, Switch, TextField, ThemeProvider, ToggleButton, ToggleButtonGroup, Toolbar, Tooltip, Typography } from "@mui/material";
-import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
-import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import AudioFileOutlinedIcon from "@mui/icons-material/AudioFileOutlined";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
@@ -19,12 +17,13 @@ import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
 import { planSuggestion } from "./agent-plan.js";
 import { Alignment } from "./alignment.jsx";
-import { Suggestions, Transcript, Transport } from "./editor.jsx";
+import { Suggestions, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
+import { SplitDivider } from "./split-divider.jsx";
+import { defaultSplit, readSplit, splitStorageKey } from "./split-resize.js";
 import { editorTheme } from "./theme.js";
 import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
-import { wordRect } from "./transcript-pointer.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -83,6 +82,9 @@ function App({ engine, startupError }) {
   const [textSaved, setTextSaved] = useState(initial?.saved ?? false);
   const [textError, setTextError] = useState(initial?.error ?? null);
   const [layout, setLayout] = useState(() => initial?.session.hasTranscript ? "split" : "preview");
+  const [splitRatio, setSplitRatio] = useState(() => {
+    try { return readSplit(localStorage); } catch { return defaultSplit; }
+  });
   const [autoRender, setAutoRender] = useState(false);
   const [transport, setTransport] = useState(() => engine?.transport());
   const playback = useMemo(() => transport && JSON.parse(transport), [transport]);
@@ -94,7 +96,8 @@ function App({ engine, startupError }) {
   const [feedbackError, setFeedbackError] = useState(null);
   const [planning, setPlanning] = useState(false);
   const [accountOpen, setAccountOpen] = useState(null);
-  const transcript = useRef(null);
+  const playbackCard = useRef(null);
+  const splitGrid = useRef(null);
   const monacoActions = useRef(null);
   const reference = useRef(initial?.reference);
   const sourceRevision = useRef(initial?.session.sourceRevision);
@@ -164,6 +167,10 @@ function App({ engine, startupError }) {
       return false;
     }
   }, [draft, engine, session]);
+  useEffect(() => {
+    try { localStorage.setItem(splitStorageKey, String(splitRatio)); } catch { /* Storage may be unavailable. */ }
+  }, [splitRatio]);
+
   const editing = layout !== "preview";
   const previewing = layout !== "editor";
   const suggestion = session?.suggestions[proposal];
@@ -254,7 +261,7 @@ function App({ engine, startupError }) {
     if (next === "editor") engine.pause();
     setLayout(next);
     if (next === "preview") {
-      requestAnimationFrame(() => transcript.current?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => playbackCard.current?.focus({ preventScroll: true }));
     }
     refresh();
   };
@@ -269,7 +276,7 @@ function App({ engine, startupError }) {
     const visible = next.words.flatMap((_, i) => next.removed[i] ? [] : [i]);
     engine.jump_word(visible[Math.max(0, index)]);
     refresh();
-    transcript.current.focus({ preventScroll: true });
+    playbackCard.current?.focus({ preventScroll: true });
   };
 
   const jumpToEditor = () => {
@@ -286,6 +293,14 @@ function App({ engine, startupError }) {
 
   useEffect(() => {
     if (!engine) return;
+    const onAgent = (event) => {
+      if (event.defaultPrevented || event.isComposing || !editing || menu || accountOpen || planning ||
+          event.target?.closest?.("[data-account-controls]") ||
+          editorShortcut(event, false, mac) !== "agent") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setGoal((previous) => previous === null ? "" : null);
+    };
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing || (event.target instanceof Node && !event.target.isConnected)) return;
       if (accountOpen || planning || event.target?.closest?.("[data-account-controls]")) return;
@@ -295,50 +310,27 @@ function App({ engine, startupError }) {
         if (!event.repeat) command(action);
         return;
       }
-      if (action === "agent" && !menu) {
-        if (!editing) return;
-        event.preventDefault();
-        setGoal((previous) => previous === null ? "" : null);
-        return;
-      }
       if (prompting || menu) return;
-      const targets = [document.body, transcript.current, workspace.current];
+      const targets = [document.body, playbackCard.current, workspace.current];
       if (action === "controls" && sourceButton.current && !sourceButton.current.disabled) {
         event.preventDefault();
         sourceButton.current.focus();
         return;
       }
-      if (!targets.includes(event.target) || action === "controls") return;
-      if (!previewing && ["move", "play", "copy", "selectAll"].includes(action)) return;
-      if (["cut", "delete", "backspace"].includes(action)) {
+      if (!targets.includes(event.target)) return;
+      if (previewing && event.repeat && event.key === " ") event.preventDefault();
+      if ((previewing && action === "play") || action === "undo" || action === "redo") {
         event.preventDefault();
-        return;
-      }
-      if (event.repeat && event.key === " ") {
-        event.preventDefault();
-      }
-      if (!action) return;
-      event.preventDefault();
-      if (action === "move") {
-        const elements = Array.from(transcript.current?.querySelectorAll("[data-word]") ?? []);
-        const rects = new Float32Array(elements.flatMap((word) => {
-          const rect = wordRect(word);
-          if (!rect) return [];
-          const { left, top, right, bottom } = rect;
-          return [Number(word.dataset.word), left, top, right, bottom];
-        }));
-        engine.move_caret(event.key, event.shiftKey, event.ctrlKey || event.metaKey, rects);
-        refresh();
-      } else if (action === "copy") {
-        const text = engine.selection_text();
-        if (text) navigator.clipboard?.writeText(text).catch(() => {});
-      } else {
         command(action);
       }
     };
+    window.addEventListener("keydown", onAgent, true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [engine, editing, previewing, prompting, menu, command, refresh, accountOpen, planning]);
+    return () => {
+      window.removeEventListener("keydown", onAgent, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [engine, editing, previewing, prompting, menu, command, accountOpen, planning]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
@@ -396,9 +388,6 @@ function App({ engine, startupError }) {
             <Box>
               <Typography variant="overline" color="primary.main">Editing session</Typography>
               <Typography variant="h1" sx={{ mt: 0.5, overflowWrap: "anywhere" }}>{session.title}</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                Review suggested cuts and listen to the joins without changing the original audio.
-              </Typography>
             </Box>
             <Stack direction="row" useFlexGap sx={{ alignItems: "center", flexWrap: "wrap", flexShrink: 0 }} spacing={1}>
               {session.source === "recording" ? <>
@@ -436,12 +425,12 @@ function App({ engine, startupError }) {
             {editing && <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />}
               onClick={() => setGoal("")}>Ask agent</Button>}
           </Stack>
-          <Box sx={{
+          <Box ref={splitGrid} style={{ "--editor-fr": `${splitRatio}fr`, "--playback-fr": `${100 - splitRatio}fr` }} sx={{
             display: "grid", alignItems: "start", gap: 1.5,
-            gridTemplateColumns: layout === "split" ? { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) auto minmax(0, 1fr)" }
+            gridTemplateColumns: layout === "split" ? { xs: "minmax(0, 1fr)", md: "minmax(0, var(--editor-fr)) auto minmax(0, var(--playback-fr))" }
               : "minmax(0, 1fr)",
           }}>
-            {session.hasTranscript && <Card component="section" aria-label="Transcript editor"
+            {session.hasTranscript && <Card component="section" id="transcript-editor" aria-label="Transcript editor"
               sx={{ display: editing ? "block" : "none", minWidth: 0 }}>
               <CardContent>
                 <Typography variant="h2">Editor</Typography>
@@ -456,33 +445,21 @@ function App({ engine, startupError }) {
                   completion={(text) => engine.completion(text)} />
               </CardContent>
             </Card>}
-            {layout === "split" && <Stack direction={{ xs: "row", md: "column" }}
-              sx={{ justifyContent: "center", alignSelf: "center" }}>
-              <Tooltip title="Jump audio to editor cursor">
-                <IconButton aria-label="Jump audio to editor cursor" onClick={jumpToPreview}><ArrowForwardRoundedIcon /></IconButton>
-              </Tooltip>
-              <Tooltip title="Jump editor to playhead">
-                <IconButton aria-label="Jump editor to playhead" onClick={jumpToEditor}><ArrowBackRoundedIcon /></IconButton>
-              </Tooltip>
-            </Stack>}
+            {layout === "split" && <SplitDivider grid={splitGrid} ratio={splitRatio} onResize={setSplitRatio}
+              onJumpToPreview={jumpToPreview} onJumpToEditor={jumpToEditor} />}
             {previewing && <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-              <Transport session={session} transport={playback} onCommand={command} onSeek={(time) => {
+              <Transport session={session} transport={playback} root={playbackCard} onCommand={command} onSeek={(time) => {
                 engine.seek(time);
                 refresh();
               }} />
-              <Transcript session={session} transport={playback} root={transcript}
-                alignment={<Alignment key={session.sourceRevision}
-                  engine={engine} session={session} onAligned={() => refresh(true)} />}
-                onDragState={(dragging) => engine.set_dragging(dragging)}
-                onPlaceWord={(...args) => {
-                  engine.place_word(...args);
-                  refresh();
-                }} />
+              <Alignment key={session.sourceRevision} engine={engine} session={session} onAligned={() => refresh(true)} />
             </Stack>}
           </Box>
           {editing && <Suggestions session={session} focus={proposal} onCommand={command} mac={mac}
             alreadyRemoved={suggestionHasWords && !suggestionInEditor} />}
-          <Typography variant="body2" color="text.secondary" role="status">{session.status}</Typography>
+          <Typography variant="body2" color="text.secondary" role="status" sx={{ "&:empty": { position: "absolute" } }}>
+            {session.status}
+          </Typography>
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>
@@ -509,7 +486,8 @@ function App({ engine, startupError }) {
           setPlanning(true);
           let error;
           try {
-            error = await planSuggestion(engine, goal, account.user ? account.requestPlan : null);
+            error = await planSuggestion(engine, goal, account.user ? account.requestPlan : null,
+              () => monacoActions.current?.planningScope());
           } finally {
             setPlanning(false);
           }
@@ -523,8 +501,8 @@ function App({ engine, startupError }) {
           <DialogContent>
             <DialogContentText sx={{ mb: 2 }}>
               Describe the edits you want. {account.user
-                ? `Workers AI receives your goal and ${session?.selection ? "the selected words" : "the transcript"} (not audio). If AI is unavailable, the agent plans offline.`
-                : `The offline agent reviews ${session?.selection ? "the selected words" : "the entire take"}. Sign in to use Workers AI.`}
+                ? "Workers AI receives your goal and the transcript in scope (not audio). If AI is unavailable, the agent plans offline."
+                : "The offline agent reviews the selection, or the whole transcript if nothing is selected. Sign in to use Workers AI."}
               {" "}You decide which suggestions to apply.
             </DialogContentText>
             <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"

@@ -1,18 +1,22 @@
 use super::*;
+use serde::Deserialize;
 use serde_json::json;
+use std::collections::BTreeSet;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 pub struct BrowserEditor {
     editor: Editor,
     preview: Option<Editor>,
-    preview_sources: Vec<Option<usize>>,
-    pending_words: Vec<bool>,
-    deleted_words: usize,
     preview_cut_count: usize,
     source_revision: u32,
     ctx: Context,
-    dragging: bool,
+}
+
+#[derive(Deserialize)]
+struct PlannerScope {
+    visible: Vec<usize>,
+    selected: Option<Vec<usize>>,
 }
 
 impl BrowserEditor {
@@ -37,23 +41,24 @@ impl BrowserEditor {
         self.preview.as_mut().unwrap_or(&mut self.editor)
     }
 
-    fn plan_request(&self, goal: String) -> Result<agent::Request, String> {
-        let (scope, selection) = if let Some(preview) = &self.preview {
-            if let Some(selection) = preview.cursor.selection() {
-                (
-                    crate::transcript_edit::selected_source_scope(&self.preview_sources, selection)
-                        .map_err(str::to_owned)?,
-                    true,
-                )
-            } else {
-                (0..self.editor.words.len(), false)
+    fn plan_request(&self, goal: String, scope: Option<&str>) -> Result<agent::Request, String> {
+        let e = &self.editor;
+        let mut request = e.agent_request(goal, 0..e.words.len(), false);
+        if let Some(scope) = scope {
+            let scope: PlannerScope = serde_json::from_str(scope)
+                .map_err(|_| "Could not read the transcript selection.")?;
+            let original_ids = |indexes: Vec<usize>| {
+                indexes
+                    .into_iter()
+                    .filter_map(|index| e.transcript_sources.get(index).copied().flatten())
+                    .collect::<BTreeSet<_>>()
+            };
+            request.editor_words = Some(original_ids(scope.visible));
+            if let Some(selected) = scope.selected {
+                request.select_words(&original_ids(selected))?;
             }
-        } else {
-            self.editor
-                .agent_scope(self.editor.cursor.selection())
-                .ok_or("Select at least one original transcript word for the agent.")?
-        };
-        Ok(self.editor.agent_request(goal, scope, selection))
+        }
+        Ok(request)
     }
 }
 
@@ -72,13 +77,9 @@ impl BrowserEditor {
         Ok(Self {
             editor,
             preview: None,
-            preview_sources: Vec::new(),
-            pending_words: Vec::new(),
-            deleted_words: 0,
             preview_cut_count: 0,
             source_revision: 0,
             ctx,
-            dragging: false,
         })
     }
 
@@ -89,9 +90,6 @@ impl BrowserEditor {
             e.poll_source(&self.ctx);
             if !Arc::ptr_eq(&old_audio, &e.audio) {
                 self.preview = None;
-                self.preview_sources.clear();
-                self.pending_words.clear();
-                self.deleted_words = 0;
                 self.preview_cut_count = 0;
                 self.source_revision += 1;
             }
@@ -164,29 +162,15 @@ impl BrowserEditor {
             .iter()
             .map(|word| transcript::is_removed(word, &cuts))
             .collect();
-        let cut_words: Vec<_> = p
-            .transcript_words
-            .iter()
-            .map(|word| transcript::is_cut(word, &cuts))
-            .collect();
-        let pending_words = self.preview.as_ref().map_or_else(
-            || {
-                p.transcript_words
-                    .iter()
-                    .map(|word| p.pending_span(word).is_some())
-                    .collect()
-            },
-            |_| self.pending_words.clone(),
-        );
         json!({
             "title": e.title, "duration": p.timeline_audio().duration(), "words": p.transcript_words,
-            "removed": removed, "cutWords": cut_words, "cuts": cuts, "cutCount": cut_count, "peaks": p.peaks,
-            "pendingWords": pending_words, "deletedWords": self.deleted_words, "arrangedPreview": self.preview.is_some(),
+            "removed": removed, "cuts": cuts, "cutCount": cut_count, "peaks": p.peaks,
+            "arrangedPreview": self.preview.is_some(),
             "sourceKey": e.save_key, "sourceRevision": self.source_revision,
             "editWords": edit_words, "sourceCuts": source_cuts,
             "hasTranscript": !e.words.is_empty() || !e.transcript_words.is_empty(),
             "suggestions": suggestions, "focus": e.session.focus,
-            "selection": p.cursor.selection(), "status": e.status,
+            "status": e.status,
             "source": source, "sourceMessage": source_message, "sourceError": e.source_error,
             "saveState": save_state, "canSave": e.save.can_save(), "saveError": save_error,
             "playbackAvailable": e.playback_available() && !p.timeline_audio().frames.is_empty(), "feedbackError": e.feedback.error,
@@ -195,15 +179,9 @@ impl BrowserEditor {
     }
 
     pub fn transport(&mut self) -> String {
-        let dragging = self.dragging;
         let ctx = self.ctx.clone();
         let e = self.active();
-        let playback_word = if dragging {
-            e.playback_target()
-                .and_then(|word| (!word.after).then_some(word.index))
-        } else {
-            e.follow_playback()
-        };
+        let playback_word = e.follow_playback();
         let speech_word = e.poll_speech(&ctx);
         let caret = e.cursor.target(e.transcript_words.len()).map(|word| {
             json!({
@@ -227,12 +205,11 @@ impl BrowserEditor {
     }
 
     pub fn command(&mut self, action: &str) {
-        if matches!(action, "play" | "export" | "selectAll") {
+        if matches!(action, "play" | "export") {
             let e = self.active();
             match action {
                 "play" => e.toggle(),
                 "export" => e.export(),
-                "selectAll" => e.select_all(),
                 _ => unreachable!(),
             }
             if action == "export"
@@ -333,13 +310,6 @@ impl BrowserEditor {
         true
     }
 
-    pub fn selection_text(&self) -> String {
-        self.preview
-            .as_ref()
-            .unwrap_or(&self.editor)
-            .selection_text()
-    }
-
     pub fn seek(&mut self, time: f64) {
         self.active().seek_playhead(time);
     }
@@ -351,75 +321,27 @@ impl BrowserEditor {
         }
     }
 
-    pub fn set_dragging(&mut self, dragging: bool) {
-        self.dragging = dragging;
-        self.active().drag_selecting = dragging;
-    }
-
-    pub fn place_word(&mut self, index: usize, after: bool, extend: bool, preview: bool) {
-        let playback_available = self.editor.playback_available();
-        let e = self.active();
-        if index >= e.transcript_words.len() {
-            return;
-        }
-        e.token_anchor = e.transcript_sources[index].map(|source| e.words[source].start);
-        e.token_selection = None;
-        e.cursor
-            .place_with_affinity(index + usize::from(after), extend, after);
-        if preview && !extend && playback_available {
-            e.preview_clicked_word(index);
-        } else {
-            e.transport.lock().unwrap().scrub = None;
-        }
-    }
-
-    pub fn move_caret(&mut self, key: &str, extend: bool, jump: bool, rects: &[f32]) {
-        let key = match key {
-            "ArrowLeft" => Key::ArrowLeft,
-            "ArrowRight" => Key::ArrowRight,
-            "ArrowUp" => Key::ArrowUp,
-            "ArrowDown" => Key::ArrowDown,
-            "Home" => Key::Home,
-            "End" => Key::End,
-            _ => return,
-        };
-        let e = self.active();
-        e.word_rects = rects
-            .chunks_exact(5)
-            .map(|r| {
-                (
-                    r[0] as usize,
-                    egui::Rect::from_min_max(pos2(r[1], r[2]), pos2(r[3], r[4])),
-                )
-            })
-            .collect();
-        e.move_caret(key, extend, jump);
-    }
-
-    pub fn plan_input(&self, goal: String) -> Result<String, JsValue> {
+    pub fn plan_input(&self, goal: String, scope: Option<String>) -> Result<String, JsValue> {
         let request = self
-            .plan_request(goal)
+            .plan_request(goal, scope.as_deref())
             .map_err(|error| JsValue::from_str(&error))?;
-        let preview_ids = self.preview.as_ref().map(|_| {
-            self.preview_sources
-                .iter()
-                .flatten()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>()
-        });
         let words: Vec<_> = request
             .visible_words()
-            .filter(|(id, _)| preview_ids.as_ref().is_none_or(|ids| ids.contains(id)))
             .map(|(id, word)| json!({ "id": id, "text": word.text, "start": word.start, "end": word.end }))
             .collect();
         Ok(json!({ "goal": request.goal, "words": words, "source_revision": self.source_revision }).to_string())
     }
 
-    pub fn plan(&mut self, goal: String, proposals: Option<String>) -> Option<String> {
+    pub fn plan(
+        &mut self,
+        goal: String,
+        proposals: Option<String>,
+        scope: Option<String>,
+    ) -> Option<String> {
         if goal.trim().is_empty() {
             return None;
         }
-        let request = match self.plan_request(goal) {
+        let request = match self.plan_request(goal, scope.as_deref()) {
             Ok(request) => request,
             Err(error) => return Some(error),
         };
@@ -525,7 +447,7 @@ impl BrowserEditor {
     }
 
     pub fn set_transcript(&mut self, parts: Option<String>) -> Result<(), JsValue> {
-        let (preview, sources, pending, deleted, cut_count) = if let Some(parts) = parts {
+        let (preview, cut_count) = if let Some(parts) = parts {
             let e = &self.editor;
             let parts = serde_json::from_str(&parts)
                 .map_err(|error| JsValue::from_str(&error.to_string()))?;
@@ -542,11 +464,6 @@ impl BrowserEditor {
                 parts,
             )
             .map_err(JsValue::from_str)?;
-            let sources = arranged
-                .sources
-                .iter()
-                .map(|source| source.and_then(|index| e.transcript_sources[index]))
-                .collect();
             let preview = Editor::new(
                 &self.ctx,
                 Arc::new(arranged.audio),
@@ -555,21 +472,12 @@ impl BrowserEditor {
                 e.title.clone(),
                 false,
             );
-            (
-                Some(preview),
-                sources,
-                arranged.pending,
-                arranged.deleted,
-                arranged.cut_count,
-            )
+            (Some(preview), arranged.cut_count)
         } else {
-            (None, Vec::new(), Vec::new(), 0, 0)
+            (None, 0)
         };
         self.pause();
         self.preview = preview;
-        self.preview_sources = sources;
-        self.pending_words = pending;
-        self.deleted_words = deleted;
         self.preview_cut_count = cut_count;
         Ok(())
     }

@@ -3,7 +3,7 @@ import * as monaco from "monaco-editor/editor/editor.main.js";
 import { useEffect, useRef } from "react";
 import { installInlineReview } from "./monaco-review.js";
 import { installRewrite } from "./monaco-rewrite.js";
-import { inlineReviews, keptAfterCut } from "./transcript-edit.js";
+import { inlineReviews, keptAfterCut, plannerScope } from "./transcript-edit.js";
 
 globalThis.MonacoEnvironment = {
   getWorker: () => new Worker(new URL("./monaco-worker.js", import.meta.url), { type: "module" }),
@@ -111,6 +111,14 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       inline.watchCaret();
     });
     actions.current = {
+      planningScope() {
+        const selection = instance.getSelection();
+        const span = selection && !selection.isEmpty() ? {
+          start: model.getOffsetAt(selection.getStartPosition()),
+          end: model.getOffsetAt(selection.getEndPosition()),
+        } : null;
+        return plannerScope(current.current.words, model.getValue(), reference, span);
+      },
       offset() {
         return model.getOffsetAt(instance.getPosition());
       },

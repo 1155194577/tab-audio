@@ -171,6 +171,15 @@ export function rewriteSelection(words, text, reference, { start, end }) {
   return { text: text.slice(start, end), sources };
 }
 
+export function plannerScope(words, text, reference, span) {
+  const parts = alignTranscript(words, text, reference).filter((part) => part.source !== undefined);
+  const sources = (items) => [...new Set(items.map((part) => part.source))];
+  return {
+    visible: sources(parts),
+    selected: span ? sources(parts.filter((part) => part.start < span.end && span.start < part.end)) : null,
+  };
+}
+
 export function sameRewriteScope(a, b) {
   return a.text === b.text && a.sources.length === b.sources.length && a.sources.every((source, i) => source === b.sources[i]);
 }

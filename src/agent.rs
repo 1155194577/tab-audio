@@ -7,7 +7,11 @@ use crate::{
 use serde::Deserialize;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    sync::Arc,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{io::Read, time::Duration};
 
@@ -19,6 +23,7 @@ pub struct Request {
     pub words: Vec<Word>,
     pub scope: Range<usize>,
     pub selection: bool,
+    pub editor_words: Option<BTreeSet<usize>>,
     pub suggestions: Vec<Suggestion>,
     pub applied: Vec<Cut>,
     pub codec: Codec,
@@ -63,7 +68,33 @@ impl Request {
         self.scope
             .clone()
             .map(|id| (id, &self.words[id]))
-            .filter(|(_, word)| !crate::transcript::is_removed(word, &self.applied))
+            .filter(|(id, word)| {
+                self.editor_words
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(id))
+                    && !crate::transcript::is_removed(word, &self.applied)
+            })
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn select_words(&mut self, selected: &BTreeSet<usize>) -> Result<(), &'static str> {
+        let mut audible = self
+            .visible_words()
+            .map(|(id, _)| id)
+            .filter(|id| selected.contains(id));
+        let first = audible
+            .next()
+            .ok_or("Select at least one original transcript word for the agent.")?;
+        let scope = first..audible.last().unwrap_or(first) + 1;
+        if self
+            .visible_words()
+            .any(|(id, _)| scope.contains(&id) && !selected.contains(&id))
+        {
+            return Err("Select a continuous range of original transcript words for the agent.");
+        }
+        self.scope = scope;
+        self.selection = true;
+        Ok(())
     }
 
     fn bounds(&self) -> Cut {
@@ -139,6 +170,18 @@ impl Request {
             && snapped.end <= bounds.end
             && snapped.end > snapped.start
             && !range.is_empty()
+            && self.editor_words.as_ref().is_none_or(|ids| {
+                self.words
+                    .iter()
+                    .enumerate()
+                    .filter(|(id, _)| !ids.contains(id))
+                    .all(|(_, word)| {
+                        !snapped.overlaps(Cut {
+                            start: word.start,
+                            end: word.end,
+                        }) || crate::transcript::is_removed(word, &self.applied)
+                    })
+            })
             && !prior
                 .clone()
                 .any(|other| self.snapped(other).overlaps(snapped))
@@ -726,6 +769,7 @@ mod tests {
             audio: Arc::new(Audio::demo().unwrap()),
             scope: 0..words.len(),
             selection: false,
+            editor_words: None,
             words,
             suggestions,
             applied: vec![],
@@ -759,6 +803,40 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 3]
         );
+    }
+
+    #[test]
+    fn planner_selection_spans_cut_words_but_not_unselected_audible_words() {
+        let mut request = demo("");
+        let selected = [1, 3].into_iter().collect();
+        assert!(request.select_words(&selected).is_err());
+        request.applied = vec![request.word_cut(2, 2).unwrap()];
+        request.select_words(&selected).unwrap();
+        assert_eq!(request.scope, 1..4);
+        assert!(request.selection);
+        assert_eq!(
+            request
+                .visible_words()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+    }
+
+    #[test]
+    fn draft_scope_omits_deleted_words_from_cloud_and_offline_cuts() {
+        let mut request = demo("");
+        request.editor_words = Some([1, 3].into_iter().collect());
+        request.select_words(&[1, 3].into_iter().collect()).unwrap();
+        assert_eq!(
+            request
+                .visible_words()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert!(request.allowed(request.word_cut(1, 1).unwrap(), &[]));
+        assert!(!request.allowed(request.word_cut(1, 3).unwrap(), &[]));
     }
 
     #[test]
