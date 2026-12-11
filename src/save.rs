@@ -1,21 +1,35 @@
 use crate::{
     audio::Audio,
-    edit::{Cut, Suggestion, Word},
+    edit::{Cut, Suggestion},
     session::{Decision, Session},
 };
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Checkpoint {
-    decisions: Vec<Decision>,
+    reviews: Vec<Review>,
     manual: Vec<Cut>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct Review {
+    suggestion: Suggestion,
+    decision: Decision,
 }
 
 impl Checkpoint {
     pub fn capture(session: &Session, suggestions: &[Suggestion], detector_count: usize) -> Self {
         let (detector, agent) = session.decisions.split_at(detector_count);
         Self {
-            decisions: detector.to_vec(),
+            reviews: suggestions[..detector_count]
+                .iter()
+                .zip(detector)
+                .filter(|(_, decision)| **decision != Decision::Pending)
+                .map(|(&suggestion, &decision)| Review {
+                    suggestion,
+                    decision,
+                })
+                .collect(),
             manual: session
                 .manual
                 .iter()
@@ -31,17 +45,33 @@ impl Checkpoint {
         }
     }
 
-    pub fn restore(&self, session: &mut Session) -> Result<(), String> {
-        if self.decisions.len() != session.decisions.len()
-            || !self
-                .manual
-                .iter()
-                .all(|cut| cut.start >= 0.0 && cut.end > cut.start && cut.end.is_finite())
+    pub fn restore(
+        &self,
+        session: &mut Session,
+        audio: &Audio,
+        suggestions: &[Suggestion],
+    ) -> Result<(), String> {
+        if !self
+            .manual
+            .iter()
+            .chain(self.reviews.iter().map(|review| &review.suggestion.cut))
+            .all(|cut| cut.start >= 0.0 && cut.end > cut.start && cut.end.is_finite())
         {
             return Err("Saved edits do not match this recording".into());
         }
-        session.decisions.clone_from(&self.decisions);
         session.manual.clone_from(&self.manual);
+        let frames = |cut: Cut| (audio.at(cut.start), audio.at(cut.end));
+        for review in &self.reviews {
+            let suggestion = review.suggestion;
+            let same_suggestion = |candidate: &Suggestion| {
+                candidate.kind == suggestion.kind && frames(candidate.cut) == frames(suggestion.cut)
+            };
+            if let Some(index) = suggestions.iter().position(same_suggestion) {
+                session.decisions[index] = review.decision;
+            } else if review.decision == Decision::Accepted {
+                session.manual.push(suggestion.cut);
+            }
+        }
         let next = session.pending_from(0).next();
         session.focus = next;
         Ok(())
@@ -112,7 +142,7 @@ impl Save {
     }
 }
 
-pub fn key(audio: &Audio, words: &[Word], suggestions: &[Suggestion]) -> String {
+pub fn key(audio: &Audio) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
     let mut add = |bytes: &[u8]| {
         for byte in bytes {
@@ -127,20 +157,7 @@ pub fn key(audio: &Audio, words: &[Word], suggestions: &[Suggestion]) -> String 
             add(&sample.to_le_bytes());
         }
     }
-    add(&(words.len() as u64).to_le_bytes());
-    for word in words {
-        add(&(word.text.len() as u64).to_le_bytes());
-        add(word.text.as_bytes());
-        add(&word.start.to_le_bytes());
-        add(&word.end.to_le_bytes());
-        add(&(word.paragraph as u64).to_le_bytes());
-    }
-    for suggestion in suggestions {
-        add(&[suggestion.kind as u8]);
-        add(&suggestion.cut.start.to_le_bytes());
-        add(&suggestion.cut.end.to_le_bytes());
-    }
-    format!("tab-audio-edits-v1-{hash:016x}")
+    format!("tab-audio-edits-v2-{hash:016x}")
 }
 
 pub fn load(key: &str) -> Result<Option<Checkpoint>, String> {
@@ -212,7 +229,7 @@ mod tests {
 
     fn with_cut() -> Checkpoint {
         Checkpoint {
-            decisions: vec![Decision::Accepted],
+            reviews: Vec::new(),
             manual: vec![Cut {
                 start: 2.0,
                 end: 3.0,
@@ -283,10 +300,45 @@ mod tests {
         let json = serde_json::to_string(&snapshot).unwrap();
         let snapshot: Checkpoint = serde_json::from_str(&json).unwrap();
         let mut reopened = Session::new(1);
-        snapshot.restore(&mut reopened).unwrap();
+        let audio = Audio::demo().unwrap();
+        snapshot
+            .restore(&mut reopened, &audio, &suggestions[..1])
+            .unwrap();
         assert_eq!(reopened.decisions, [Decision::Skipped]);
         assert_eq!(reopened.manual, [cut]);
         assert_eq!(reopened.focus, None);
         assert!(!reopened.undo());
+    }
+
+    #[test]
+    fn reopening_audio_without_a_transcript_keeps_accepted_cuts() {
+        let cut = Cut {
+            start: 2.0,
+            end: 3.0,
+        };
+        let other_cut = Cut {
+            start: 3.0,
+            end: 4.0,
+        };
+        let suggestions = [
+            Suggestion {
+                kind: Kind::Filler,
+                cut,
+            },
+            Suggestion {
+                kind: Kind::Pause,
+                cut: other_cut,
+            },
+        ];
+        let mut session = Session::new(suggestions.len());
+        session.decide(Decision::Accepted);
+        session.decide(Decision::Skipped);
+        session.add_manual(other_cut);
+        let snapshot = Checkpoint::capture(&session, &suggestions, suggestions.len());
+        let audio = Audio::demo().unwrap();
+        let mut reopened = Session::new(0);
+        snapshot.restore(&mut reopened, &audio, &[]).unwrap();
+        assert_eq!(reopened.manual, [other_cut, cut]);
+        assert!(reopened.decisions.is_empty());
     }
 }

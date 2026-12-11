@@ -312,9 +312,11 @@ impl Editor {
             .collect();
         let detector_count = suggestions.len();
         let mut session = Session::new(detector_count);
-        let save_key = save::key(&audio, &words, &suggestions);
+        let save_key = save::key(&audio);
         let restored = save::load(&save_key).and_then(|checkpoint| match checkpoint {
-            Some(checkpoint) => checkpoint.restore(&mut session).map(|()| true),
+            Some(checkpoint) => checkpoint
+                .restore(&mut session, &audio, &suggestions)
+                .map(|()| true),
             None => Ok(false),
         });
         let save = Save::new(Checkpoint::capture(&session, &suggestions, detector_count));
