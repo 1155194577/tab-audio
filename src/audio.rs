@@ -203,6 +203,13 @@ impl Join {
 pub struct Plan(pub Vec<Arc<Join>>);
 
 impl Plan {
+    pub fn after_blend(&self, caret: usize) -> usize {
+        let i = self.0.partition_point(|join| join.end <= caret);
+        self.0[..i]
+            .last()
+            .map_or(caret, |join| caret.max(join.end + join.blend.len()))
+    }
+
     pub fn preview(&self, audio: &Audio, caret: usize) -> (usize, usize) {
         let mut removed = 0;
         let mut center = caret.min(audio.frames.len());

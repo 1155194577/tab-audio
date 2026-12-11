@@ -36,6 +36,7 @@ impl Transport {
             (start * rate, duration * rate)
         } else {
             let (start, frames) = self.plan.preview(audio, self.position as usize);
+            self.position = self.plan.after_blend(self.position as usize) as f64;
             (start as f64, frames as f64)
         };
         self.scrub = (remaining > 0.0).then_some(Scrub {
@@ -209,5 +210,17 @@ mod tests {
         assert!(t.scrub.is_none());
         assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
         assert_eq!(t.position, 2_000.0);
+
+        for caret in [3.0, 3.004] {
+            t.scrub_at(&audio, caret);
+            for _ in 0..1_000 {
+                t.next_frame(&audio, 1.0);
+            }
+            assert!(t.scrub.is_none());
+            assert_eq!(t.position, 3_008.0);
+        }
+        t.playing = true;
+        assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
+        assert_eq!(t.position, 3_009.0);
     }
 }
