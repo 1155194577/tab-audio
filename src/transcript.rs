@@ -139,6 +139,12 @@ impl Cursor {
             }),
             _ => return false,
         };
+        let mut next = next;
+        if key == Key::ArrowRight && !extend && !trailing {
+            while next < len && is_removed(&words[next], cuts) {
+                next += 1;
+            }
+        }
         let changed = self.place_with_affinity(next, extend, trailing);
         self.column = column;
         changed || previous != self.target(len)
@@ -160,6 +166,23 @@ pub fn visible_rect(rects: &[(usize, Rect)], index: usize) -> Option<&(usize, Re
         .iter()
         .find(|(i, _)| *i >= index)
         .or_else(|| rects.last())
+}
+
+/// Whether cuts cover the whole word, so the transcript hides it.
+pub fn is_removed(word: &Word, cuts: &[Cut]) -> bool {
+    let mut spans: Vec<_> = cuts
+        .iter()
+        .filter(|cut| cut.end > word.start && cut.start < word.end)
+        .collect();
+    spans.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut covered = word.start;
+    for cut in spans {
+        if cut.start > covered {
+            return false;
+        }
+        covered = covered.max(cut.end);
+    }
+    covered >= word.end
 }
 
 pub fn is_cut(word: &Word, cuts: &[Cut]) -> bool {
@@ -473,4 +496,41 @@ mod tests {
         assert_eq!(visible_rect(&rects, 5).map(|r| r.0), Some(3));
         assert!(visible_rect(&[], 0).is_none());
     }
+
+    #[test]
+    fn only_fully_cut_words_are_removed() {
+        let word = Word {
+            text: "word".into(),
+            start: 1.0,
+            end: 2.0,
+            paragraph: 0,
+        };
+        let cut = |start, end| Cut { start, end };
+        assert!(is_removed(&word, &[cut(0.5, 2.0)]));
+        assert!(is_removed(&word, &[cut(1.5, 2.5), cut(1.0, 1.5)]));
+        assert!(!is_removed(&word, &[cut(1.2, 1.4)]));
+        assert!(!is_removed(&word, &[cut(1.0, 1.4), cut(1.5, 2.0)]));
+        assert!(is_cut(&word, &[cut(1.2, 1.4)]));
+    }
+
+    #[test]
+    fn right_arrow_lands_past_removed_words() {
+        let words: Vec<_> = (0..4)
+            .map(|i| Word {
+                text: format!("w{i}"),
+                start: f64::from(i),
+                end: f64::from(i) + 0.5,
+                paragraph: 0,
+            })
+            .collect();
+        let cuts = [Cut {
+            start: 1.0,
+            end: 2.5,
+        }];
+        let mut cursor = Cursor::default();
+        cursor.place(0, false);
+        cursor.navigate(Key::ArrowRight, false, false, &words, &cuts, &[]);
+        assert_eq!(cursor.target(words.len()).map(|t| t.index), Some(3));
+    }
+
 }
