@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tab Audio",
+  "version": "0.1.0",
+  "identifier": "dev.tabaudio.app",
+  "build": {
+    "beforeBuildCommand": "npm run build:desktop",
+    "beforeDevCommand": "npm run build:desktop",
+    "frontendDist": "../web/desktop-dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Tab Audio",
+        "width": 1200,
+        "height": 900,
+        "minWidth": 760,
+        "minHeight": 565,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "infoPlist": "Info.plist"
+    }
+  }
+}

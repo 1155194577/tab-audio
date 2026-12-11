@@ -51,14 +51,14 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       } : { start: 0, end: 0 };
     };
     const proposed = () => inlineReviews(current.current.words, model.getValue(), current.current.suggestions, reference, scopeFor);
-    const review = (index, accept) => {
+    const review = async (index, accept) => {
       const proposal = accept ? proposed().find((item) => item.index === index) : undefined;
       if (accept && plannerSelections.has(index) && !proposal) return;
       const ranges = proposal?.ranges;
       const before = version;
       const beforeReference = reference;
       const afterReference = ranges?.length ? keptAfterCut(current.current.words, model.getValue(), ranges, reference) : reference;
-      if (!current.current.onReview(index, accept, Boolean(proposal?.draftOnly))) return;
+      if (!(await current.current.onReview(index, accept, Boolean(proposal?.draftOnly)))) return;
       inline.hide();
       instance.pushUndoStop();
       if (ranges?.length) {
@@ -89,11 +89,11 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
         inline.watchCaret();
       });
     const completions = monaco.languages.registerInlineCompletionsProvider("plaintext", {
-      provideInlineCompletions(target, position) {
+      async provideInlineCompletions(target, position) {
         if (target !== model || !current.current.visible || current.current.readOnly || rewrite.active() ||
             inline.active() || typedVersion !== model.getVersionId() || !instance.getSelection().isEmpty() ||
             position.column !== model.getLineMaxColumn(position.lineNumber)) return { items: [] };
-        const insertText = current.current.completion(model.getLineContent(position.lineNumber));
+        const insertText = await current.current.completion(model.getLineContent(position.lineNumber));
         return { items: insertText ? [{ insertText, range: monaco.Range.fromPositions(position) }] : [] };
       },
       handleItemDidShow() { inline.hide(); },
