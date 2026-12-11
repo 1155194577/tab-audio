@@ -41,6 +41,7 @@ const REMOVAL_BG: Color32 = Color32::from_rgb(94, 49, 54);
 const REPLACEMENT_BG: Color32 = Color32::from_rgb(36, 67, 57);
 const ACTION_BLUE: Color32 = Color32::from_rgb(61, 165, 216);
 const SUGGESTION_DELAY: Duration = Duration::from_millis(450);
+const SUGGESTION_SNOOZE: Duration = Duration::from_secs(300);
 const COMPLETION_DELAY: Duration = Duration::from_millis(300);
 const WAVEFORM_BUCKETS: usize = 220;
 
@@ -75,6 +76,39 @@ struct Typing {
     text: String,
     completion: Option<String>,
     complete_after: Option<f64>,
+}
+
+enum SuggestionAction {
+    GoToOrAccept,
+    Reject,
+    ToggleCollapsed,
+    Snooze,
+    Resume,
+    Feedback,
+}
+
+fn sentence_range(words: &[Word], start: usize, end: usize) -> Range<usize> {
+    let boundary = |word: &Word| {
+        word.text
+            .trim_end_matches(['"', '\'', '”', '’', ')'])
+            .ends_with(['.', '?', '!', '。', '？', '！'])
+    };
+    let first = (0..start)
+        .rev()
+        .take_while(|&i| words[i].paragraph == words[start].paragraph && !boundary(&words[i]))
+        .last()
+        .unwrap_or(start);
+    let last = (end..words.len())
+        .take_while(|&i| words[i].paragraph == words[end].paragraph)
+        .find(|&i| boundary(&words[i]))
+        .unwrap_or_else(|| {
+            end + words[end..]
+                .iter()
+                .take_while(|word| word.paragraph == words[end].paragraph)
+                .count()
+                - 1
+        });
+    first..last + 1
 }
 
 fn predict_suffix(words: &[Word], text: &str) -> Option<String> {
@@ -372,7 +406,12 @@ pub struct Editor {
     suggestions: Vec<Suggestion>,
     session: Session,
     suggestion_after: Option<f64>,
-    revealed_suggestion: Option<usize>,
+    suggestion_visible: Option<usize>,
+    jump_suggestion: Option<usize>,
+    suggestion_snoozed_until: Option<f64>,
+    suggestion_collapsed: bool,
+    suggestion_menu: Option<usize>,
+    suggestion_feedback: Option<(usize, String)>,
     save: Save,
     save_key: String,
     feedback: Dataset,
@@ -525,7 +564,12 @@ impl Editor {
             suggestions,
             session,
             suggestion_after: None,
-            revealed_suggestion: None,
+            suggestion_visible: None,
+            jump_suggestion: None,
+            suggestion_snoozed_until: None,
+            suggestion_collapsed: false,
+            suggestion_menu: None,
+            suggestion_feedback: None,
             save,
             save_key,
             feedback: Dataset::new(),
@@ -879,9 +923,11 @@ impl Editor {
     }
 
     fn inline_suggestion(&self) -> Option<usize> {
-        self.session
-            .focus
-            .filter(|_| self.suggestion_after.is_none() && self.typing.is_none())
+        self.session.focus.filter(|_| {
+            self.suggestion_after.is_none()
+                && self.suggestion_snoozed_until.is_none()
+                && self.typing.is_none()
+        })
     }
 
     fn delay_suggestion(&mut self, ctx: &Context) {
@@ -890,6 +936,13 @@ impl Editor {
     }
 
     fn advance_suggestion(&mut self, now: f64, ctx: &Context) {
+        if let Some(until) = self.suggestion_snoozed_until {
+            if now >= until {
+                self.suggestion_snoozed_until = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+            }
+        }
         if let Some(after) = self.suggestion_after {
             let remaining = after - now;
             if remaining <= 0.0 {
@@ -1434,27 +1487,12 @@ impl Editor {
         let Some(index) = self
             .session
             .focus
-            .filter(|_| self.suggestion_after.is_none())
+            .filter(|_| self.suggestion_after.is_none() && self.suggestion_snoozed_until.is_none())
         else {
             return;
         };
         let s = self.suggestions[index];
-        let (proposal_id, edit) = if let Some(review) = self.agent_edits.get(&index) {
-            (
-                review.proposal_id,
-                self.feedback_edit(
-                    s.cut,
-                    Source::Agent,
-                    Some(Kind::Agent),
-                    Some((review.planner, review.edit.warning.is_some())),
-                ),
-            )
-        } else {
-            (
-                self.detector_proposals[index],
-                self.feedback_edit(s.cut, Source::Detector, Some(s.kind), None),
-            )
-        };
+        let (proposal_id, edit) = self.suggestion_feedback_edit(index);
         self.session.decide(decision);
         self.edits_changed();
         prioritize_agent_reviews(&mut self.session, index, |i| {
@@ -1496,6 +1534,263 @@ impl Editor {
         self.token_selection = None;
         self.token_anchor = None;
         self.queue();
+    }
+
+    fn suggestion_feedback_edit(&self, index: usize) -> (u64, feedback::Edit) {
+        let s = self.suggestions[index];
+        if let Some(review) = self.agent_edits.get(&index) {
+            (
+                review.proposal_id,
+                self.feedback_edit(
+                    s.cut,
+                    Source::Agent,
+                    Some(Kind::Agent),
+                    Some((review.planner, review.edit.warning.is_some())),
+                ),
+            )
+        } else {
+            (
+                self.detector_proposals[index],
+                self.feedback_edit(s.cut, Source::Detector, Some(s.kind), None),
+            )
+        }
+    }
+
+    fn suggestion_feedback_prompt(&mut self, ctx: &Context) {
+        let Some((index, note)) = &mut self.suggestion_feedback else {
+            return;
+        };
+        let mut open = true;
+        let mut submit = false;
+        egui::Window::new("Suggestion feedback")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("Saved locally in the edit dataset.");
+                ui.add(
+                    egui::TextEdit::multiline(note)
+                        .hint_text("What should this suggestion do differently?")
+                        .desired_width(280.0)
+                        .desired_rows(3)
+                        .char_limit(500),
+                );
+                ui.horizontal(|ui| {
+                    submit = ui
+                        .add_enabled(!note.trim().is_empty(), egui::Button::new("Save feedback"))
+                        .clicked();
+                });
+            });
+        if submit {
+            let index = *index;
+            let (_, note) = self.suggestion_feedback.take().unwrap();
+            if self.session.decisions.get(index) == Some(&Decision::Pending) {
+                let (id, edit) = self.suggestion_feedback_edit(index);
+                self.feedback.note(id, edit, note.trim().to_owned());
+                self.status = "Suggestion feedback recorded".into();
+            }
+        } else if !open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.suggestion_feedback = None;
+        }
+    }
+
+    fn suggestion_anchor(&self, mut s: Suggestion) -> Option<usize> {
+        s.cut = self.display_cut(s.cut);
+        let cuts = self.timeline_cuts(false);
+        self.transcript_sources
+            .iter()
+            .enumerate()
+            .position(|(n, source)| {
+                !transcript::is_removed(&self.transcript_words[n], &cuts)
+                    && source.is_some_and(|i| {
+                        gap_tag_after(&self.words, i, &s)
+                            || transcript::is_cut(&self.words[i], &[s.cut])
+                    })
+            })
+    }
+
+    fn suggestion_preview(
+        &self,
+        ui: &mut Ui,
+        suggestion: Suggestion,
+        anchor: usize,
+        tail: usize,
+        cuts: &[Cut],
+    ) {
+        let words = sentence_range(&self.transcript_words, anchor, tail.max(anchor))
+            .filter(|&i| !transcript::is_removed(&self.transcript_words[i], cuts))
+            .map(|i| {
+                let source = self.transcript_sources[i].map(|i| &self.words[i]);
+                let affected = source.is_some_and(|w| transcript::is_cut(w, &[suggestion.cut]));
+                let removed = source.is_some_and(|w| transcript::is_removed(w, &[suggestion.cut]));
+                (&self.transcript_words[i].text, affected, removed)
+            })
+            .collect::<Vec<_>>();
+        let gap = !words.iter().any(|(_, affected, _)| *affected);
+        let first_changed = words.iter().position(|(_, affected, _)| *affected);
+        let last_changed = words.iter().rposition(|(_, affected, _)| *affected);
+        ui.columns(2, |columns| {
+            columns[0].horizontal_wrapped(|ui| {
+                for (text, affected, _) in &words {
+                    let label = RichText::new(text.as_str());
+                    ui.label(if *affected {
+                        label
+                            .color(REMOVAL)
+                            .background_color(REMOVAL_BG)
+                            .strikethrough()
+                    } else {
+                        label
+                    });
+                }
+                if gap {
+                    ui.label(
+                        RichText::new(format!("{:.1}s gap", suggestion.cut.duration()))
+                            .color(REMOVAL)
+                            .background_color(REMOVAL_BG)
+                            .strikethrough(),
+                    );
+                }
+            });
+            Frame::new()
+                .fill(REPLACEMENT_BG)
+                .stroke(Stroke::new(1.0_f32, MINT))
+                .corner_radius(4.0)
+                .inner_margin(6.0)
+                .show(&mut columns[1], |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, (text, affected, removed)) in words.iter().enumerate() {
+                            if !removed {
+                                let joined = first_changed == i.checked_add(1)
+                                    || last_changed.is_some_and(|last| last + 1 == i);
+                                let label = RichText::new(text.as_str());
+                                ui.label(if *affected || joined {
+                                    label.color(BG).background_color(MINT)
+                                } else {
+                                    label
+                                });
+                            }
+                        }
+                        if gap || words.iter().all(|(_, _, removed)| *removed) {
+                            let label = if gap {
+                                "Shorter gap"
+                            } else {
+                                "Sentence removed"
+                            };
+                            ui.label(RichText::new(label).color(BG).background_color(MINT));
+                        }
+                    });
+                });
+        });
+    }
+
+    fn suggestion_action(&mut self, action: SuggestionAction, ctx: &Context) {
+        if matches!(action, SuggestionAction::Resume) {
+            self.suggestion_snoozed_until = None;
+            return;
+        }
+        let Some(index) = self.inline_suggestion() else {
+            return;
+        };
+        match action {
+            SuggestionAction::GoToOrAccept => {
+                if let Some(anchor) = self.suggestion_anchor(self.suggestions[index])
+                    && (self.suggestion_visible != Some(index)
+                        || self
+                            .cursor
+                            .target(self.transcript_words.len())
+                            .map(|word| word.index)
+                            != Some(anchor)
+                        || self.cursor.selection().is_some())
+                {
+                    self.cursor.place(anchor, false);
+                    self.transport.lock().unwrap().playing = false;
+                    self.jump_suggestion = Some(index);
+                    ctx.request_repaint();
+                } else {
+                    self.decide_suggestion(Decision::Accepted, ctx);
+                }
+            }
+            SuggestionAction::Reject => self.decide_suggestion(Decision::Skipped, ctx),
+            SuggestionAction::ToggleCollapsed => {
+                self.suggestion_collapsed = !self.suggestion_collapsed
+            }
+            SuggestionAction::Snooze => {
+                self.suggestion_snoozed_until =
+                    Some(ctx.input(|i| i.time) + SUGGESTION_SNOOZE.as_secs_f64());
+                ctx.request_repaint_after(SUGGESTION_SNOOZE);
+            }
+            SuggestionAction::Resume => {}
+            SuggestionAction::Feedback => self.suggestion_feedback = Some((index, String::new())),
+        }
+    }
+
+    fn suggestion_badge(
+        &mut self,
+        ui: &mut Ui,
+        rect: egui::Rect,
+        index: usize,
+    ) -> Option<SuggestionAction> {
+        let snoozed = self.suggestion_snoozed_until.is_some();
+        let badge = ui
+            .interact(rect, ui.id().with("inline-suggestion"), Sense::click())
+            .on_hover_text(if snoozed {
+                "Resume suggestions"
+            } else {
+                "Inline Suggestion (Tab)"
+            });
+        ui.painter().rect_filled(
+            rect,
+            5.0,
+            if snoozed {
+                BORDER
+            } else if badge.hovered() {
+                ACTION_BLUE
+            } else {
+                Color32::from_rgb(39, 115, 156)
+            },
+        );
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            if snoozed { "Ⅱ" } else { "Tab ⇥" },
+            egui::FontId::proportional(11.0),
+            TEXT,
+        );
+        if snoozed {
+            return badge.clicked().then_some(SuggestionAction::Resume);
+        }
+        let mut open = self.suggestion_menu == Some(index);
+        if badge.clicked() {
+            open = !open;
+        }
+        let action = egui::Popup::new(badge.id.with("menu"), ui.ctx().clone(), rect, ui.layer_id())
+            .open_bool(&mut open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(panel().fill(BG))
+            .show(|ui| {
+                ui.set_min_width(175.0);
+                ui.label(RichText::new("Inline Suggestion").color(MUTED).strong());
+                [
+                    ("Go To / Accept    Tab", SuggestionAction::GoToOrAccept),
+                    ("Reject    Escape", SuggestionAction::Reject),
+                    (
+                        if self.suggestion_collapsed {
+                            "Show Expanded"
+                        } else {
+                            "Show Collapsed"
+                        },
+                        SuggestionAction::ToggleCollapsed,
+                    ),
+                    ("Snooze", SuggestionAction::Snooze),
+                    ("Feedback", SuggestionAction::Feedback),
+                ]
+                .into_iter()
+                .find_map(|(label, action)| ui.button(label).clicked().then_some(action))
+            })
+            .and_then(|response| response.inner);
+        self.suggestion_menu = (open && action.is_none()).then_some(index);
+        action
     }
 
     fn history(&mut self, redo: bool) {
@@ -1731,6 +2026,9 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
+        if self.suggestion_feedback.is_some() {
+            return;
+        }
         if self.typing.is_some() {
             let (decision, save) = ctx.input_mut(|input| {
                 let mut decision = None;
@@ -1820,7 +2118,10 @@ impl Editor {
         }
         for action in ctx.input_mut(|i| Shortcut::consume(&mut i.events)) {
             match action {
-                Shortcut::Accept => self.decide(Decision::Accepted, ctx),
+                Shortcut::Accept => {
+                    self.suggestion_menu = None;
+                    self.suggestion_action(SuggestionAction::GoToOrAccept, ctx);
+                }
                 Shortcut::Previous => {
                     if let Some(index) = self.inline_suggestion() {
                         let cuts = self.playback_cuts();
@@ -1835,6 +2136,7 @@ impl Editor {
                     }
                 }
                 Shortcut::Skip => {
+                    self.suggestion_menu = None;
                     if self.rewrite_scope.take().is_none() {
                         self.decide(Decision::Skipped, ctx);
                     }
@@ -2524,6 +2826,15 @@ impl Editor {
         height: f32,
     ) {
         let active_index = self.inline_suggestion();
+        let badge_index = active_index.or_else(|| {
+            self.suggestion_snoozed_until
+                .and(self.session.focus)
+                .filter(|_| self.typing.is_none())
+        });
+        let anchor = badge_index.and_then(|i| self.suggestion_anchor(self.suggestions[i]));
+        let jump = active_index.is_some() && self.jump_suggestion.take() == active_index;
+        let mut action = None;
+        self.suggestion_visible = None;
         let mut typing = self.typing.take();
         let cuts = self.timeline_cuts(false);
         let mut last = None;
@@ -2534,14 +2845,7 @@ impl Editor {
             s.cut = self.display_cut(s.cut);
             s
         });
-        let anchor = active.and_then(|s| {
-            self.transcript_sources.iter().position(|source| {
-                source.is_some_and(|i| {
-                    gap_tag_after(&self.words, i, &s)
-                        || transcript::is_cut(&self.words[i], &[s.cut])
-                })
-            })
-        });
+        let active = active.filter(|_| !self.suggestion_collapsed);
         let tail = active
             .and_then(|s| {
                 self.transcript_sources.iter().rposition(|source| {
@@ -2549,10 +2853,7 @@ impl Editor {
                 })
             })
             .or(anchor);
-        let reveal_suggestion = active_index.is_some() && self.revealed_suggestion != active_index;
-        self.revealed_suggestion = active_index;
         let mut suggestion_marker = None;
-        let mut suggestion_chip = None;
         let mut word_rects = Vec::with_capacity(self.transcript_words.len());
         let selection = self
             .modify_scope
@@ -2716,12 +3017,11 @@ impl Editor {
                                     {
                                         typing_field(ui, typing, &self.words);
                                     }
-                                    if anchor == Some(i)
-                                        && let Some(s) = active
-                                    {
-                                        let gap = source
-                                            .is_some_and(|i| gap_tag_after(&self.words, i, &s));
-                                        let marker = if gap {
+                                    if anchor == Some(i) {
+                                        let gap = active.filter(|s| {
+                                            source.is_some_and(|i| gap_tag_after(&self.words, i, s))
+                                        });
+                                        let marker = if let Some(s) = gap {
                                             let label = match s.kind {
                                                 Kind::Pause => "pause",
                                                 Kind::Breath => "breath",
@@ -2748,20 +3048,10 @@ impl Editor {
                                         && let Some(s) = active
                                     {
                                         ui.end_row();
-                                        let replacement = match s.kind {
-                                            Kind::Pause => "Shorter pause",
-                                            Kind::Breath => "Clean gap",
-                                            _ => "Join surrounding audio",
-                                        };
-                                        let chip = ui
-                                            .label(
-                                                RichText::new(format!("  +  {replacement}  "))
-                                                    .color(MINT)
-                                                    .background_color(REPLACEMENT_BG),
-                                            )
-                                            .rect;
+                                        if let Some(anchor) = anchor {
+                                            self.suggestion_preview(ui, s, anchor, i, &cuts);
+                                        }
                                         ui.end_row();
-                                        suggestion_chip = Some(chip);
                                     }
                                 }
                             });
@@ -2769,19 +3059,17 @@ impl Editor {
                         }
                     });
                 });
-                if let Some(marker) = suggestion_marker {
+                if let Some((marker, index)) = suggestion_marker.zip(badge_index) {
+                    if ui.clip_rect().contains_rect(marker) {
+                        self.suggestion_visible = active_index;
+                    }
                     let hint = egui::Rect::from_center_size(
-                        pos2(gutter + 12.0, marker.center().y),
-                        vec2(24.0, 22.0),
+                        pos2(gutter + 19.0, marker.center().y),
+                        vec2(38.0, 22.0),
                     );
-                    ui.painter().rect_filled(hint, 4.0, BORDER);
-                    ui.painter().text(
-                        hint.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "Tab",
-                        egui::FontId::proportional(11.0),
-                        TEXT,
-                    );
+                    if ui.is_rect_visible(hint) {
+                        action = self.suggestion_badge(ui, hint, index);
+                    }
                 }
                 if typing.is_none()
                     && self.prompt.is_none()
@@ -2818,10 +3106,8 @@ impl Editor {
                         Stroke::new(1.5_f32, VIOLET),
                     );
                 }
-                if reveal_suggestion
-                    && let Some((marker, chip)) = suggestion_marker.zip(suggestion_chip)
-                {
-                    ui.scroll_to_rect(marker.union(chip), None);
+                if jump && let Some(marker) = suggestion_marker {
+                    ui.scroll_to_rect(marker, Some(Align::Center));
                 } else if let Some((_, rect)) = playing_word
                     .or_else(|| caret_word.map(|target| target.index))
                     .and_then(|index| transcript::visible_rect(&word_rects, index))
@@ -2833,6 +3119,9 @@ impl Editor {
             });
         self.typing = typing;
         self.word_rects = word_rects;
+        if let Some(action) = action {
+            self.suggestion_action(action, ui.ctx());
+        }
         if let Some(goal) = modify_prompt {
             self.prompt = Some(goal);
             self.focus_prompt = focus_prompt;
@@ -2967,6 +3256,10 @@ impl Editor {
                 {
                     self.fish_infill(ui.ctx(), s.cut);
                 }
+            } else if self.suggestion_snoozed_until.is_some() {
+                if ui.button("Snoozed · Resume suggestions").clicked() {
+                    self.suggestion_action(SuggestionAction::Resume, ui.ctx());
+                }
             } else if pending > 0 {
                 ui.label(RichText::new("Preparing next suggestion…").color(MUTED));
             } else {
@@ -3038,6 +3331,7 @@ impl eframe::App for Editor {
         self.refresh_suggestion();
         self.advance_suggestion(ctx.input(|i| i.time), ctx);
         self.shortcuts(ctx);
+        self.suggestion_feedback_prompt(ctx);
         #[cfg(target_arch = "wasm32")]
         let speech_word = self.poll_speech(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -3560,6 +3854,48 @@ mod tests {
         editor.decide(Decision::Accepted, &ctx);
         assert_eq!(editor.session.decisions[0], Decision::Accepted);
         assert_eq!(editor.session.typing[0], Decision::Pending);
+    }
+
+    #[test]
+    fn gutter_jumps_before_accepting_and_snooze_blocks_decisions() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.suggestions.push(Suggestion {
+            kind: Kind::Filler,
+            cut: Cut {
+                start: 2.25,
+                end: 2.75,
+            },
+        });
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(0);
+        let ctx = Context::default();
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        assert_eq!(editor.cursor.caret, 2);
+        assert_eq!(editor.jump_suggestion, Some(0));
+        assert_eq!(editor.session.decisions[0], Decision::Pending);
+        editor.suggestion_action(SuggestionAction::Snooze, &ctx);
+        editor.decide_suggestion(Decision::Skipped, &ctx);
+        assert_eq!(editor.session.decisions[0], Decision::Pending);
+        editor.advance_suggestion(SUGGESTION_SNOOZE.as_secs_f64(), &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.suggestion_visible = Some(0);
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        assert_eq!(editor.session.decisions[0], Decision::Accepted);
+    }
+
+    #[test]
+    fn suggestion_preview_uses_the_affected_sentence() {
+        let words = ["First.", "Then", "um,", "go!", "Another."]
+            .into_iter()
+            .map(|text| Word {
+                text: text.into(),
+                start: 0.0,
+                end: 0.0,
+                paragraph: 0,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sentence_range(&words, 2, 2), 1..4);
+        assert_eq!(sentence_range(&words, 2, 4), 1..5);
     }
 
     #[test]
