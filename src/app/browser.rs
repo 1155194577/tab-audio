@@ -155,7 +155,7 @@ impl BrowserEditor {
             }
             "previous" => e.previous_suggestion(),
             "undo" => e.history(false),
-            "redo" => e.history(true),
+            "redo" if e.typing.is_none() => e.history(true),
             "delete" => e.manual(false, false),
             "backspace" => e.manual(true, false),
             "selectAll" => e.select_all(),

@@ -189,7 +189,8 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
           <Typography id="transcript-title" variant="h2">Transcript</Typography>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
             <Tooltip title="Undo"><IconButton size="small" aria-label="Undo" onClick={() => onCommand("undo")}><UndoRoundedIcon /></IconButton></Tooltip>
-            <Tooltip title="Redo"><IconButton size="small" aria-label="Redo" onClick={() => onCommand("redo")}><RedoRoundedIcon /></IconButton></Tooltip>
+            <Tooltip title="Redo"><Box component="span"><IconButton size="small" aria-label="Redo" disabled={!!draft}
+              onClick={() => onCommand("redo")}><RedoRoundedIcon /></IconButton></Box></Tooltip>
             {words.length > 0 && <Button size="small" disabled={!!draft} onClick={() => onType("")}>Edit text</Button>}
             <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />} onClick={onAgent}>Ask agent</Button>
           </Stack>
