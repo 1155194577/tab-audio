@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
-import { verifySignature } from "../worker/billing.js";
+import { updateSubscription, verifySignature } from "../worker/billing.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
 
@@ -66,4 +66,29 @@ test("Stripe webhook rejects oversized declared and streamed bodies", async () =
   const timestamp = Math.floor(Date.now() / 1000);
   const digest = createHmac("sha256", env.STRIPE_WEBHOOK_SECRET).update(`${timestamp}.`).update(allowed).digest("hex");
   assert.equal((await webhook(allowed, { "Stripe-Signature": `t=${timestamp},v1=${digest}` })).status, 200);
+});
+
+test("subscription webhooks use the live subscription, not the event snapshot", async t => {
+  const writes = [];
+  const env = {
+    STRIPE_PRICE_ID: "price_pro",
+    DB: { prepare: sql => ({ bind: (...args) => ({
+      first: async () => ({ subject: "user" }),
+      run: async () => writes.push(args),
+    }) }) },
+  };
+  let liveStatus = "active";
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.startsWith("https://api.stripe.com/v1/subscriptions?")) return Response.json({ data: [] });
+    assert.equal(url, "https://api.stripe.com/v1/subscriptions/sub_current");
+    return Response.json({
+      customer: "cus_current", status: liveStatus, items: { data: [{ price: { id: "price_pro" } }] },
+    });
+  });
+  const event = (type, object) => ({ type, data: { object: { customer: "cus_current", ...object } } });
+  await updateSubscription(env, event("checkout.session.completed", { mode: "subscription", subscription: "sub_current" }));
+  await updateSubscription(env, event("customer.subscription.deleted", { id: "sub_current", status: "canceled" }));
+  liveStatus = "canceled";
+  await updateSubscription(env, event("customer.subscription.updated", { id: "sub_current", status: "active" }));
+  assert.deepEqual(writes, [["Pro", "cus_current"], ["Pro", "cus_current"], ["Free", "cus_current"]]);
 });

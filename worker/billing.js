@@ -77,11 +77,15 @@ export async function updateSubscription(env, event) {
   const object = event.data?.object;
   if (event.type === "checkout.session.completed" && object?.mode !== "subscription") return;
   const customer = object?.customer;
-  if (typeof customer !== "string" || !await env.DB.prepare("SELECT subject FROM accounts WHERE stripe_customer = ?").bind(customer).first()) return;
+  const id = event.type === "checkout.session.completed" ? object.subscription : object?.id;
+  if (typeof id !== "string" || typeof customer !== "string" ||
+      !await env.DB.prepare("SELECT subject FROM accounts WHERE stripe_customer = ?").bind(customer).first()) return;
 
-  // Read current entitlement rather than trusting the delivery order of Stripe events.
-  const subscriptions = await customerSubscriptions(env, customer);
-  const pro = subscriptions.some(sub => ["active", "trialing"].includes(sub.status) &&
-    sub.items.data.some(item => item.price.id === env.STRIPE_PRICE_ID));
+  const current = await stripe(env, `/subscriptions/${encodeURIComponent(id)}`);
+  if (current.customer !== customer) throw new Error("Stripe subscription customer mismatch");
+  const grantsPro = sub => ["active", "trialing"].includes(sub.status) &&
+    sub.items.data.some(item => item.price.id === env.STRIPE_PRICE_ID);
+  const pro = grantsPro(current) ||
+    (await customerSubscriptions(env, customer)).some(sub => sub.id !== id && grantsPro(sub));
   await env.DB.prepare("UPDATE accounts SET plan = ? WHERE stripe_customer = ?").bind(pro ? "Pro" : "Free", customer).run();
 }
