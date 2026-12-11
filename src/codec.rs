@@ -394,7 +394,7 @@ impl DecodedTake {
             .get(self.spans.partition_point(|s| s.to <= source))
             .map_or(len, |s| s.output + source.saturating_sub(s.from))
             .min(len);
-        let window = preview_window(center, len, self.audio.rate);
+        let window = preview_window(center, self.audio.rate);
         let span = &self.spans[self.spans.partition_point(|s| s.output <= window.start) - 1];
         (
             (span.from + window.start - span.output) as f64 / rate,
@@ -532,5 +532,7 @@ mod tests {
         assert_eq!(take.locate(0.05), Some((0.05, [5.0; 2])));
         assert_eq!(take.locate(0.25), Some((0.4, [10.0; 2])));
         assert_eq!(take.locate(0.56), None);
+        assert_eq!(take.preview(0.25), (0.0, 0.10));
+        assert_eq!(take.preview(0.45), (0.0, 0.15));
     }
 }
