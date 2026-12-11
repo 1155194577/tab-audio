@@ -2373,9 +2373,11 @@ impl Editor {
             .clone()
             .or_else(|| self.cursor.selection());
         let modify_at = self.modify_scope.as_ref().and_then(|range| {
-            range
-                .clone()
-                .find(|&i| !transcript::is_removed(&self.transcript_words[i], &cuts))
+            range.clone().find(|&i| {
+                self.transcript_words
+                    .get(i)
+                    .is_some_and(|word| !transcript::is_removed(word, &cuts))
+            })
         });
         let mut modify_action = (false, false);
         let mut modify_prompt = if modify_at.is_some() {
@@ -2591,7 +2593,8 @@ impl Editor {
                         TEXT,
                     );
                 }
-                if self.prompt.is_none()
+                if typing.is_none()
+                    && self.prompt.is_none()
                     && modify_prompt.is_none()
                     && !self.agent_busy()
                     && let Some(scope) = selection.clone()
@@ -3264,6 +3267,22 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn staged_deletion_does_not_open_rewrite_for_its_previous_selection() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place(2, false);
+        editor.cursor.place(3, true);
+        editor.stage_typing(2..3, false, String::new());
+        editor.open_rewrite = true;
+        let ctx = Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| editor.transcript(ui, None, None, 300.0));
+        });
+        assert!(editor.rewrite_scope.is_none());
+        assert!(!editor.open_rewrite);
+        assert!(editor.prompt.is_none());
     }
 
     #[test]
