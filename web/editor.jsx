@@ -179,10 +179,10 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
             <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />} onClick={onAgent}>Ask agent</Button>
           </Stack>
         </Stack>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
+        {words.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
           Click a word to seek. Select words, then press Delete to cut.
-        </Typography>
-        <Divider />
+        </Typography>}
+        <Divider sx={{ mt: words.length === 0 ? 2 : 0 }} />
         <Box ref={root} tabIndex={0} aria-label="Transcript editor" role="group"
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
           onPointerCancel={endPointer} onLostPointerCapture={endPointer}
