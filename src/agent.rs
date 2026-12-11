@@ -181,6 +181,14 @@ impl Request {
             Plan::kept_samples(&self.audio, &cuts)
         }
     }
+
+    fn sample_rate(&self) -> f64 {
+        f64::from(
+            self.track
+                .as_ref()
+                .map_or(self.audio.rate, |track| track.spec.sample_rate),
+        )
+    }
 }
 
 fn merged_ranges(ranges: impl Iterator<Item = Range<usize>>) -> Vec<Range<usize>> {
@@ -436,6 +444,17 @@ fn offline(request: &Request) -> AnyResult<(Vec<Edit>, Option<String>)> {
     offline_with_mode(request, false)
 }
 
+fn parse_seconds(amount: &str) -> Option<f64> {
+    let end = amount
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(amount.len());
+    let (num, unit) = amount.split_at(end);
+    matches!(unit.trim(), "s" | "sec" | "seconds")
+        .then(|| num.parse::<f64>().ok())
+        .flatten()
+        .filter(|seconds| *seconds > 0.0 && seconds.is_finite())
+}
+
 fn offline_with_mode(
     request: &Request,
     pauses_only: bool,
@@ -473,16 +492,12 @@ fn offline_with_mode(
     let duration = ["tighten to ", "shorten to ", "trim to ", "cut to "]
         .into_iter()
         .find_map(|prefix| intent.strip_prefix(prefix))
-        .and_then(|amount| {
-            let end = amount
-                .find(|c: char| !c.is_ascii_digit() && c != '.')
-                .unwrap_or(amount.len());
-            let (num, unit) = amount.split_at(end);
-            matches!(unit.trim(), "s" | "sec" | "seconds")
-                .then(|| num.parse::<f64>().ok())
-                .flatten()
-        })
-        .filter(|target| *target > 0.0 && target.is_finite());
+        .and_then(parse_seconds)
+        .or_else(|| {
+            let amount = intent.strip_prefix("make it ")?.strip_suffix(" shorter")?;
+            let reduction = parse_seconds(amount)?;
+            Some((request.kept_samples(&[]) as f64 / request.sample_rate() - reduction).max(0.0))
+        });
     let mut edits = Vec::new();
     let mut add = |cut, reason: &str| {
         if edits.len() < MAX_EDITS
@@ -556,7 +571,7 @@ fn offline_with_mode(
                 Kind::Agent => false,
             })
         };
-        if pauses_only && !wanted(Kind::Pause) {
+        if pauses_only && duration.is_none() && !wanted(Kind::Pause) {
             return Ok((edits, note));
         }
         if duration.is_none()
@@ -593,12 +608,7 @@ fn duration_plan<'a>(
     protected: Option<Cut>,
 ) -> (Vec<Edit>, Option<String>) {
     const STATES: usize = 128;
-    let rate = f64::from(
-        request
-            .track
-            .as_ref()
-            .map_or(request.audio.rate, |track| track.spec.sample_rate),
-    );
+    let rate = request.sample_rate();
     let target = (target * rate).ceil() as usize;
     let current = request.kept_samples(&[]);
     if current <= target {
@@ -897,6 +907,46 @@ mod tests {
         let (edits, _) = offline(&request).unwrap();
         assert_eq!(edits.len(), 2);
         assert_eq!(request.kept_samples(&edits), 58_000);
+    }
+
+    #[test]
+    fn empty_cloud_duration_goals_use_only_pauses_and_count_existing_cuts() {
+        let mut request = demo("");
+        request.audio = Arc::new(Audio::mono(vec![0.0; 6000], 100));
+        request.applied = vec![Cut {
+            start: 0.0,
+            end: 5.0,
+        }];
+        request.suggestions = vec![
+            Suggestion {
+                kind: Kind::Pause,
+                cut: Cut {
+                    start: 10.0,
+                    end: 35.0,
+                },
+            },
+            Suggestion {
+                kind: Kind::Pause,
+                cut: Cut {
+                    start: 35.0,
+                    end: 40.0,
+                },
+            },
+            Suggestion {
+                kind: Kind::Filler,
+                cut: Cut {
+                    start: 40.0,
+                    end: 45.0,
+                },
+            },
+        ];
+        for (goal, samples) in [("tighten to 30s", 3000), ("make it 30s shorter", 2500)] {
+            request.goal = goal.to_owned();
+            let (edits, note) = offline_with_mode(&request, true).unwrap();
+            assert!(edits.iter().all(|edit| edit.reason == Kind::Pause.label()));
+            assert_eq!(request.kept_samples(&edits), samples);
+            assert!(note.is_none());
+        }
     }
 
     #[test]
