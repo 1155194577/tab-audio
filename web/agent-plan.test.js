@@ -57,3 +57,21 @@ test("passes an empty AI plan to the editor instead of requesting full offline p
   };
   await planSuggestion(engine, goal, async () => ({ edits: [] }));
 });
+
+test("falls back to local planning even when cloud authentication never finishes", async () => {
+  const controller = new AbortController();
+  const engine = { planInput: () => "input", plan: (_, proposals) => proposals ?? "offline" };
+  const result = planSuggestion(engine, "Remove fillers", (_, signal) => {
+    assert.equal(signal, controller.signal);
+    controller.abort();
+    return new Promise(() => {});
+  }, undefined, controller.signal);
+  assert.equal(await result, "offline");
+});
+
+test("preserves a zero-edit result and surfaces local planner errors", async () => {
+  const engine = { plan: () => Uint32Array.of() };
+  assert.equal((await planSuggestion(engine, "Remove fillers", null)).length, 0);
+  engine.plan = () => { throw new Error("Could not find that phrase in scope."); };
+  await assert.rejects(planSuggestion(engine, 'Cut "a phrase"', null), /Could not find that phrase in scope/);
+});

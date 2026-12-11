@@ -541,10 +541,10 @@ impl UiEditor {
         let review = proposals
             .and_then(|proposals| agent::review_proposals(&request, proposals).ok())
             .map_or_else(|| agent::run(request, false), Ok)
-            .map_err(|error| error.to_string());
+            .map_err(|error| error.to_string())?;
         Ok(self
             .editor
-            .apply_review(review)
+            .apply_review(Ok(review))
             .into_iter()
             .map(|index| index as u32)
             .collect())
