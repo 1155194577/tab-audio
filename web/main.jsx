@@ -222,7 +222,7 @@ function App({ engine, startupError }) {
       engine.command(action);
     }
     if (["apply", "skip", "previous"].includes(action) &&
-        document.activeElement !== transcript.current) {
+        !transcript.current?.contains(document.activeElement)) {
       workspace.current.focus({ preventScroll: true });
     }
     refresh();

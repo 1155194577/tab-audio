@@ -103,6 +103,8 @@ Choose a **Preview engine** under the waveform. Crossfade edits the original PCM
 
 See the [codec comparison](docs/codec-comparison.md) for timings, seam measurements, reproduction commands, and playable exports.
 
+The [CPU token-swap infill prototype](docs/speech-token-infill.md) tries inserting a new TTS word using only a 2–3 second voice excerpt. It runs as a standalone script; it does not change editor playback or export.
+
 [Mimi's ghost tokens](docs/screenshots/03-mimi-ghost-tokens.png) · [Mimi after three Tabs](docs/screenshots/04-mimi-after-three-tabs.png) · [SpeechTokenizer's ghost tokens](docs/screenshots/05-speechtokenizer-ghost-tokens.png)
 
 ### Transcription, VAD, and infill
