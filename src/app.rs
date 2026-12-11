@@ -226,6 +226,8 @@ pub struct Editor {
     codec_track: Option<Arc<TokenTrack>>,
     #[cfg(not(target_arch = "wasm32"))]
     codec_revision: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    restoring_codec: bool,
     codec_busy: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pending_audition: Option<Cut>,
@@ -364,6 +366,8 @@ impl Editor {
             codec_track: None,
             #[cfg(not(target_arch = "wasm32"))]
             codec_revision: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            restoring_codec: codec != Codec::Crossfade,
             codec_busy: false,
             #[cfg(not(target_arch = "wasm32"))]
             pending_audition: None,
@@ -608,6 +612,7 @@ impl Editor {
     #[cfg(not(target_arch = "wasm32"))]
     fn choose_codec(&mut self, codec: Codec) {
         self.codec = codec;
+        self.restoring_codec = false;
         self.codec_track = None;
         self.codec_busy = false;
         self.pending_audition = None;
@@ -652,6 +657,7 @@ impl Editor {
                 codec::ResultEvent::Ready(decoded) => {
                     self.transport.lock().unwrap().decoded = Some(decoded);
                     self.codec_busy = false;
+                    self.restoring_codec = false;
                     self.status = format!(
                         "{} decoded • preview uses token frames, not fades",
                         self.codec
@@ -661,9 +667,17 @@ impl Editor {
                     }
                 }
                 codec::ResultEvent::Error(error) => {
-                    self.pending_audition = None;
-                    self.codec_busy = false;
-                    self.status = format!("{}: {error}", self.codec);
+                    let codec = self.codec;
+                    if self.restoring_codec {
+                        self.choose_codec(Codec::Crossfade);
+                        self.save.codec_fallback(&self.checkpoint());
+                        self.status =
+                            format!("Could not restore {codec}: {error} • Using Crossfade");
+                    } else {
+                        self.pending_audition = None;
+                        self.codec_busy = false;
+                        self.status = format!("{codec}: {error}");
+                    }
                 }
             }
         }
@@ -2178,6 +2192,39 @@ mod tests {
             })
             .collect();
         editor
+    }
+
+    #[test]
+    fn restored_codec_error_falls_back_to_crossfade_with_the_saved_cuts() {
+        let mut editor = editor_with_wrapped_transcript();
+        let cut = Cut {
+            start: 0.25,
+            end: 0.75,
+        };
+        editor.session.add_manual(cut);
+        editor.codec = Codec::SpeechTokenizer;
+        editor.restoring_codec = true;
+        editor.codec_busy = true;
+        editor.save = Save::new(editor.checkpoint());
+        let (results, receiver) = mpsc::channel();
+        editor.codec_worker.results = receiver;
+        results
+            .send((
+                editor.codec_revision,
+                codec::ResultEvent::Error("model not found".into()),
+            ))
+            .unwrap();
+
+        editor.poll_codec();
+
+        assert_eq!(editor.codec, Codec::Crossfade);
+        assert!(editor.can_preview());
+        assert!(editor.status.contains("model not found"));
+        assert!(!editor.restoring_codec);
+        assert!(!editor.codec_busy);
+        assert_eq!(editor.cuts(), [cut]);
+        assert_eq!(editor.transport.lock().unwrap().plan.0.len(), 1);
+        assert!(matches!(editor.save.state, save::State::Clean));
     }
 
     #[test]

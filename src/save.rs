@@ -128,6 +128,12 @@ impl Save {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn codec_fallback(&mut self, current: &Checkpoint) {
+        self.saved.codec = current.codec;
+        self.edited(current);
+    }
+
     pub fn request(&mut self, current: Checkpoint) {
         if self.can_save() {
             self.state = State::Saving(current);
