@@ -83,6 +83,8 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
   const { words, removed, cutWords, pendingWords, draft, typingReview, selection, suggestions, focus, canEditTranscript } = session;
   const { auditioning, caret, playingWord, position } = transport;
   const pointer = useRef(null);
+  const typingInput = useRef(null);
+  const composing = useRef(false);
   const visible = words.flatMap((_, index) => removed[index] ? [] : [index]);
   const caretIndex = caret && (visible.find((i) => i >= caret.index) ?? visible.at(-1));
   const caretAfter = caretIndex === caret?.index ? caret?.after : caretIndex < caret?.index;
@@ -204,14 +206,32 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
         </Stack>}
         <Divider sx={{ mt: visible.length === 0 ? 2 : 0 }} />
         <Box ref={root} tabIndex={0} aria-label="Transcript editor" role="group"
+          onFocus={(event) => {
+            if (event.target === event.currentTarget && !draft) typingInput.current?.focus({ preventScroll: true });
+          }}
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
           onPointerCancel={endPointer} onLostPointerCapture={endPointer}
           sx={{
             minHeight: { xs: 120, sm: 220 }, maxHeight: { xs: 420, lg: 430 }, overflow: "auto",
             py: 1.5, px: 0.5, userSelect: "none", borderRadius: 1,
             "&:focus": { outline: "none" },
-            "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
+            "&:focus-visible, &:has([data-transcript-input]:focus-visible)": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
           }}>
+          {canEditTranscript && !draft && <TextField inputRef={typingInput} tabIndex={-1}
+            slotProps={{ htmlInput: { tabIndex: -1, "aria-label": "Type into transcript", "data-transcript-input": "" } }}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={(event) => {
+              composing.current = false;
+              event.target.value = "";
+              if (event.data.trim()) onType(event.data);
+            }}
+            onChange={(event) => {
+              if (composing.current) return;
+              const text = event.target.value;
+              event.target.value = "";
+              if (text.trim()) onType(text);
+            }}
+            sx={{ position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden", pointerEvents: "none" }} />}
           {!canEditTranscript && <Typography color="text.secondary">No transcript for this audio.</Typography>}
           {canEditTranscript && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}
           {[...groups].map(([paragraph, entries]) => (

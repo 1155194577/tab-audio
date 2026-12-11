@@ -82,7 +82,7 @@ function App({ engine, startupError }) {
   const command = useCallback((action) => {
     engine.command(action);
     if (["apply", "skip", "previous"].includes(action) &&
-        document.activeElement !== transcript.current) {
+        !transcript.current.contains(document.activeElement)) {
       workspace.current.focus({ preventScroll: true });
     }
     refresh();
@@ -115,7 +115,8 @@ function App({ engine, startupError }) {
         if (!event.repeat) command(action);
         return;
       }
-      const targets = [document.body, transcript.current, workspace.current];
+      const targets = [document.body, transcript.current, workspace.current,
+        transcript.current.querySelector("[data-transcript-input]")];
       const typingAction = !prompting && !menu && typingShortcut(event,
         drafting && transcript.current.contains(event.target), !recording && reviewingTyping && targets.includes(event.target));
       if (typingAction) {
@@ -166,7 +167,8 @@ function App({ engine, startupError }) {
     };
     const onPaste = (event) => {
       if (!canEditTranscript || drafting || prompting || menu ||
-          ![document.body, transcript.current, workspace.current].includes(event.target)) return;
+          ![document.body, transcript.current, workspace.current,
+            transcript.current.querySelector("[data-transcript-input]")].includes(event.target)) return;
       const text = event.clipboardData?.getData("text/plain");
       if (!text?.trim()) return;
       event.preventDefault();
