@@ -2112,23 +2112,7 @@ impl Editor {
             && let Some(scope) = self.rewrite_scope.clone()
             && ctx.read_response(id).is_some_and(|button| button.clicked())
         {
-            self.open_modify(scope);
-            let mut opening_text = String::new();
-            ctx.input_mut(|input| {
-                input.events.retain(|event| {
-                    if let egui::Event::Text(text) | egui::Event::Paste(text) = event {
-                        opening_text.extend(
-                            text.chars()
-                                .filter(|ch| !ch.is_control())
-                                .take(1000 - opening_text.chars().count()),
-                        );
-                        false
-                    } else {
-                        true
-                    }
-                });
-            });
-            self.prompt = Some(opening_text);
+            self.open_modify(scope, ctx);
         }
         if self.suggestion_feedback.is_some() {
             return;
@@ -2532,6 +2516,10 @@ impl Editor {
                 if focus {
                     field.request_focus();
                     ui.scroll_to_rect(field.rect, None);
+                    if ui.ctx().output(|output| output.ime.is_none()) {
+                        *focus_prompt = true;
+                        ui.ctx().request_discard("Focus the visible Modify field");
+                    }
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let send = ui
@@ -2636,8 +2624,9 @@ impl Editor {
         self.rewrite_scope = open.then(|| scope.clone());
         match action {
             Some(true) => {
-                self.open_modify(scope);
-                ui.ctx().request_repaint();
+                self.open_modify(scope, ui.ctx());
+                ui.ctx()
+                    .request_discard("Lay out and focus the Modify prompt");
             }
             Some(false) => {
                 if let Some((scope, selected)) = self.agent_scope(Some(scope)) {
@@ -2661,10 +2650,25 @@ impl Editor {
         }
     }
 
-    fn open_modify(&mut self, scope: Range<usize>) {
+    fn open_modify(&mut self, scope: Range<usize>, ctx: &Context) {
+        let mut goal = String::new();
+        let mut remaining = 1000;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Text(text) | egui::Event::Paste(text) = event {
+                    for ch in text.chars().filter(|ch| !ch.is_control()).take(remaining) {
+                        goal.push(ch);
+                        remaining -= 1;
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+        });
         self.rewrite_scope = None;
         self.modify_scope = Some(scope);
-        self.prompt = Some(String::new());
+        self.prompt = Some(goal);
         self.prompt_error = None;
         self.focus_prompt = true;
     }
@@ -4004,7 +4008,7 @@ mod tests {
         editor.cursor.place(1, true);
         editor.open_rewrite = true;
         let mut frame = |events| {
-            let _ = ctx.run(
+            let output = ctx.run(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -4023,10 +4027,11 @@ mod tests {
                     .map(|response| response.rect.center()),
                 editor.prompt.clone(),
                 editor.typing.is_some(),
+                output.platform_output.ime.is_some(),
             )
         };
         frame(vec![]);
-        let (button, _, _) = frame(vec![]);
+        let (button, _, _, _) = frame(vec![]);
         let pos = button.unwrap();
         let mouse = |pressed| egui::Event::PointerButton {
             pos,
@@ -4035,10 +4040,56 @@ mod tests {
             modifiers: Modifiers::NONE,
         };
         frame(vec![egui::Event::PointerMoved(pos), mouse(true)]);
-        let (_, prompt, typing) = frame(vec![mouse(false), egui::Event::Text("T".into())]);
+        let (_, prompt, typing, ime) = frame(vec![mouse(false), egui::Event::Text("T".into())]);
         assert_eq!(prompt.as_deref(), Some("T"));
         assert!(!typing);
-        let (_, prompt, _) = frame(vec![egui::Event::Text("ighten".into())]);
+        assert!(ime);
+        let (_, prompt, _, _) = frame(vec![egui::Event::Text("ighten".into())]);
+        assert_eq!(prompt.as_deref(), Some("Tighten"));
+    }
+
+    #[test]
+    fn modify_publishes_ime_in_the_click_frame_when_opened_during_layout() {
+        let ctx = Context::default();
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place(0, false);
+        editor.cursor.place(1, true);
+        editor.open_rewrite = true;
+        let mut frame = |events| {
+            let output = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        editor.transcript(ui, None, None, 300.0);
+                    });
+                },
+            );
+            (
+                editor.rewrite_modify_button,
+                editor.prompt.clone(),
+                output.platform_output.ime,
+            )
+        };
+        frame(vec![]);
+        let (button, _, _) = frame(vec![]);
+        let pos = ctx.read_response(button.unwrap()).unwrap().rect.center();
+        let mouse = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), mouse(true)]);
+        let (_, prompt, ime) = frame(vec![mouse(false)]);
+        assert_eq!(prompt.as_deref(), Some(""));
+        assert!(
+            ime.is_some(),
+            "the web text agent needs IME output before the click returns"
+        );
+        let (_, prompt, _) = frame(vec![egui::Event::Text("Tighten".into())]);
         assert_eq!(prompt.as_deref(), Some("Tighten"));
     }
 
