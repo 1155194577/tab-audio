@@ -449,7 +449,7 @@ function App({ engine, startupError }) {
           </Box>
           {editing && <Suggestions session={session} focus={proposal} onCommand={command} mac={mac}
             alreadyRemoved={suggestionHasWords && !suggestionInEditor} />}
-          <Typography variant="body2" color="text.secondary" role="status">{session.status}</Typography>
+          {session.status && <Typography variant="body2" color="text.secondary" role="status">{session.status}</Typography>}
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>
