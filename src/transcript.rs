@@ -533,5 +533,4 @@ mod tests {
         cursor.navigate(Key::ArrowRight, false, false, &words, &cuts, &[]);
         assert_eq!(cursor.target(words.len()).map(|t| t.index), Some(3));
     }
-
 }

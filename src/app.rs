@@ -1438,7 +1438,13 @@ impl Editor {
                     let group = self.words[i..]
                         .iter()
                         .take_while(|w| w.paragraph == last.unwrap());
-                    if group.clone().all(|w| transcript::is_cut(w, &cuts)) {
+                    let paragraph = i..i + group.clone().count();
+                    if group.clone().all(|w| transcript::is_removed(w, &cuts))
+                        && !self.suggestions.iter().enumerate().any(|(j, s)| {
+                            self.session.decisions[j] != Decision::Skipped
+                                && paragraph.clone().any(|k| gap_tag_after(&self.words, k, s))
+                        })
+                    {
                         continue;
                     }
                     ui.horizontal_wrapped(|ui| {
@@ -1505,13 +1511,7 @@ impl Editor {
                                 }
                             }
                             for (j, s) in self.suggestions.iter().enumerate() {
-                                if matches!(s.kind, Kind::Pause | Kind::Breath | Kind::Agent)
-                                    && w.end <= s.cut.start
-                                    && self
-                                        .words
-                                        .get(i + 1)
-                                        .is_some_and(|next| next.start >= s.cut.end)
-                                {
+                                if gap_tag_after(&self.words, i, s) {
                                     let state = self.session.decisions[j];
                                     if state != Decision::Skipped {
                                         let caption = if self.agent_edits.contains_key(&j) {
@@ -2127,4 +2127,10 @@ mod tests {
         }
         assert_eq!(Shortcut::from_event(&event(Modifiers::NONE)), None);
     }
+}
+
+fn gap_tag_after(words: &[Word], i: usize, s: &Suggestion) -> bool {
+    matches!(s.kind, Kind::Pause | Kind::Breath | Kind::Agent)
+        && words[i].end <= s.cut.start
+        && words.get(i + 1).is_some_and(|next| next.start >= s.cut.end)
 }
