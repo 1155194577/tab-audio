@@ -129,6 +129,18 @@ fn predict_suffix(words: &[Word], text: &str) -> Option<String> {
     Some(format!("{trailing}{separator}{next}"))
 }
 
+fn fitting_completion(suffix: &str, fits: impl Fn(&str) -> bool) -> Option<&str> {
+    std::iter::once(suffix.len())
+        .chain(
+            suffix
+                .char_indices()
+                .rev()
+                .filter_map(|(i, ch)| ch.is_whitespace().then_some(i)),
+        )
+        .map(|end| suffix[..end].trim_end())
+        .find(|candidate| !candidate.is_empty() && fits(candidate))
+}
+
 fn typing_field(ui: &mut Ui, typing: &mut Typing, words: &[Word]) {
     let output = egui::TextEdit::singleline(&mut typing.text)
         .id_salt("transcript-typing")
@@ -161,7 +173,7 @@ fn typing_field(ui: &mut Ui, typing: &mut Typing, words: &[Word]) {
                 .request_repaint_after(Duration::from_secs_f64(after - now));
         }
     }
-    if let Some((cursor, suffix)) = caret.zip(typing.completion.as_ref()) {
+    if let Some((cursor, suffix)) = caret.zip(typing.completion.take()) {
         let pos = output.galley_pos + output.galley.pos_from_cursor(cursor.primary).min.to_vec2();
         let painter = ui.painter().with_clip_rect(response.rect);
         let format = egui::TextFormat {
@@ -169,21 +181,29 @@ fn typing_field(ui: &mut Ui, typing: &mut Typing, words: &[Word]) {
             italics: true,
             ..Default::default()
         };
-        let galley = painter.layout_job(egui::text::LayoutJob::single_section(
-            suffix.clone(),
-            format,
-        ));
-        let size = galley.size();
-        painter.galley(pos, galley, MUTED);
-        painter.extend(egui::Shape::dashed_line(
-            &[
-                pos2(pos.x, pos.y + size.y),
-                pos2(pos.x + size.x, pos.y + size.y),
-            ],
-            Stroke::new(1.0_f32, MUTED),
-            1.0,
-            2.0,
-        ));
+        let layout = |text: &str| {
+            painter.layout_job(egui::text::LayoutJob::single_section(
+                text.to_owned(),
+                format.clone(),
+            ))
+        };
+        if let Some(visible) = fitting_completion(&suffix, |text| {
+            pos.x + layout(text).size().x <= painter.clip_rect().right()
+        }) {
+            let galley = layout(visible);
+            let size = galley.size();
+            painter.galley(pos, galley, MUTED);
+            painter.extend(egui::Shape::dashed_line(
+                &[
+                    pos2(pos.x, pos.y + size.y),
+                    pos2(pos.x + size.x, pos.y + size.y),
+                ],
+                Stroke::new(1.0_f32, MUTED),
+                1.0,
+                2.0,
+            ));
+            typing.completion = Some(visible.to_owned());
+        }
     }
     ui.label(
         RichText::new(if typing.completion.is_some() {
@@ -3309,6 +3329,15 @@ mod tests {
         );
         assert_eq!(predict_suffix(&words, "here "), None);
         assert_eq!(predict_suffix(&words, "unseen "), None);
+    }
+
+    #[test]
+    fn ghost_completion_fits_without_accepting_hidden_or_partial_words() {
+        let fits = |limit| move |text: &str| text.chars().count() <= limit;
+        assert_eq!(fitting_completion(" birds flew", fits(9)), Some(" birds"));
+        assert_eq!(fitting_completion("irds flew", fits(5)), Some("irds"));
+        assert_eq!(fitting_completion(" birds flew", fits(5)), None);
+        assert_eq!(fitting_completion(" 鳥 flew", fits(2)), Some(" 鳥"));
     }
 
     #[test]
