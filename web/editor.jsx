@@ -202,7 +202,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
                   <Box component="span" key={index} sx={{ whiteSpace: "normal" }}>
                     <Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
                       data-caret={marker ? (caret.after ? "after" : "before") : undefined} sx={(theme) => ({
-                      position: "relative", display: "inline-block", cursor: "text", px: 0.2,
+                      position: "relative", display: "inline-block", cursor: "text", touchAction: "none", px: 0.2,
                       borderRadius: 0.25,
                       color: spoken ? "success.contrastText" : cut ? "text.secondary" : ghost ? "primary.main" : "text.primary",
                       bgcolor: spoken ? "success.main" : selected || focused ? alpha(theme.palette.primary.main, selected ? 0.28 : 0.16) : "transparent",
