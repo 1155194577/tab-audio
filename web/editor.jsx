@@ -289,6 +289,7 @@ export function Suggestions({ session, onCommand, mac }) {
             {[
               ["Space", "Play / pause"], ["Shift + arrows", "Select words"],
               ["Delete", "Cut words"], [mac ? "⌘ + Z" : "Ctrl + Z", "Undo"],
+              [mac ? "⌘ + S" : "Ctrl + S", "Save edits"],
               [mac ? "⌘ + I" : "Ctrl + I", "Ask agent"], ["F6", "Focus app controls"],
             ].map(([key, label]) => (
               <Stack key={key} direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>

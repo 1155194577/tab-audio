@@ -20,3 +20,14 @@ test("editor shortcuts respect the platform modifier and suppress repeated playb
   assert.equal(editorShortcut({ key: " " }, false, false), "play");
   assert.equal(editorShortcut({ key: "ArrowRight", repeat: true }, false, false), "move");
 });
+
+test("save uses the platform shortcut without extra modifiers", () => {
+  assert.equal(editorShortcut({ key: "s", ctrlKey: true }, true, false), "save");
+  assert.equal(editorShortcut({ key: "s", ctrlKey: true, repeat: true }, true, false), "save");
+  assert.equal(editorShortcut({ key: "S", metaKey: true }, false, true), "save");
+  assert.equal(editorShortcut({ key: "s", ctrlKey: true }, false, true), null);
+  assert.equal(editorShortcut({ key: "s", metaKey: true }, false, false), null);
+  assert.equal(editorShortcut({ key: "S", ctrlKey: true, shiftKey: true }, true, false), null);
+  assert.equal(editorShortcut({ key: "s", ctrlKey: true, altKey: true }, true, false), null);
+  assert.equal(editorShortcut({ key: "s", ctrlKey: true, metaKey: true }, true, false), null);
+});

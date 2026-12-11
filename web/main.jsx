@@ -7,6 +7,7 @@ import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import GraphicEqRoundedIcon from "@mui/icons-material/GraphicEqRounded";
 import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
 import MicNoneRoundedIcon from "@mui/icons-material/MicNoneRounded";
+import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import StopCircleOutlinedIcon from "@mui/icons-material/StopCircleOutlined";
 import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -16,6 +17,13 @@ import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+const saveLabels = {
+  clean: "No unsaved changes",
+  dirty: "Unsaved changes",
+  saving: "Saving…",
+  saved: "Saved",
+  failed: "Save failed — retry",
+};
 const preferredMode = () => {
   try {
     const saved = localStorage.getItem("tab-audio-theme");
@@ -47,6 +55,14 @@ function App({ engine, startupError }) {
     return () => clearInterval(timer);
   }, [engine]);
   useEffect(() => {
+    if (session?.saveState !== "saving") return;
+    const timer = setTimeout(() => {
+      engine.finish_save();
+      refresh();
+    }, 40);
+    return () => clearTimeout(timer);
+  }, [engine, refresh, session?.saveState]);
+  useEffect(() => {
     if (session?.source !== "pending") return;
     const timer = setInterval(refresh, 80);
     return () => clearInterval(timer);
@@ -69,6 +85,11 @@ function App({ engine, startupError }) {
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing) return;
       const action = editorShortcut(event, reviewing, mac);
+      if (action === "save") {
+        event.preventDefault();
+        if (!event.repeat) command(action);
+        return;
+      }
       if (action === "agent" && !menu) {
         event.preventDefault();
         setGoal((previous) => previous === null ? "" : null);
@@ -177,6 +198,14 @@ function App({ engine, startupError }) {
           </Stack>
           {session.sourceMessage && <Alert severity="info">{session.sourceMessage}…</Alert>}
           {session.sourceError && <Alert severity="warning">{session.sourceError}</Alert>}
+          <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+            <Button variant="outlined" startIcon={<SaveOutlinedIcon />} disabled={!session.canSave}
+              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Save edits</Button>
+            <Tooltip title={session.saveError ?? ""}>
+              <Chip role="status" size="small" label={saveLabels[session.saveState]}
+                color={session.saveState === "failed" ? "warning" : session.saveState === "saved" ? "success" : "default"} />
+            </Tooltip>
+          </Stack>
           <Transport session={session} transport={playback} onCommand={command} onSeek={(time) => {
             engine.seek(time);
             refresh();
