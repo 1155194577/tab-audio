@@ -2068,13 +2068,6 @@ impl Editor {
                                         .on_hover_text("Pending infill · omitted from WAV export");
                                 }
                                 word_rects.push((i, response.rect));
-                                if let Some(typing) = &mut typing
-                                    && typing.visible.start == i + 1
-                                    && typing.visible.is_empty()
-                                    && (typing.trailing || i + 1 == self.transcript_words.len())
-                                {
-                                    typing_field(ui, typing);
-                                }
                                 if response.clicked_by(egui::PointerButton::Primary) {
                                     let after = response
                                         .interact_pointer_pos()
@@ -2087,6 +2080,13 @@ impl Editor {
                                         .is_some_and(|p| p.x > response.rect.center().x);
                                     drag_start = Some(i + usize::from(after));
                                 }
+                            }
+                            if let Some(typing) = &mut typing
+                                && typing.visible.start == i + 1
+                                && typing.visible.is_empty()
+                                && (typing.trailing || i + 1 == self.transcript_words.len())
+                            {
+                                typing_field(ui, typing);
                             }
                             for (j, s) in self.suggestions.iter().enumerate() {
                                 if self.transcript_sources[i]
@@ -2632,12 +2632,28 @@ mod tests {
             },
         });
         editor.session = Session::new(1);
-        editor.detector_proposals.push(None);
+        editor.detector_proposals.push(0);
         editor.begin_typing("draft".into());
         editor.decide_suggestion(Decision::Skipped);
         assert_eq!(editor.session.decisions[0], Decision::Skipped);
         assert_eq!(editor.typing.as_ref().unwrap().text, "draft");
         assert!(editor.session.typing.is_empty());
+    }
+
+    #[test]
+    fn typing_field_renders_at_end_after_the_last_word_is_cut() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.session.add_manual(Cut {
+            start: 2.25,
+            end: 2.75,
+        });
+        editor.move_caret(Key::End, false, true);
+        editor.begin_typing("draft".into());
+        let ctx = Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| editor.transcript(ui, None, None, 300.0));
+        });
+        assert!(ctx.memory(|memory| memory.focused().is_some()));
     }
 
     #[test]
