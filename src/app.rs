@@ -601,9 +601,16 @@ impl Editor {
                 t.last_played.take()
             }
         }? / f64::from(self.audio.rate);
-        let target = transcript::playback_word(&self.words, &self.cuts(), time)?;
+        let target = transcript::playback_word(&self.words, &self.playback_cuts(), time)?;
         self.reveal_caret |= self.cursor.follow(target, self.words.len());
         (!target.after).then_some(target.index)
+    }
+
+    fn playback_cuts(&self) -> Vec<Cut> {
+        self.cuts()
+            .into_iter()
+            .map(|cut| self.display_cut(cut))
+            .collect()
     }
 
     fn playback_available(&self) -> bool {
@@ -1397,11 +1404,7 @@ impl Editor {
         let dx = rect.width() / self.peaks.len() as f32;
         let duration = self.audio.duration().max(0.001);
         let mid = rect.center().y;
-        let cuts: Vec<_> = self
-            .cuts()
-            .into_iter()
-            .map(|cut| self.display_cut(cut))
-            .collect();
+        let cuts = self.playback_cuts();
         let focus = self
             .session
             .focus
@@ -1436,7 +1439,7 @@ impl Editor {
             self.token_selection = None;
             self.cursor = Cursor::default();
             self.seek(time);
-            if let Some(target) = transcript::seek_word(&self.words, &self.cuts(), time) {
+            if let Some(target) = transcript::seek_word(&self.words, &self.playback_cuts(), time) {
                 self.reveal_caret = self.cursor.follow(target, self.words.len());
             }
         }
