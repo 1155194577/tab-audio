@@ -65,11 +65,12 @@ impl Codec {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn available(self) -> bool {
         match self {
             Self::Crossfade => true,
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Mimi => cfg!(feature = "mimi") && std::env::var_os("MIMI_MODEL").is_some(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::SpeechTokenizer => ["SPEECHTOKENIZER_CONFIG", "SPEECHTOKENIZER_MODEL"]
                 .iter()
                 .all(|key| std::env::var_os(key).is_some()),
