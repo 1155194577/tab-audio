@@ -36,6 +36,8 @@ pub struct Edit {
 }
 
 pub struct Review {
+    pub codec: Codec,
+    pub track: Option<Arc<TokenTrack>>,
     pub source: &'static str,
     pub edits: Vec<Edit>,
     pub note: Option<String>,
@@ -205,6 +207,8 @@ pub fn run(request: Request) -> AnyResult<Review> {
         }
     }
     Ok(Review {
+        codec: request.codec,
+        track: request.track,
         source,
         edits,
         note,

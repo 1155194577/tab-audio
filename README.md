@@ -26,15 +26,17 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 | Arrows | Move the caret by word or row. The landing word is highlighted while it plays; arrows skip cut words. The playhead stays at the caret for Space to resume. |
 | Home / End | Move to the start / end of the row; Ctrl/Cmd + Home / End goes to the start / end of the transcript |
 | Ctrl/Cmd + A | Select the entire transcript |
-| Delete / Backspace | Cut selected words or token frames, or the next / previous word beside the caret |
-| Ctrl/Cmd + C / X | Copy the selected words / copy and cut them |
+| Type or paste | Insert at the transcript caret or replace the selected words; Tab applies the proposal, Esc skips it |
+| Delete / Backspace | Propose deleting selected words or the next / previous word beside the caret; selected token frames still cut directly |
+| Ctrl/Cmd + C / X | Copy the selected words / copy and propose deleting them |
 | Ctrl + Z (Cmd + Z on macOS) | Undo the last apply, skip, or manual cut |
 | Ctrl/Cmd + Shift + Z or Ctrl + Y | Redo the last undone edit |
 | Ctrl + I (Cmd + I on macOS) | Open the inline agent prompt |
 
 **Export WAV** writes a new 16-bit PCM file in the working directory (`tab-audio-edited.wav` for Crossfade, `tab-audio-mimi.wav` or `tab-audio-speechtokenizer.wav` for the codecs). Set `TAB_AUDIO_EXPORT` to choose another path. Exports refuse to overwrite existing files.
 
-The transcript editor cuts recorded words; cut words disappear from the transcript, and Ctrl+Z brings them back. Typing does not insert or synthesize audio.
+Fully cut words are hidden; Undo restores them.
+Typed words that match the source transcript reuse audio from the nearest matching word. Unmatched words are underlined in amber as pending infill. Supported browsers can speak them with the system voice during arrow preview and playback, with no API key; desktop leaves them silent. Browser speech is not recorded into the WAV, and export warns when it omits pending words. Sessions with inserted words use Crossfade for playback and export even if a token codec is selected.
 
 ## Browser edition
 
@@ -51,7 +53,7 @@ The **Deploy web editor** GitHub Actions workflow publishes the release build to
 
 ## Save edits
 
-When the editor shows **Unsaved changes**, click **Save edits** or press **Ctrl+S** (**Cmd+S** on macOS). The editor shows **Saving…**, then **Saved** or a retryable error. Saving keeps your cuts and preview engine locally and restores them when you reopen the same audio, even without the transcript. If the saved engine isn't available, the editor uses Crossfade. The browser stores edits on this device in this browser; desktop stores them in `~/.tab-audio`.
+When the editor shows **Unsaved changes**, click **Save edits** or press **Ctrl+S** (**Cmd+S** on macOS). The editor shows **Saving…**, then **Saved** or a retryable error. Saving keeps your cuts, accepted transcript edits (including pending infill), and preview engine locally and restores them when you reopen the same audio. Unaccepted drafts aren't saved. If the saved engine isn't available, the editor uses Crossfade. The browser stores edits on this device in this browser; desktop stores them in `~/.tab-audio`.
 
 Saving doesn't copy the original audio or write a new WAV. Use **Export WAV** for a playable copy. Keep the original file if you plan to reimport it, and export a recording before leaving if you don't have another copy.
 

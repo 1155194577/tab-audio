@@ -1,8 +1,30 @@
 use crate::{app::Editor, edit};
 use eframe::egui;
 use std::sync::Arc;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use web_sys::{Blob, BlobPropertyBag, Document, HtmlAnchorElement, HtmlCanvasElement, Url};
+
+#[wasm_bindgen(module = "/src/speech.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = speakWord)]
+    fn speak_word(text: &str) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = cancelSpeech)]
+    pub fn cancel_speech();
+}
+
+pub fn speak(text: &str) -> std::sync::mpsc::Receiver<bool> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let promise = speak_word(text);
+    wasm_bindgen_futures::spawn_local(async move {
+        let ok = wasm_bindgen_futures::JsFuture::from(promise)
+            .await
+            .ok()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let _ = send.send(ok);
+    });
+    receive
+}
 
 pub fn start() {
     wasm_bindgen_futures::spawn_local(async {

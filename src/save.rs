@@ -2,6 +2,7 @@ use crate::{
     audio::Audio,
     codec::Codec,
     edit::{Cut, Suggestion},
+    infill::Proposal,
     session::{Decision, Session},
 };
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub struct Checkpoint {
     reviews: Vec<Review>,
     manual: Vec<Cut>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    typing: Vec<Proposal>,
     #[serde(default, deserialize_with = "decode_codec")]
     pub codec: Codec,
 }
@@ -57,7 +60,30 @@ impl Checkpoint {
                 )
                 .collect(),
             codec,
+            typing: Vec::new(),
         }
+    }
+
+    pub fn with_typing<'a>(mut self, edits: impl Iterator<Item = (usize, &'a Proposal)>) -> Self {
+        let edits: Vec<_> = edits.collect();
+        let ids: std::collections::BTreeMap<_, _> = edits
+            .iter()
+            .enumerate()
+            .map(|(new, (old, _))| (*old, new))
+            .collect();
+        let remap = |(id, word)| Some((*ids.get(&id)?, word));
+        self.typing = edits
+            .into_iter()
+            .map(|(_, edit)| {
+                let mut edit = edit.clone();
+                edit.anchor = edit
+                    .anchor
+                    .and_then(|(id, after)| Some((remap(id)?, after)));
+                edit.removed = edit.removed.into_iter().filter_map(remap).collect();
+                edit
+            })
+            .collect();
+        self
     }
 
     pub fn restore(
@@ -65,14 +91,32 @@ impl Checkpoint {
         session: &mut Session,
         audio: &Audio,
         suggestions: &[Suggestion],
-    ) -> Result<(), String> {
+    ) -> Result<Vec<Proposal>, String> {
         if !self
             .manual
             .iter()
             .chain(self.reviews.iter().map(|review| &review.suggestion.cut))
+            .chain(self.typing.iter().filter_map(|edit| edit.cut.as_ref()))
             .all(|cut| cut.start >= 0.0 && cut.end > cut.start && cut.end.is_finite())
         {
             return Err("Saved edits do not match this recording".into());
+        }
+        for (index, edit) in self.typing.iter().enumerate() {
+            let known_word =
+                |(id, word): (usize, usize)| id < index && word < self.typing[id].words.len();
+            if !(0.0..=audio.duration()).contains(&edit.at)
+                || edit
+                    .words
+                    .iter()
+                    .filter_map(|word| word.source.as_ref())
+                    .any(|source| source.is_empty() || source.end > audio.frames.len())
+                || edit.anchor.is_some_and(|(id, _)| {
+                    !known_word(id) || audio.at(edit.at) != audio.at(self.typing[id.0].at)
+                })
+                || !edit.removed.iter().copied().all(known_word)
+            {
+                return Err("Saved transcript edits do not match this recording".into());
+            }
         }
         session.manual.clone_from(&self.manual);
         let frames = |cut: Cut| (audio.at(cut.start), audio.at(cut.end));
@@ -89,7 +133,8 @@ impl Checkpoint {
         }
         let next = session.pending_from(0).next();
         session.focus = next;
-        Ok(())
+        session.typing = vec![Decision::Accepted; self.typing.len()];
+        Ok(self.typing.clone())
     }
 }
 
@@ -256,6 +301,7 @@ mod tests {
                 end: 3.0,
             }],
             codec: Codec::Crossfade,
+            typing: Vec::new(),
         }
     }
 
