@@ -1,5 +1,5 @@
 use crate::{
-    audio::{Audio, Plan},
+    audio::{Audio, Frame, Plan},
     codec::DecodedTake,
 };
 use cpal::{
@@ -14,6 +14,82 @@ pub struct Transport {
     pub position: f64,
     pub playing: bool,
     pub stop: Option<f64>,
+    pub scrub: Option<Scrub>,
+}
+
+pub struct Scrub {
+    pub position: f64,
+    remaining: f64,
+}
+
+impl Transport {
+    pub fn scrub_at(&mut self, audio: &Audio, caret: f64) {
+        if self.playing && self.stop.is_none() {
+            return;
+        }
+        self.playing = false;
+        let rate = f64::from(audio.rate);
+        let (position, remaining) = if let Some(codec) = &self.decoded {
+            let (start, duration) = codec.preview(caret);
+            (start * rate, duration * rate)
+        } else {
+            let (start, frames) = self.plan.preview(audio, audio.at(caret));
+            (start as f64, frames as f64)
+        };
+        self.scrub = (remaining > 0.0).then_some(Scrub {
+            position,
+            remaining,
+        });
+    }
+
+    fn sample_at(&self, audio: &Audio, position: f64) -> Option<(f64, Frame)> {
+        if let Some(codec) = &self.decoded {
+            let rate = f64::from(audio.rate);
+            codec
+                .locate(position / rate)
+                .map(|(time, frame)| (time * rate, frame))
+        } else {
+            let position = self.plan.skip(position);
+            let here = position as usize;
+            (here < audio.frames.len()).then(|| {
+                let a = self.plan.sample(audio, here);
+                let b = self
+                    .plan
+                    .sample(audio, self.plan.skip(here as f64 + 1.0) as usize);
+                let mix = position.fract() as f32;
+                (
+                    position,
+                    [
+                        a[0] * (1.0 - mix) + b[0] * mix,
+                        a[1] * (1.0 - mix) + b[1] * mix,
+                    ],
+                )
+            })
+        }
+    }
+
+    fn next_frame(&mut self, audio: &Audio, step: f64) -> Frame {
+        if let Some(mut scrub) = self.scrub.take() {
+            if let Some((position, frame)) = self.sample_at(audio, scrub.position) {
+                scrub.position = position + step;
+                scrub.remaining -= step;
+                self.scrub = (scrub.remaining > 0.0).then_some(scrub);
+                return frame;
+            }
+        } else if self.playing {
+            if let Some((position, frame)) = self.sample_at(audio, self.position)
+                && self.stop.is_none_or(|stop| position < stop)
+            {
+                self.position = position + step;
+                return frame;
+            }
+            if self.stop.is_none() {
+                self.position = audio.frames.len() as f64;
+            }
+            self.playing = false;
+        }
+        [0.0; 2]
+    }
 }
 
 pub fn start(audio: Arc<Audio>, state: Arc<Mutex<Transport>>) -> Result<cpal::Stream, String> {
@@ -55,42 +131,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                 }
             };
             for frame in out.chunks_mut(channels) {
-                let mut signal = [0.0; 2];
-                if t.playing {
-                    let next = if let Some(codec) = &t.decoded {
-                        codec
-                            .locate(t.position / f64::from(audio.rate))
-                            .map(|(time, frame)| (time * f64::from(audio.rate), frame))
-                    } else {
-                        let position = t.plan.skip(t.position);
-                        let here = position as usize;
-                        (here < audio.frames.len()).then(|| {
-                            let a = t.plan.sample(&audio, here);
-                            let b = t
-                                .plan
-                                .sample(&audio, t.plan.skip(here as f64 + 1.0) as usize);
-                            let mix = position.fract() as f32;
-                            (
-                                position,
-                                [
-                                    a[0] * (1.0 - mix) + b[0] * mix,
-                                    a[1] * (1.0 - mix) + b[1] * mix,
-                                ],
-                            )
-                        })
-                    };
-                    if let Some((position, frame)) = next
-                        && t.stop.is_none_or(|s| position < s)
-                    {
-                        signal = frame;
-                        t.position = position + step;
-                    } else {
-                        if t.stop.is_none() {
-                            t.position = audio.frames.len() as f64;
-                        }
-                        t.playing = false;
-                    }
-                }
+                let signal = t.next_frame(&audio, step);
                 for (channel, sample) in frame.iter_mut().enumerate() {
                     *sample = T::from_sample(if channels == 1 {
                         (signal[0] + signal[1]) * 0.5
@@ -105,4 +146,45 @@ fn build<T: SizedSample + FromSample<f32>>(
         |e| eprintln!("Audio stream error: {e}"),
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::Cut;
+
+    #[test]
+    fn scrub_restarts_and_crosses_seam_without_moving_paused_playhead() {
+        let audio = Audio::mono(
+            (0..4_000)
+                .map(|i| if i < 1_000 { 0.25 } else { 0.75 })
+                .collect(),
+            1_000,
+        );
+        let mut t = Transport {
+            plan: Plan::build(
+                &audio,
+                &[Cut {
+                    start: 1.0,
+                    end: 3.0,
+                }],
+                &[],
+            ),
+            decoded: None,
+            position: 42.0,
+            playing: false,
+            stop: None,
+            scrub: None,
+        };
+        t.scrub_at(&audio, 3.9);
+        assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
+        t.scrub_at(&audio, 2.0);
+        let frames: Vec<_> = (0..1_492).map(|_| t.next_frame(&audio, 1.0)[0]).collect();
+        assert_eq!(frames[0], 0.25);
+        assert!(frames[499] > 0.25 && frames[499] < 0.75);
+        assert_eq!(frames[500], 0.75);
+        assert!(t.scrub.is_none());
+        assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
+        assert_eq!(t.position, 42.0);
+    }
 }

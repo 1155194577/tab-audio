@@ -7,6 +7,7 @@ pub struct Cursor {
     anchor: Option<usize>,
     pub active: bool,
     trailing: bool,
+    pub column: Option<f32>,
 }
 
 impl Cursor {
@@ -14,11 +15,15 @@ impl Cursor {
         self.place_with_affinity(caret, extend, false);
     }
 
-    pub fn place_with_affinity(&mut self, caret: usize, extend: bool, trailing: bool) {
+    pub fn place_with_affinity(&mut self, caret: usize, extend: bool, trailing: bool) -> bool {
+        let moved = !self.active || self.caret != caret;
+        let selection = self.selection();
         self.anchor = (extend && self.active).then_some(self.anchor.unwrap_or(self.caret));
         self.caret = caret;
         self.active = true;
         self.trailing = trailing;
+        self.column = None;
+        moved || self.selection() != selection
     }
 
     pub fn select_all(&mut self, len: usize) {
@@ -88,6 +93,17 @@ pub fn selection_text(words: &[Word], range: Range<usize>, cuts: &[Cut]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caret_placement_reports_only_position_or_selection_changes() {
+        let mut cursor = Cursor::default();
+        assert!(cursor.place_with_affinity(0, false, false));
+        assert!(!cursor.place_with_affinity(0, true, false));
+        assert!(cursor.place_with_affinity(3, true, false));
+        assert!(!cursor.place_with_affinity(3, true, false));
+        assert!(cursor.place_with_affinity(3, false, false));
+        assert!(!cursor.place_with_affinity(3, false, false));
+    }
 
     #[test]
     fn first_extended_placement_does_not_select_from_word_zero() {
