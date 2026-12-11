@@ -53,6 +53,13 @@ fn waveform_peaks(audio: &Audio) -> Vec<f32> {
         .collect()
 }
 
+fn align_restored_typing(proposals: &mut [Proposal], audio: &Audio, words: &[Word]) {
+    for proposal in proposals {
+        let at = audio.at(proposal.at);
+        proposal.boundary = words.partition_point(|word| audio.at(word.start) < at);
+    }
+}
+
 struct ReviewedEdit {
     #[cfg(not(target_arch = "wasm32"))]
     codec: Codec,
@@ -370,11 +377,12 @@ impl Editor {
             .and_then(|state| state.as_ref().map(|(codec, _)| *codec))
             .filter(|codec| codec.available())
             .unwrap_or_default();
-        let typing_proposals = restored
+        let mut typing_proposals = restored
             .as_ref()
             .ok()
             .and_then(|state| state.as_ref())
             .map_or_else(Vec::new, |(_, typing)| typing.clone());
+        align_restored_typing(&mut typing_proposals, &audio, &words);
         let save = Save::new(
             Checkpoint::capture(&session, &suggestions, detector_count, codec)
                 .with_typing(typing_proposals.iter().enumerate()),
@@ -3032,6 +3040,38 @@ mod tests {
         assert!(matches!(editor.save.state, save::State::Dirty));
         editor.history(true);
         assert!(matches!(editor.save.state, save::State::Clean));
+    }
+
+    #[test]
+    fn restored_inserts_follow_timestamps_when_transcript_word_indices_change() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place(1, false);
+        editor.begin_typing("pending".into());
+        editor.decide_typing(Decision::Accepted);
+        let previous_frame = editor.timeline.as_ref().unwrap().inserts[0].frames.start;
+        let saved = editor.checkpoint();
+        let mut session = Session::new(0);
+        let mut proposals = saved.restore(&mut session, &editor.audio, &[]).unwrap();
+        editor.words.insert(
+            1,
+            Word {
+                text: "earlier".into(),
+                start: 0.8,
+                end: 1.2,
+                paragraph: 0,
+            },
+        );
+        align_restored_typing(&mut proposals, &editor.audio, &editor.words);
+        editor.typing_proposals = proposals;
+        editor.session = session;
+        editor.update_plan(None);
+        assert_eq!(editor.transcript_words[1].text, "earlier");
+        assert_eq!(editor.transcript_words[2].text, "pending");
+        assert_eq!(editor.transcript_words[3].text, "1");
+        assert_eq!(
+            editor.timeline.as_ref().unwrap().inserts[0].frames.start,
+            previous_frame
+        );
     }
 
     #[test]
