@@ -2,6 +2,7 @@ mod agent;
 mod app;
 mod audio;
 mod codec;
+mod decision_model;
 mod edit;
 mod feedback;
 mod infill;

@@ -72,6 +72,10 @@ impl BrowserEditor {
             save::State::Saved => ("saved", None),
             save::State::Failed(error) => ("failed", Some(error.as_str())),
         };
+        let mut pending = vec![false; e.suggestions.len()];
+        for &index in &e.pending_reviews {
+            pending[index] = true;
+        }
         let suggestions: Vec<_> = e
             .suggestions
             .iter()
@@ -92,7 +96,8 @@ impl BrowserEditor {
                     "reason": reason,
                     "warning": agent.and_then(|edit| edit.warning),
                     "decision": match decision {
-                        Decision::Pending => "pending",
+                        Decision::Pending if pending[i] => "pending",
+                        Decision::Pending => "suppressed",
                         Decision::Accepted => "accepted",
                         Decision::Skipped => "skipped",
                     },
@@ -229,9 +234,7 @@ impl BrowserEditor {
 
     pub fn review_suggestion(&mut self, index: usize, accept: bool) -> bool {
         let e = &mut self.editor;
-        if !matches!(e.source_input, AudioInput::Idle)
-            || e.session.decisions.get(index) != Some(&Decision::Pending)
-        {
+        if !matches!(e.source_input, AudioInput::Idle) || !e.pending_reviews.contains(&index) {
             return false;
         }
         e.session.focus = Some(index);
@@ -271,29 +274,18 @@ impl BrowserEditor {
         self.active().drag_selecting = dragging;
     }
 
-    pub fn place_word(&mut self, index: usize, after: bool, extend: bool, seek: bool) {
+    pub fn place_word(&mut self, index: usize, after: bool, extend: bool, preview: bool) {
         let playback_available = self.editor.playback_available();
         let e = self.active();
-        let Some(word) = e.transcript_words.get(index) else {
+        if index >= e.transcript_words.len() {
             return;
-        };
-        let span = Cut {
-            start: word.start,
-            end: word.end,
-        };
-        let pending = e.pending_span(word);
+        }
         e.token_anchor = e.transcript_sources[index].map(|source| e.words[source].start);
         e.token_selection = None;
         e.cursor
             .place_with_affinity(index + usize::from(after), extend, after);
-        if seek && !extend && playback_available && e.ensure_playback() {
-            let mut transport = e.transport.lock().unwrap();
-            transport.scrub_word(
-                e.timeline_audio(),
-                span.start,
-                pending.is_none().then_some((index, span)),
-            );
-            transport.speech = pending;
+        if preview && !extend && playback_available {
+            e.preview_clicked_word(index);
         } else {
             e.transport.lock().unwrap().scrub = None;
         }
