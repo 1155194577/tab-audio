@@ -61,6 +61,13 @@ fn waveform_peaks(audio: &Audio) -> Vec<f32> {
         .collect()
 }
 
+fn align_restored_typing(proposals: &mut [Proposal], audio: &Audio, words: &[Word]) {
+    for proposal in proposals {
+        let at = audio.at(proposal.at);
+        proposal.boundary = words.partition_point(|word| audio.at(word.start) < at);
+    }
+}
+
 struct ReviewedEdit {
     #[cfg(not(target_arch = "wasm32"))]
     codec: Codec,
@@ -281,16 +288,19 @@ fn clear_stale_agent_edits(
     suggestions: &[Suggestion],
     session: &mut Session,
     reviews: &mut BTreeMap<usize, ReviewedEdit>,
+    preserve_redo: bool,
 ) -> bool {
-    let before = reviews.len();
+    let mut stale = false;
     reviews.retain(|&index, review| {
         if review.codec == codec || session.decisions[index] != Decision::Pending {
             return true;
         }
-        if suggestions[index].kind == Kind::Agent {
+        let agent_only = suggestions[index].kind == Kind::Agent;
+        if agent_only {
             session.decisions[index] = Decision::Skipped;
         }
-        false
+        stale = true;
+        agent_only && preserve_redo && session.can_redo_decision(index)
     });
     if let Some(index) = session.focus
         && session.decisions[index] != Decision::Pending
@@ -298,7 +308,7 @@ fn clear_stale_agent_edits(
         let next = session.pending_from(index).next();
         session.focus = next;
     }
-    reviews.len() < before
+    stale
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -557,11 +567,12 @@ impl Editor {
             .and_then(|state| state.as_ref().map(|(codec, _)| *codec))
             .filter(|codec| codec.available())
             .unwrap_or_default();
-        let typing_proposals = restored
+        let mut typing_proposals = restored
             .as_ref()
             .ok()
             .and_then(|state| state.as_ref())
             .map_or_else(Vec::new, |(_, typing)| typing.clone());
+        align_restored_typing(&mut typing_proposals, &audio, &words);
         let save = Save::new(
             Checkpoint::capture(&session, &suggestions, detector_count, codec)
                 .with_typing(typing_proposals.iter().enumerate()),
@@ -890,7 +901,7 @@ impl Editor {
         self.reveal_caret = true;
         self.update_plan(None);
         #[cfg(not(target_arch = "wasm32"))]
-        if self.clear_stale_agent_reviews() {
+        if self.clear_stale_agent_reviews(false) {
             self.session.clear_redo();
             self.feedback.clear_redo();
         }
@@ -1047,7 +1058,6 @@ impl Editor {
         if self.timeline.is_some() {
             self.codec_revision += 1;
             self.codec_busy = false;
-            self.restoring_codec = false;
             self.pending_audition = None;
         }
         let plan = self.timeline.as_ref().map_or_else(
@@ -1290,7 +1300,7 @@ impl Editor {
         } else {
             format!("Preparing {codec} token frames and preview…")
         };
-        if self.clear_stale_agent_reviews() {
+        if self.clear_stale_agent_reviews(false) {
             self.session.clear_redo();
             self.feedback.clear_redo();
             self.status
@@ -1302,12 +1312,13 @@ impl Editor {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn clear_stale_agent_reviews(&mut self) -> bool {
+    fn clear_stale_agent_reviews(&mut self, preserve_redo: bool) -> bool {
         clear_stale_agent_edits(
             self.effective_codec(),
             &self.suggestions,
             &mut self.session,
             &mut self.agent_edits,
+            preserve_redo,
         )
     }
 
@@ -1506,7 +1517,13 @@ impl Editor {
             return;
         };
         let s = self.suggestions[index];
-        let (proposal_id, edit) = self.suggestion_feedback_edit(index);
+        let Some((proposal_id, edit)) = self.suggestion_feedback_edit(index) else {
+            self.session.decisions[index] = Decision::Skipped;
+            let next = self.session.pending_from(index).next();
+            self.session.focus = next;
+            self.queue();
+            return;
+        };
         self.session.decide(decision);
         self.edits_changed();
         prioritize_agent_reviews(&mut self.session, index, |i| {
@@ -1550,10 +1567,10 @@ impl Editor {
         self.queue();
     }
 
-    fn suggestion_feedback_edit(&self, index: usize) -> (u64, feedback::Edit) {
+    fn suggestion_feedback_edit(&self, index: usize) -> Option<(u64, feedback::Edit)> {
         let s = self.suggestions[index];
         if let Some(review) = self.agent_edits.get(&index) {
-            (
+            Some((
                 review.proposal_id,
                 self.feedback_edit(
                     s.cut,
@@ -1561,12 +1578,12 @@ impl Editor {
                     Some(Kind::Agent),
                     Some((review.planner, review.edit.warning.is_some())),
                 ),
-            )
+            ))
         } else {
-            (
-                self.detector_proposals[index],
+            Some((
+                *self.detector_proposals.get(index)?,
                 self.feedback_edit(s.cut, Source::Detector, Some(s.kind), None),
-            )
+            ))
         }
     }
 
@@ -1599,8 +1616,9 @@ impl Editor {
         if submit {
             let index = *index;
             let (_, note) = self.suggestion_feedback.take().unwrap();
-            if self.session.decisions.get(index) == Some(&Decision::Pending) {
-                let (id, edit) = self.suggestion_feedback_edit(index);
+            if self.session.decisions.get(index) == Some(&Decision::Pending)
+                && let Some((id, edit)) = self.suggestion_feedback_edit(index)
+            {
                 self.feedback.note(id, edit, note.trim().to_owned());
                 self.status = "Suggestion feedback recorded".into();
             }
@@ -1831,13 +1849,9 @@ impl Editor {
         self.token_anchor = None;
         self.update_plan(None);
         #[cfg(not(target_arch = "wasm32"))]
-        let cleared = self.clear_stale_agent_reviews();
+        let cleared = self.clear_stale_agent_reviews(true);
         #[cfg(target_arch = "wasm32")]
         let cleared = false;
-        if cleared {
-            self.session.clear_redo();
-            self.feedback.clear_redo();
-        }
         self.suggestion_after = None;
         self.refresh_suggestion();
         self.edits_changed();
@@ -1847,7 +1861,7 @@ impl Editor {
         }
         self.queue();
         self.status = if cleared {
-            "Undo • Previous-engine agent review cleared; reopen the agent to replan.".to_owned()
+            "Previous-engine agent review cleared; reopen the agent to replan.".to_owned()
         } else if redo {
             "Redo • edit queue updated".to_owned()
         } else {
@@ -4153,6 +4167,147 @@ mod tests {
     }
 
     #[test]
+    fn restored_inserts_follow_timestamps_when_transcript_word_indices_change() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.cursor.place(1, false);
+        editor.begin_typing("pending".into());
+        editor.decide_typing(Decision::Accepted);
+        let previous_frame = editor.timeline.as_ref().unwrap().inserts[0].frames.start;
+        let saved = editor.checkpoint();
+        let mut session = Session::new(0);
+        let mut proposals = saved.restore(&mut session, &editor.audio, &[]).unwrap();
+        editor.words.insert(
+            1,
+            Word {
+                text: "earlier".into(),
+                start: 0.8,
+                end: 1.2,
+                paragraph: 0,
+            },
+        );
+        align_restored_typing(&mut proposals, &editor.audio, &editor.words);
+        editor.typing_proposals = proposals;
+        editor.session = session;
+        editor.update_plan(None);
+        assert_eq!(editor.transcript_words[1].text, "earlier");
+        assert_eq!(editor.transcript_words[2].text, "pending");
+        assert_eq!(editor.transcript_words[3].text, "1");
+        assert_eq!(
+            editor.timeline.as_ref().unwrap().inserts[0].frames.start,
+            previous_frame
+        );
+    }
+
+    #[test]
+    fn undoing_the_last_insert_invalidates_stale_reviews_without_losing_redo() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.begin_typing("pending".into());
+        editor.decide_typing(Decision::Accepted);
+        editor.choose_codec(Codec::SpeechTokenizer);
+        editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "Offline planner",
+            edits: vec![agent::Edit {
+                cut: Cut {
+                    start: 1.25,
+                    end: 1.75,
+                },
+                reason: "test".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        editor.history(false);
+        assert!(editor.timeline.is_none());
+        assert!(editor.agent_edits.is_empty());
+        assert_eq!(editor.session.decisions, [Decision::Skipped]);
+        editor.history(true);
+        assert!(editor.timeline.is_some());
+        assert_eq!(editor.session.typing, [Decision::Accepted]);
+    }
+
+    #[test]
+    fn undo_redo_through_a_codec_change_keeps_the_agent_cut_review() {
+        for decision in [Decision::Accepted, Decision::Skipped] {
+            let mut editor = editor_with_wrapped_transcript();
+            editor.begin_typing("pending".into());
+            editor.decide_typing(Decision::Accepted);
+            editor.choose_codec(Codec::SpeechTokenizer);
+            let cut = Cut {
+                start: 1.25,
+                end: 1.75,
+            };
+            editor.apply_review(Ok(agent::Review {
+                codec: Codec::Crossfade,
+                track: None,
+                source: "Offline planner",
+                edits: vec![agent::Edit {
+                    cut,
+                    reason: "test".into(),
+                    warning: None,
+                }],
+                note: None,
+            }));
+            let index = editor.session.focus.unwrap();
+            let proposal_id = editor.agent_edits[&index].proposal_id;
+            editor.decide_suggestion(Decision::Accepted);
+            editor.history(false);
+            editor.history(false);
+            assert_eq!(editor.effective_codec(), Codec::SpeechTokenizer);
+            assert_eq!(editor.session.focus, None);
+            editor.history(true);
+            editor.history(true);
+            assert_eq!(editor.effective_codec(), Codec::Crossfade);
+            assert_eq!(editor.cuts(), [cut]);
+            editor.history(false);
+            assert_eq!(editor.session.focus, Some(index));
+            assert_eq!(editor.agent_edits[&index].proposal_id, proposal_id);
+            editor.decide_suggestion(decision);
+            assert_eq!(editor.session.decisions[index], decision);
+
+            editor.history(false);
+            editor.agent_edits.remove(&index);
+            editor.decide_suggestion(decision);
+            assert_eq!(editor.session.decisions[index], Decision::Skipped);
+            assert_eq!(editor.session.focus, None);
+        }
+    }
+
+    #[test]
+    fn saved_codec_fallback_remains_armed_until_the_last_insert_is_removed() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.codec = Codec::SpeechTokenizer;
+        editor.restoring_codec = true;
+        editor.begin_typing("pending".into());
+        editor.decide_typing(Decision::Accepted);
+        assert!(!editor.codec_busy);
+        assert!(editor.restoring_codec);
+        editor.cursor.place(0, false);
+        editor.cursor.place(1, true);
+        editor.manual(false, true);
+        editor.decide_typing(Decision::Accepted);
+        assert!(editor.timeline.is_none());
+        assert!(editor.codec_busy);
+        let (results, receiver) = mpsc::channel();
+        editor.codec_worker.results = receiver;
+        results
+            .send((
+                editor.codec_revision,
+                codec::ResultEvent::Error("model not found".into()),
+            ))
+            .unwrap();
+        editor.poll_codec();
+        assert_eq!(editor.codec, Codec::Crossfade);
+        assert!(editor.can_preview());
+        assert!(
+            editor
+                .write_timeline(&mut std::io::Cursor::new(Vec::new()))
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn restored_codec_error_falls_back_to_crossfade_with_the_saved_cuts() {
         let mut editor = editor_with_wrapped_transcript();
         let cut = Cut {
@@ -4303,7 +4458,8 @@ mod tests {
             Codec::Mimi,
             &suggestions,
             &mut session,
-            &mut reviews
+            &mut reviews,
+            false,
         ));
         assert_eq!(
             session.decisions,
