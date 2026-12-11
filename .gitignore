@@ -1,4 +1,6 @@
 /target/
+/node_modules/
+/web/generated/
 /dist/
 /.wrangler/
 /tab-audio-edited.wav
