@@ -381,7 +381,6 @@ pub struct Editor {
     cursor: Cursor,
     typing: Option<Typing>,
     typing_proposals: Vec<Proposal>,
-    typing_focus: Option<usize>,
     transcript_words: Vec<Word>,
     transcript_sources: Vec<Option<usize>>,
     timeline: Option<Arc<Timeline>>,
@@ -507,7 +506,6 @@ impl Editor {
             cursor: Cursor::default(),
             typing: None,
             typing_proposals: Vec::new(),
-            typing_focus: None,
             timeline: None,
             #[cfg(target_arch = "wasm32")]
             speech: None,
@@ -695,7 +693,6 @@ impl Editor {
         let range = sources.next().map_or(boundary..boundary, |first| {
             first..sources.next_back().unwrap_or(first) + 1
         });
-        self.typing_focus = None;
         self.typing = Some(Typing {
             range,
             visible,
@@ -764,8 +761,6 @@ impl Editor {
             }
             self.typing_proposals.push(proposal);
             self.typing_proposals.len() - 1
-        } else if let Some(index) = self.typing_focus.take() {
-            index
         } else {
             return false;
         };
@@ -831,9 +826,9 @@ impl Editor {
     }
 
     fn inline_suggestion(&self) -> Option<usize> {
-        self.session.focus.filter(|_| {
-            self.suggestion_after.is_none() && self.typing.is_none() && self.typing_focus.is_none()
-        })
+        self.session
+            .focus
+            .filter(|_| self.suggestion_after.is_none() && self.typing.is_none())
     }
 
     fn delay_suggestion(&mut self, ctx: &Context) {
@@ -1380,21 +1375,13 @@ impl Editor {
                     self.agent_edits.contains_key(i)
                 });
             }
-            if let Change::Typing(index, _) = change
-                && self.typing_focus == Some(index)
-            {
-                self.typing_focus = None;
-            }
             self.feedback.redo();
         } else {
             if self.typing.take().is_some() {
                 return;
             }
-            let Some(change) = self.session.undo_change() else {
+            if self.session.undo_change().is_none() {
                 return;
-            };
-            if let Change::Typing(index, _) = change {
-                self.typing_focus = Some(index);
             }
             self.feedback.undo();
         }
@@ -3303,6 +3290,31 @@ mod tests {
         assert!(editor.rewrite_scope.is_none());
         assert!(!editor.open_rewrite);
         assert!(editor.prompt.is_none());
+    }
+
+    #[test]
+    fn undoing_a_typed_edit_returns_tab_to_the_visible_suggestion() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.suggestions.push(Suggestion {
+            kind: Kind::Filler,
+            cut: Cut {
+                start: 2.25,
+                end: 2.75,
+            },
+        });
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(0);
+        let ctx = Context::default();
+        editor.begin_typing("draft".into());
+        editor.decide(Decision::Accepted, &ctx);
+        editor.history(false);
+        assert_eq!(editor.inline_suggestion(), Some(0));
+        editor.history(true);
+        assert_eq!(editor.session.typing[0], Decision::Accepted);
+        editor.history(false);
+        editor.decide(Decision::Accepted, &ctx);
+        assert_eq!(editor.session.decisions[0], Decision::Accepted);
+        assert_eq!(editor.session.typing[0], Decision::Pending);
     }
 
     #[test]
