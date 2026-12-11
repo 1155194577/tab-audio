@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub enum Decision {
     Pending,
     Accepted,
+    AcceptedDraft,
     Skipped,
 }
 

@@ -40,14 +40,27 @@ test("aligns unchanged words, moves, pasted duplicates, spelling changes, pauses
 test("maps the planner selection through the current draft without infill or deleted words", () => {
   const text = "Sam. Hi, new";
   assert.deepEqual(plannerScope(words, text, words, { start: 1, end: 9 }), {
-    visible: [14, 10], selected: [14, 10],
+    visible: [14, 10], selected: [14, 10], span: { start: 1, end: 9 },
   });
   assert.deepEqual(plannerScope(words, text, words, { start: 9, end: 12 }), {
-    visible: [14, 10], selected: [],
+    visible: [14, 10], selected: [], span: { start: 9, end: 12 },
   });
   assert.deepEqual(plannerScope(words, text, words, null), {
     visible: [14, 10], selected: null,
   });
+});
+
+test("a selected draft copy does not remove the unselected copy of the same audio", () => {
+  const source = [words[0]];
+  const text = "Hi, Hi,";
+  const span = { start: 4, end: 7 };
+  const scope = plannerScope(source, text, source, span);
+  assert.deepEqual(scope.selected, [10]);
+  const suggestions = [{ decision: "pending", cut: { start: 0, end: 0.5 } }];
+  const [review] = inlineReviews(source, text, suggestions, source, () => scope.span);
+  assert.deepEqual(review, { index: 0, start: 4, ranges: [span], draftOnly: true });
+  assert.deepEqual(keptAfterCut(source, text, review.ranges, source), [{ text: "Hi,", source: 10 }]);
+  assert.deepEqual(inlineReviews(source, text, suggestions, source, () => ({ start: 4, end: 4 })), []);
 });
 
 test("locates a pending cut in moved text without deleting line breaks or matching the wrong repeat", () => {

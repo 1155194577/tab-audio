@@ -190,8 +190,8 @@ function App({ engine, startupError }) {
     return () => clearTimeout(timer);
   }, [autoRender, commit, needsRender, refresh, session?.source]);
 
-  const review = (index, accept) => {
-    if (!engine.review_suggestion(index, accept)) return false;
+  const review = (index, accept, draftOnly) => {
+    if (!engine.review_suggestion(index, accept, draftOnly)) return false;
     refresh();
     return true;
   };
@@ -486,8 +486,12 @@ function App({ engine, startupError }) {
           setPlanning(true);
           let error;
           try {
-            error = await planSuggestion(engine, goal, account.user ? account.requestPlan : null,
-              () => monacoActions.current?.planningScope());
+            let scope;
+            const indexes = await planSuggestion(engine, goal, account.user ? account.requestPlan : null,
+              () => (scope = monacoActions.current?.planningScope()));
+            monacoActions.current?.trackPlan(indexes, scope?.span);
+          } catch (reason) {
+            error = String(reason);
           } finally {
             setPlanning(false);
           }

@@ -132,7 +132,7 @@ impl BrowserEditor {
                     "decision": match decision {
                         Decision::Pending if pending[i] => "pending",
                         Decision::Pending => "suppressed",
-                        Decision::Accepted => "accepted",
+                        Decision::Accepted | Decision::AcceptedDraft => "accepted",
                         Decision::Skipped => "skipped",
                     },
                 })
@@ -282,7 +282,7 @@ impl BrowserEditor {
         self.editor.finish_save();
     }
 
-    pub fn review_suggestion(&mut self, index: usize, accept: bool) -> bool {
+    pub fn review_suggestion(&mut self, index: usize, accept: bool, draft_only: bool) -> bool {
         let e = &mut self.editor;
         e.refresh_reviews();
         e.advance_suggestion(Editor::suggestion_time(&self.ctx), &self.ctx);
@@ -293,7 +293,9 @@ impl BrowserEditor {
             return false;
         }
         e.session.focus = Some(index);
-        let decision = if accept {
+        let decision = if accept && draft_only {
+            Decision::AcceptedDraft
+        } else if accept {
             Decision::Accepted
         } else {
             Decision::Skipped
@@ -337,22 +339,21 @@ impl BrowserEditor {
         goal: String,
         proposals: Option<String>,
         scope: Option<String>,
-    ) -> Option<String> {
+    ) -> Result<Vec<u32>, String> {
         if goal.trim().is_empty() {
-            return None;
+            return Ok(Vec::new());
         }
-        let request = match self.plan_request(goal, scope.as_deref()) {
-            Ok(request) => request,
-            Err(error) => return Some(error),
-        };
-        if let Some(proposals) = proposals
-            && let Ok(review) = agent::review_proposals(&request, &proposals)
-        {
-            self.editor.apply_review(Ok(review));
-        } else {
-            self.editor.run_agent(&self.ctx, request, false);
-        }
-        None
+        let request = self.plan_request(goal, scope.as_deref())?;
+        let review = proposals
+            .and_then(|proposals| agent::review_proposals(&request, &proposals).ok())
+            .map_or_else(|| agent::run(request, false), Ok)
+            .map_err(|error| error.to_string());
+        Ok(self
+            .editor
+            .apply_review(review)
+            .into_iter()
+            .map(|index| index as u32)
+            .collect())
     }
 
     pub fn completion(&self, text: &str) -> Option<String> {

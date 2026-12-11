@@ -1860,7 +1860,7 @@ impl Editor {
         self.session.decide(decision);
         self.edits_changed();
         self.record_feedback(
-            if decision == Decision::Accepted {
+            if matches!(decision, Decision::Accepted | Decision::AcceptedDraft) {
                 Action::Accept
             } else {
                 Action::Skip
@@ -1881,6 +1881,8 @@ impl Editor {
                 }
             );
             self.update_plan(Some(s.cut));
+        } else if decision == Decision::AcceptedDraft {
+            self.status = format!("Applied {} in the transcript", label.to_lowercase());
         } else {
             self.status = format!("Skipped {}", label.to_lowercase());
         }
@@ -2741,12 +2743,12 @@ impl Editor {
         self.apply_review(result);
     }
 
-    fn apply_review(&mut self, result: Result<agent::Review, String>) {
+    fn apply_review(&mut self, result: Result<agent::Review, String>) -> Vec<usize> {
         let review = match result {
             Ok(review) => review,
             Err(error) => {
                 self.status = format!("Agent: {error}");
-                return;
+                return Vec::new();
             }
         };
         let count = review.edits.len();
@@ -2831,6 +2833,7 @@ impl Editor {
                 .note
                 .map_or_else(String::new, |note| format!(" • {note}"))
         );
+        added
     }
 
     fn agent_prompt(&mut self, ui: &mut Ui) {
@@ -4326,6 +4329,19 @@ mod tests {
         editor.history(true);
         assert_eq!(editor.pending_reviews, [2, 1, 3]);
         assert_eq!(editor.session.focus, Some(2));
+    }
+
+    #[test]
+    fn draft_only_review_keeps_source_audio_available_through_history() {
+        let mut editor = detector_reviews(&[Kind::Filler]);
+        editor.decide_suggestion(Decision::AcceptedDraft, &Context::default());
+        assert_eq!(editor.session.decisions, [Decision::AcceptedDraft]);
+        assert!(editor.cuts().is_empty());
+        editor.history(false);
+        assert_eq!(editor.session.decisions, [Decision::Pending]);
+        editor.history(true);
+        assert_eq!(editor.session.decisions, [Decision::AcceptedDraft]);
+        assert!(editor.cuts().is_empty());
     }
 
     #[test]

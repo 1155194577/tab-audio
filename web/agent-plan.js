@@ -1,5 +1,5 @@
 export async function planSuggestion(engine, goal, requestPlan, getScope = () => undefined) {
-  let scope = JSON.stringify(getScope());
+  const scope = JSON.stringify(getScope());
   let proposals;
   if (requestPlan) {
     try {
