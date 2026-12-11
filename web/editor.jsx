@@ -4,6 +4,7 @@ import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import { alpha } from "@mui/material/styles";
 import { useEffect, useRef } from "react";
+import { waveformSeekHandlers } from "./waveform.js";
 
 export const clock = (time) => {
   const tenths = Math.floor(time * 10);
@@ -18,6 +19,7 @@ export function Transport({ session, transport, onSeek, onCommand }) {
   const { duration, peaks, cuts, cutCount, playbackAvailable } = session;
   const { position, playing, previewWord } = transport;
   const theme = useTheme();
+  const waveformPointer = useRef(null);
   const max = Math.max(duration, 0.001);
   const bars = peaks.map((peak, i) => {
     const time = i / peaks.length * max;
@@ -54,11 +56,8 @@ export function Transport({ session, transport, onSeek, onCommand }) {
         </Stack>
         <Paper variant="outlined" sx={{ bgcolor: "background.default", borderRadius: 2, overflow: "hidden" }}>
           <Box component="svg" viewBox={`0 0 ${peaks.length} 100`} preserveAspectRatio="none" aria-hidden="true"
-            sx={{ width: "100%", height: 76, display: "block", cursor: "crosshair" }}
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              onSeek((event.clientX - rect.left) / rect.width * duration);
-            }}>
+            sx={{ width: "100%", height: 76, display: "block", cursor: "ew-resize", touchAction: "pan-y" }}
+            {...waveformSeekHandlers(waveformPointer, duration, onSeek)}>
             {bars}
             <line x1={position / max * peaks.length} x2={position / max * peaks.length} y1="0" y2="100"
               stroke={theme.palette.text.primary} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
