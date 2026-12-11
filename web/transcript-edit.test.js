@@ -78,6 +78,70 @@ test("an earlier repeated word cannot claim the next word's leading punctuation"
   ]);
 });
 
+test("deleting the first take keeps the exact remaining take's audio", () => {
+  const words = [
+    { text: "Go", source: 0 },
+    { text: "go —", source: 1 },
+  ];
+  assert.deepEqual(transcriptParts(words, "go —"), [{ text: "go —", source: 1 }]);
+  assert.deepEqual(transcriptParts(words, "go — go —"), [
+    { text: "go —", source: 0 }, { text: "go —", source: 1 },
+  ]);
+});
+
+test("same-line punctuation cannot be grouped across a recorded paragraph gap", () => {
+  const words = [
+    { text: "Go —", paragraph: 0, source: 0 },
+    { text: "now", paragraph: 1, source: 1 },
+    { text: "—\nnow", paragraph: 2, source: 2 },
+  ];
+  assert.deepEqual(transcriptParts(words, transcriptText(words) + " again"), [
+    { text: "Go —", source: 0 }, { newline: true },
+    { text: "now", source: 1 }, { newline: true },
+    { text: "—\nnow", source: 2 }, { text: "again", source: undefined },
+  ]);
+});
+
+test("matching neighbors identify the surviving take even when its spelling changes", () => {
+  const words = ["Go", "first", "second", "go —", "now"].map((text, source) => ({ text, source }));
+  assert.deepEqual(transcriptParts(words, "Go now"), [
+    { text: "Go", source: 3 }, { text: "now", source: 4 },
+  ]);
+});
+
+test("deleting an adjacent retake keeps the unchanged first take's audio", () => {
+  const words = ["Go", "go —", "now"].map((text, source) => ({ text, source }));
+  assert.deepEqual(transcriptParts(words, "Go now"), [
+    { text: "Go", source: 0 }, { text: "now", source: 2 },
+  ]);
+  assert.deepEqual(transcriptParts(words, "go now"), [
+    { text: "go", source: 0 }, { text: "now", source: 2 },
+  ]);
+});
+
+test("an intact multiline word keeps its punctuation despite a shorter same-line match", () => {
+  const words = [
+    { text: "Go —", paragraph: 0, source: 0 },
+    { text: "before", paragraph: 0, source: 1 },
+    { text: "—\nGo —", paragraph: 2, source: 2 },
+    { text: "after", paragraph: 2, source: 3 },
+  ];
+  assert.deepEqual(transcriptParts(words, transcriptText(words) + " again"), [
+    { text: "Go —", source: 0 }, { text: "before", source: 1 }, { newline: true },
+    { text: "—\nGo —", source: 2 }, { text: "after", source: 3 },
+    { text: "again", source: undefined },
+  ]);
+});
+
+test("a rejected multiline match cannot displace an intact word across a paragraph", () => {
+  const words = ["Stop —", "Go —", "now", "—\nGo —", "—\nnow"]
+    .map((text, source) => ({ text, source, paragraph: source }));
+  assert.deepEqual(transcriptParts(words, transcriptText(words.slice(0, 3))), [
+    { text: "Stop —", source: 0 }, { newline: true }, { text: "Go —", source: 1 },
+    { newline: true }, { text: "now", source: 2 },
+  ]);
+});
+
 test("keeps the audio of the second take after applying a suggested retake cut", () => {
   const words = ["I", "started", "I", "started", "again"].map((text, source) => ({
     text, source, start: source, end: source + 0.5, paragraph: 0,

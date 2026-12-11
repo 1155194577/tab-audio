@@ -1,7 +1,5 @@
 import "@fontsource-variable/roboto";
 import { Alert, AppBar, Box, Button, Card, CardContent, Chip, CircularProgress, Container, CssBaseline, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, FormControlLabel, IconButton, ListItemIcon, Menu, MenuItem, Stack, Switch, TextField, ThemeProvider, ToggleButton, ToggleButtonGroup, Toolbar, Tooltip, Typography } from "@mui/material";
-import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
-import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import AudioFileOutlinedIcon from "@mui/icons-material/AudioFileOutlined";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
@@ -22,6 +20,8 @@ import { Suggestions, Transport } from "./editor.jsx";
 import { createTauriEngine, createWasmEngine, isTauri } from "./engine.js";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
+import { SplitDivider } from "./split-divider.jsx";
+import { defaultSplit, readSplit, splitStorageKey } from "./split-resize.js";
 import { editorTheme } from "./theme.js";
 import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
@@ -86,6 +86,9 @@ function App({ engine, initial, initialTransport, startupError }) {
   const [textSaved, setTextSaved] = useState(initial?.saved ?? false);
   const [textError, setTextError] = useState(initial?.error ?? null);
   const [layout, setLayout] = useState(() => initial?.session.hasTranscript ? "split" : "preview");
+  const [splitRatio, setSplitRatio] = useState(() => {
+    try { return readSplit(localStorage); } catch { return defaultSplit; }
+  });
   const [autoRender, setAutoRender] = useState(false);
   const [playback, setPlayback] = useState(initialTransport);
   const [menu, setMenu] = useState(null);
@@ -97,6 +100,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   const [planning, setPlanning] = useState(false);
   const [accountOpen, setAccountOpen] = useState(null);
   const playbackCard = useRef(null);
+  const splitGrid = useRef(null);
   const monacoActions = useRef(null);
   const reference = useRef(initial?.reference);
   const sourceRevision = useRef(initial?.session.sourceRevision);
@@ -187,6 +191,10 @@ function App({ engine, initial, initialTransport, startupError }) {
       return false;
     }
   }, [draft, engine, session]);
+  useEffect(() => {
+    try { localStorage.setItem(splitStorageKey, String(splitRatio)); } catch { /* Storage may be unavailable. */ }
+  }, [splitRatio]);
+
   const editing = layout !== "preview";
   const previewing = layout !== "editor";
   const suggestion = session?.suggestions[proposal];
@@ -464,12 +472,12 @@ function App({ engine, initial, initialTransport, startupError }) {
               {session.agentBusy ? "Planning…" : "Ask agent"}
             </Button>}
           </Stack>
-          <Box sx={{
+          <Box ref={splitGrid} style={{ "--editor-fr": `${splitRatio}fr`, "--playback-fr": `${100 - splitRatio}fr` }} sx={{
             display: "grid", alignItems: "start", gap: 1.5,
-            gridTemplateColumns: layout === "split" ? { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) auto minmax(0, 1fr)" }
+            gridTemplateColumns: layout === "split" ? { xs: "minmax(0, 1fr)", md: "minmax(0, var(--editor-fr)) auto minmax(0, var(--playback-fr))" }
               : "minmax(0, 1fr)",
           }}>
-            {session.hasTranscript && <Card component="section" aria-label="Transcript editor"
+            {session.hasTranscript && <Card component="section" id="transcript-editor" aria-label="Transcript editor"
               sx={{ display: editing ? "block" : "none", minWidth: 0 }}>
               <CardContent>
                 <Typography variant="h2">Editor</Typography>
@@ -484,15 +492,8 @@ function App({ engine, initial, initialTransport, startupError }) {
                   completion={(text) => engine.completion(text)} />
               </CardContent>
             </Card>}
-            {layout === "split" && <Stack direction={{ xs: "row", md: "column" }}
-              sx={{ justifyContent: "center", alignSelf: "center" }}>
-              <Tooltip title="Jump audio to editor cursor">
-                <IconButton aria-label="Jump audio to editor cursor" onClick={jumpToPreview}><ArrowForwardRoundedIcon /></IconButton>
-              </Tooltip>
-              <Tooltip title="Jump editor to playhead">
-                <IconButton aria-label="Jump editor to playhead" onClick={jumpToEditor}><ArrowBackRoundedIcon /></IconButton>
-              </Tooltip>
-            </Stack>}
+            {layout === "split" && <SplitDivider grid={splitGrid} ratio={splitRatio} onResize={setSplitRatio}
+              onJumpToPreview={jumpToPreview} onJumpToEditor={jumpToEditor} />}
             {previewing && playback && <Stack spacing={1.5} sx={{ minWidth: 0 }}>
               <Transport session={session} transport={playback} root={playbackCard} onCommand={command} onSeek={async (time) => {
                 await engine.seek(time);
