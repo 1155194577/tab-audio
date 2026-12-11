@@ -432,7 +432,7 @@ pub struct Editor {
     suggestion_snoozed_until: Option<f64>,
     suggestion_collapsed: bool,
     suggestion_menu: Option<usize>,
-    suggestion_feedback: Option<(usize, String)>,
+    suggestion_feedback: Option<(usize, String, Option<String>)>,
     save: Save,
     save_key: String,
     feedback: Dataset,
@@ -1588,7 +1588,7 @@ impl Editor {
     }
 
     fn suggestion_feedback_prompt(&mut self, ctx: &Context) {
-        let Some((index, note)) = &mut self.suggestion_feedback else {
+        let Some((index, note, error)) = &mut self.suggestion_feedback else {
             return;
         };
         let mut open = true;
@@ -1600,6 +1600,9 @@ impl Editor {
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.label("Saved locally in the edit dataset.");
+                if let Some(error) = error.as_deref() {
+                    ui.label(RichText::new(error).color(REMOVAL));
+                }
                 ui.add(
                     egui::TextEdit::multiline(note)
                         .hint_text("What should this suggestion do differently?")
@@ -1615,12 +1618,20 @@ impl Editor {
             });
         if submit {
             let index = *index;
-            let (_, note) = self.suggestion_feedback.take().unwrap();
+            let note = note.trim().to_owned();
             if self.session.decisions.get(index) == Some(&Decision::Pending)
                 && let Some((id, edit)) = self.suggestion_feedback_edit(index)
             {
-                self.feedback.note(id, edit, note.trim().to_owned());
-                self.status = "Suggestion feedback recorded".into();
+                match self.feedback.note(id, edit, note) {
+                    Ok(()) => {
+                        self.suggestion_feedback = None;
+                        self.status = "Suggestion feedback recorded".into();
+                    }
+                    Err(error) => {
+                        self.suggestion_feedback.as_mut().unwrap().2 =
+                            Some(format!("Could not save feedback: {error}"))
+                    }
+                }
             }
         } else if !open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.suggestion_feedback = None;
@@ -1755,7 +1766,9 @@ impl Editor {
                 ctx.request_repaint_after(SUGGESTION_SNOOZE);
             }
             SuggestionAction::Resume => {}
-            SuggestionAction::Feedback => self.suggestion_feedback = Some((index, String::new())),
+            SuggestionAction::Feedback => {
+                self.suggestion_feedback = Some((index, String::new(), None))
+            }
         }
     }
 

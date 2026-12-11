@@ -144,11 +144,14 @@ impl Dataset {
         }
     }
 
-    fn write(&mut self, event: &Event) {
-        if let Err(error) = serde_json::to_string(event)
+    fn append_event(&self, event: &Event) -> Result<(), String> {
+        serde_json::to_string(event)
             .map_err(|error| error.to_string())
             .and_then(|line| self.append(event, &line))
-        {
+    }
+
+    fn write(&mut self, event: &Event) {
+        if let Err(error) = self.append_event(event) {
             self.error = Some(error);
         }
     }
@@ -164,10 +167,10 @@ impl Dataset {
         self.record_change(action, proposal_id, edit);
     }
 
-    pub fn note(&mut self, proposal_id: u64, edit: Edit, note: String) {
+    pub fn note(&mut self, proposal_id: u64, edit: Edit, note: String) -> Result<(), String> {
         let mut event = self.event(Action::Feedback, Some(proposal_id), edit);
         event.note = Some(note);
-        self.write(&event);
+        self.append_event(&event)
     }
 
     fn record_change(&mut self, action: Action, proposal_id: Option<u64>, edit: Edit) {
@@ -425,7 +428,17 @@ mod tests {
         let proposal = dataset.suggest(edit.clone());
         dataset.record(Action::Skip, Some(proposal), edit.clone());
         dataset.undo();
-        dataset.note(proposal, edit, "Keep this hesitation".into());
+        let path = dataset.path.clone();
+        dataset.path = path.join("unwritable");
+        assert!(
+            dataset
+                .note(proposal, edit.clone(), "Retry me".into())
+                .is_err()
+        );
+        dataset.path = path;
+        dataset
+            .note(proposal, edit, "Keep this hesitation".into())
+            .unwrap();
         dataset.redo();
         let jsonl = std::fs::read_to_string(&dataset.path).unwrap();
         std::fs::remove_file(&dataset.path).unwrap();
