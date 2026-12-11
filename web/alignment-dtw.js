@@ -19,13 +19,15 @@ const reverseBits = Array.from({ length: fftSize }, (_, i) => {
 const cos = Float32Array.from({ length: fftSize / 2 }, (_, i) => Math.cos(-2 * Math.PI * i / fftSize));
 const sin = Float32Array.from({ length: fftSize / 2 }, (_, i) => Math.sin(-2 * Math.PI * i / fftSize));
 
-function mfcc(audio, hop) {
+function mfcc(audio, hop, recording = false) {
   const re = new Float32Array(fftSize);
   const im = new Float32Array(fftSize);
   const power = new Float32Array(fftSize / 2 + 1);
   const filters = new Float32Array(filterCount);
   const levels = [];
+  const speechLevels = [];
   let peak = 0;
+  let speechPeak = 0;
   for (let i = 0; i < audio.length; i += hop) {
     const end = Math.min(i + hop, audio.length);
     let energy = 0;
@@ -33,12 +35,21 @@ function mfcc(audio, hop) {
     const rms = Math.sqrt(energy / (end - i));
     levels.push(rms);
     peak = Math.max(peak, rms);
+    if (recording) {
+      let speechEnergy = 0;
+      for (let j = i; j < end; j++) speechEnergy += (audio[j] - 0.97 * (audio[j - 1] ?? 0)) ** 2;
+      const speechRms = Math.sqrt(speechEnergy / (end - i));
+      speechLevels.push(speechRms);
+      speechPeak = Math.max(speechPeak, speechRms);
+    }
   }
   const sorted = [...levels].sort((a, b) => a - b);
   const threshold = Math.max(0.0001, peak * 0.025, Math.min(peak * 0.12, sorted[Math.floor(sorted.length * 0.2)] * 2));
+  const sortedSpeech = [...speechLevels].sort((a, b) => a - b);
+  const speechThreshold = Math.min(speechPeak * 0.04, sortedSpeech[Math.floor(sortedSpeech.length * 0.2)] * 2);
   const frames = [];
   for (let frame = 0; frame < levels.length; frame++) {
-    if (levels[frame] < threshold) continue;
+    if (levels[frame] < threshold || (recording && speechLevels[frame] < speechThreshold)) continue;
     const start = frame * hop;
     const end = Math.min(start + hop, audio.length);
     re.fill(0);
@@ -167,7 +178,7 @@ export function dtw(reference, recording) {
 
 export function alignSynthesized(words, chunks, audio, duration) {
   const hop = Math.max(320, Math.ceil(audio.length / 4000), Math.ceil(chunks.reduce((sum, chunk) => sum + chunk.length, 0) / 4000));
-  const recording = mfcc(audio, hop);
+  const recording = mfcc(audio, hop, true);
   const ranges = [];
   const reference = [];
   for (const chunk of chunks) {
