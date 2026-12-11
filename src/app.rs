@@ -113,16 +113,19 @@ fn clear_stale_agent_edits(
     suggestions: &[Suggestion],
     session: &mut Session,
     reviews: &mut BTreeMap<usize, ReviewedEdit>,
+    preserve_redo: bool,
 ) -> bool {
-    let before = reviews.len();
+    let mut stale = false;
     reviews.retain(|&index, review| {
         if review.codec == codec || session.decisions[index] != Decision::Pending {
             return true;
         }
-        if suggestions[index].kind == Kind::Agent {
+        let agent_only = suggestions[index].kind == Kind::Agent;
+        if agent_only {
             session.decisions[index] = Decision::Skipped;
         }
-        false
+        stale = true;
+        agent_only && preserve_redo && session.can_redo_decision(index)
     });
     if let Some(index) = session.focus
         && session.decisions[index] != Decision::Pending
@@ -130,7 +133,7 @@ fn clear_stale_agent_edits(
         let next = session.pending_from(index).next();
         session.focus = next;
     }
-    reviews.len() < before
+    stale
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -698,7 +701,7 @@ impl Editor {
         self.reveal_caret = true;
         self.update_plan(None);
         #[cfg(not(target_arch = "wasm32"))]
-        if self.clear_stale_agent_reviews() {
+        if self.clear_stale_agent_reviews(false) {
             self.session.clear_redo();
             self.feedback.clear_redo();
         }
@@ -1052,7 +1055,7 @@ impl Editor {
         } else {
             format!("Preparing {codec} token frames and preview…")
         };
-        if self.clear_stale_agent_reviews() {
+        if self.clear_stale_agent_reviews(false) {
             self.session.clear_redo();
             self.feedback.clear_redo();
             self.status
@@ -1064,12 +1067,13 @@ impl Editor {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn clear_stale_agent_reviews(&mut self) -> bool {
+    fn clear_stale_agent_reviews(&mut self, preserve_redo: bool) -> bool {
         clear_stale_agent_edits(
             self.effective_codec(),
             &self.suggestions,
             &mut self.session,
             &mut self.agent_edits,
+            preserve_redo,
         )
     }
 
@@ -1270,11 +1274,17 @@ impl Editor {
                     Some((review.planner, review.edit.warning.is_some())),
                 ),
             )
-        } else {
+        } else if let Some(&proposal_id) = self.detector_proposals.get(index) {
             (
-                self.detector_proposals[index],
+                proposal_id,
                 self.feedback_edit(s.cut, Source::Detector, Some(s.kind), None),
             )
+        } else {
+            self.session.decisions[index] = Decision::Skipped;
+            let next = self.session.pending_from(index).next();
+            self.session.focus = next;
+            self.queue();
+            return;
         };
         self.session.decide(decision);
         self.edits_changed();
@@ -1349,7 +1359,7 @@ impl Editor {
         self.token_anchor = None;
         self.update_plan(None);
         #[cfg(not(target_arch = "wasm32"))]
-        let cleared = self.clear_stale_agent_reviews();
+        let cleared = self.clear_stale_agent_reviews(true);
         #[cfg(target_arch = "wasm32")]
         let cleared = false;
         self.edits_changed();
@@ -3104,6 +3114,53 @@ mod tests {
     }
 
     #[test]
+    fn undo_redo_through_a_codec_change_keeps_the_agent_cut_review() {
+        for decision in [Decision::Accepted, Decision::Skipped] {
+            let mut editor = editor_with_wrapped_transcript();
+            editor.begin_typing("pending".into());
+            editor.decide_typing(Decision::Accepted);
+            editor.choose_codec(Codec::SpeechTokenizer);
+            let cut = Cut {
+                start: 1.25,
+                end: 1.75,
+            };
+            editor.apply_review(Ok(agent::Review {
+                codec: Codec::Crossfade,
+                track: None,
+                source: "Offline planner",
+                edits: vec![agent::Edit {
+                    cut,
+                    reason: "test".into(),
+                    warning: None,
+                }],
+                note: None,
+            }));
+            let index = editor.session.focus.unwrap();
+            let proposal_id = editor.agent_edits[&index].proposal_id;
+            editor.decide_suggestion(Decision::Accepted);
+            editor.history(false);
+            editor.history(false);
+            assert_eq!(editor.effective_codec(), Codec::SpeechTokenizer);
+            assert_eq!(editor.session.focus, None);
+            editor.history(true);
+            editor.history(true);
+            assert_eq!(editor.effective_codec(), Codec::Crossfade);
+            assert_eq!(editor.cuts(), [cut]);
+            editor.history(false);
+            assert_eq!(editor.session.focus, Some(index));
+            assert_eq!(editor.agent_edits[&index].proposal_id, proposal_id);
+            editor.decide_suggestion(decision);
+            assert_eq!(editor.session.decisions[index], decision);
+
+            editor.history(false);
+            editor.agent_edits.remove(&index);
+            editor.decide_suggestion(decision);
+            assert_eq!(editor.session.decisions[index], Decision::Skipped);
+            assert_eq!(editor.session.focus, None);
+        }
+    }
+
+    #[test]
     fn saved_codec_fallback_remains_armed_until_the_last_insert_is_removed() {
         let mut editor = editor_with_wrapped_transcript();
         editor.codec = Codec::SpeechTokenizer;
@@ -3287,7 +3344,8 @@ mod tests {
             Codec::Mimi,
             &suggestions,
             &mut session,
-            &mut reviews
+            &mut reviews,
+            false,
         ));
         assert_eq!(
             session.decisions,
