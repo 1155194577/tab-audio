@@ -3,12 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild web/main.jsx --bundle --minify --format=esm --jsx=automatic --loader:.woff2=dataurl --loader:.ttf=dataurl --outfile=web/generated/app.js && esbuild node_modules/monaco-editor/esm/vs/editor/editor.worker.js --bundle --minify --format=esm --outfile=web/generated/monaco-worker.js",
+    "build": "esbuild web/main.jsx --bundle --minify --format=esm --jsx=automatic --loader:.woff2=dataurl --loader:.ttf=dataurl --outfile=web/generated/app.js && esbuild node_modules/monaco-editor/esm/vs/editor/editor.worker.js --bundle --minify --format=esm --outfile=web/generated/monaco-worker.js && esbuild web/alignment-tts.js --bundle --minify --format=esm --outfile=web/generated/alignment-tts.js",
     "build:desktop": "npm run build && node scripts/build_desktop_assets.mjs",
     "test": "node --test web/*.test.js"
   },
   "dependencies": {
     "@authgear/web": "7.2.0",
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@echogarden/flite-wasi": "0.1.1",
     "@emotion/react": "11.14.0",
     "@emotion/styled": "11.14.1",
     "@fontsource-variable/roboto": "5.3.1",

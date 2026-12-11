@@ -50,16 +50,30 @@ self.onmessage = async ({ data: { text, audio, duration } }) => {
     self.postMessage({ error: "Enter the words spoken in the recording." });
     return;
   }
-  try {
-    const target = ctcTarget(words);
-    if (audio.length / 320 * (target.tokens.length * 2 + 1) > 40_000_000) {
-      throw new Error("Take exceeds the model alignment budget");
-    }
-    const [logits, times] = await emissions(audio);
-    self.postMessage({ words: alignCtc(words, target, logits, times, duration), approximate: false });
-  } catch {
+  if (self.navigator.onLine) {
     try {
-      self.postMessage({ words: alignBySpeech(words, audio, duration), approximate: true });
+      const target = ctcTarget(words);
+      if (audio.length / 320 * (target.tokens.length * 2 + 1) > 40_000_000) {
+        throw new Error("Take exceeds the model alignment budget");
+      }
+      const [logits, times] = await emissions(audio);
+      self.postMessage({ words: alignCtc(words, target, logits, times, duration), method: "ctc" });
+      return;
+    } catch (error) {
+      console.warn("English model alignment failed:", error.message);
+    }
+  }
+  try {
+    progress("Aligning with local speech synthesis…");
+    const [{ synthesizeReference }, { alignSynthesized }] = await Promise.all([
+      import("./alignment-tts.js"), import("./alignment-dtw.js"),
+    ]);
+    const reference = await synthesizeReference(words);
+    self.postMessage({ words: alignSynthesized(words, reference, audio, duration), method: "dtw" });
+  } catch (error) {
+    console.warn("Local speech alignment failed:", error.message);
+    try {
+      self.postMessage({ words: alignBySpeech(words, audio, duration), method: "energy" });
     } catch (error) {
       self.postMessage({ error: error.message });
     }

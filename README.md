@@ -56,6 +56,8 @@ Typed words that match the source transcript reuse audio from the nearest matchi
 
 The browser edition opens the bundled diary and supports the same Tab/Esc review, manual word cuts, Crossfade playback, and Ctrl+I (Cmd+I on macOS) editing agent. Use **Export WAV** to download your edit. Audio processing stays in your browser; model codecs are desktop-only.
 
+For recordings without a transcript, type what you said and select **Align**. Alignment tries the English wav2vec2 model first. If that fails, a local Flite WebAssembly voice synthesizes each word, and MFCC + DTW matches the synthesized speech to the recording. This fallback needs no external speech service or GPU; its assets must be available locally or downloaded from the app on first use. If neither method succeeds, the editor estimates timing from speech energy and flags it for review.
+
 The web interface uses Material UI for React and shares the Rust editor and audio engine with the desktop app. To run it locally, install Node.js 22+ and [Trunk](https://trunkrs.dev/) 0.21.14, then run:
 
 ```sh
