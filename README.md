@@ -23,7 +23,7 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 | Click a word | Place the word caret and seek |
 | Click the waveform | Seek in source time |
 | Drag, Shift + click, or Shift + arrows | Select words (Shift + click also selects token frames on desktop) |
-| Arrows | Move the caret by word or row. The landing word is highlighted while it plays (cut words stay silent). The playhead stays at the caret for Space to resume. |
+| Arrows | Move the caret by word or row. The landing word is highlighted while it plays; arrows skip cut words. The playhead stays at the caret for Space to resume. |
 | Home / End | Move to the start / end of the row; Ctrl/Cmd + Home / End goes to the start / end of the transcript |
 | Ctrl/Cmd + A | Select the entire transcript |
 | Delete / Backspace | Cut selected words or token frames, or the next / previous word beside the caret |
@@ -34,7 +34,7 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 
 **Export WAV** writes a new 16-bit PCM file in the working directory (`tab-audio-edited.wav` for Crossfade, `tab-audio-mimi.wav` or `tab-audio-speechtokenizer.wav` for the codecs). Set `TAB_AUDIO_EXPORT` to choose another path. Exports refuse to overwrite existing files.
 
-The transcript editor cuts recorded words; typing does not insert or synthesize audio.
+The transcript editor cuts recorded words; cut words disappear from the transcript, and Ctrl+Z brings them back. Typing does not insert or synthesize audio.
 
 ## Browser edition
 

@@ -1438,6 +1438,9 @@ impl Editor {
                     let group = self.words[i..]
                         .iter()
                         .take_while(|w| w.paragraph == last.unwrap());
+                    if group.clone().all(|w| transcript::is_cut(w, &cuts)) {
+                        continue;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(5.0, 10.0);
                         for (i, w) in (i..).zip(group) {
@@ -1458,60 +1461,45 @@ impl Editor {
                             let focused = ghost.is_some() && ghost == self.session.focus;
                             let selected =
                                 selection.as_ref().is_some_and(|range| range.contains(&i));
-                            let color = if accepted {
-                                MINT
-                            } else if ghost.is_some() || selected {
+                            let color = if ghost.is_some() || selected {
                                 VIOLET
                             } else {
                                 TEXT
                             };
-                            let mut label = RichText::new(&w.text).size(19.0).color(color);
-                            if accepted || ghost.is_some() {
-                                label = label.strikethrough();
-                            }
-                            if preview_word == Some(i) {
-                                label = label.color(BG).background_color(MINT);
-                            } else if focused || selected {
-                                label = label.background_color(GHOST);
-                            }
-                            if preview_word.is_none() && w.start <= position && position < w.end {
-                                label = label.underline();
-                            }
-                            let response = ui
-                                .add(
-                                    egui::Label::new(label)
-                                        .extend()
-                                        .sense(Sense::click_and_drag()),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::Text);
-                            word_rects.push((i, response.rect));
-                            if let Some(target) = caret_word.filter(|target| target.index == i)
-                                && selection.is_none()
-                            {
-                                let x = if target.after {
-                                    response.rect.right() + 1.0
-                                } else {
-                                    response.rect.left() - 1.0
-                                };
-                                ui.painter().line_segment(
-                                    [
-                                        pos2(x, response.rect.top()),
-                                        pos2(x, response.rect.bottom()),
-                                    ],
-                                    Stroke::new(1.5_f32, VIOLET),
-                                );
-                            }
-                            if response.clicked_by(egui::PointerButton::Primary) {
-                                let after = response
-                                    .interact_pointer_pos()
-                                    .is_some_and(|p| p.x > response.rect.center().x);
-                                click = Some((i, after));
-                            }
-                            if response.drag_started_by(egui::PointerButton::Primary) {
-                                let after = ui
-                                    .input(|input| input.pointer.press_origin())
-                                    .is_some_and(|p| p.x > response.rect.center().x);
-                                drag_start = Some(i + usize::from(after));
+                            if !accepted {
+                                let mut label = RichText::new(&w.text).size(19.0).color(color);
+                                if ghost.is_some() {
+                                    label = label.strikethrough();
+                                }
+                                if preview_word == Some(i) {
+                                    label = label.color(BG).background_color(MINT);
+                                } else if focused || selected {
+                                    label = label.background_color(GHOST);
+                                }
+                                if preview_word.is_none() && w.start <= position && position < w.end
+                                {
+                                    label = label.underline();
+                                }
+                                let response = ui
+                                    .add(
+                                        egui::Label::new(label)
+                                            .extend()
+                                            .sense(Sense::click_and_drag()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::Text);
+                                word_rects.push((i, response.rect));
+                                if response.clicked_by(egui::PointerButton::Primary) {
+                                    let after = response
+                                        .interact_pointer_pos()
+                                        .is_some_and(|p| p.x > response.rect.center().x);
+                                    click = Some((i, after));
+                                }
+                                if response.drag_started_by(egui::PointerButton::Primary) {
+                                    let after = ui
+                                        .input(|input| input.pointer.press_origin())
+                                        .is_some_and(|p| p.x > response.rect.center().x);
+                                    drag_start = Some(i + usize::from(after));
+                                }
                             }
                             for (j, s) in self.suggestions.iter().enumerate() {
                                 if matches!(s.kind, Kind::Pause | Kind::Breath | Kind::Agent)
@@ -1555,10 +1543,27 @@ impl Editor {
                     });
                     ui.add_space(18.0);
                 }
-                if reveal_caret
-                    && let Some((_, rect)) =
-                        caret_word.and_then(|target| word_rects.get(target.index))
+                let caret_rect = caret_word
+                    .and_then(|target| transcript::visible_rect(&word_rects, target.index));
+                if let Some((target, &(i, rect))) = caret_word.zip(caret_rect)
+                    && selection.is_none()
                 {
+                    let after = if i == target.index {
+                        target.after
+                    } else {
+                        i < target.index
+                    };
+                    let x = if after {
+                        rect.right() + 1.0
+                    } else {
+                        rect.left() - 1.0
+                    };
+                    ui.painter().line_segment(
+                        [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                        Stroke::new(1.5_f32, VIOLET),
+                    );
+                }
+                if reveal_caret && let Some((_, rect)) = caret_rect {
                     ui.scroll_to_rect(*rect, None);
                 }
             });

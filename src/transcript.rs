@@ -70,7 +70,7 @@ impl Cursor {
         let caret = self.caret;
         let len = words.len();
         let boundary_word = self.boundary_word(len);
-        let rect = rects.get(boundary_word);
+        let rect = visible_rect(rects, boundary_word);
         let on_row = |a: Rect, b: Rect| (a.center().y - b.center().y).abs() < 4.0;
         let mut trailing = false;
         let mut column = None;
@@ -152,6 +152,14 @@ impl Cursor {
             (self.caret..words.len()).find(available)
         }
     }
+}
+
+/// The rendered rect of word `index`, or of the nearest visible word when it is cut and hidden.
+pub fn visible_rect(rects: &[(usize, Rect)], index: usize) -> Option<&(usize, Rect)> {
+    rects
+        .iter()
+        .find(|(i, _)| *i >= index)
+        .or_else(|| rects.last())
 }
 
 pub fn is_cut(word: &Word, cuts: &[Cut]) -> bool {
@@ -452,5 +460,17 @@ mod tests {
         cursor.place(2, false);
         assert!(cursor.selection().is_none());
         assert!(selection_cut(&words, 2..2).is_none());
+    }
+
+    #[test]
+    fn hidden_words_resolve_to_the_next_visible_rect() {
+        let rect = |x: f32| {
+            Rect::from_min_size(eframe::egui::pos2(x, 0.0), eframe::egui::vec2(10.0, 10.0))
+        };
+        let rects = [(0, rect(0.0)), (3, rect(20.0))];
+        assert_eq!(visible_rect(&rects, 0).map(|r| r.0), Some(0));
+        assert_eq!(visible_rect(&rects, 1).map(|r| r.0), Some(3));
+        assert_eq!(visible_rect(&rects, 5).map(|r| r.0), Some(3));
+        assert!(visible_rect(&[], 0).is_none());
     }
 }
