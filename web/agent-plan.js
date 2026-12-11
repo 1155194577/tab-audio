@@ -1,11 +1,20 @@
-export async function planSuggestion(engine, goal, requestPlan, getScope = () => undefined,
-    signal = AbortSignal.timeout(30_000)) {
+export async function planSuggestion(engine, goal, requestPlan, getScope = () => undefined, signal) {
   const scope = JSON.stringify(getScope());
   let proposals;
   if (requestPlan) {
+    let timer;
     try {
       const input = engine.planInput(goal, scope);
-      signal.throwIfAborted();
+      if (!signal) {
+        if (typeof globalThis.AbortSignal?.timeout === "function") {
+          signal = AbortSignal.timeout(30_000);
+        } else {
+          const controller = new AbortController();
+          signal = controller.signal;
+          timer = setTimeout(() => controller.abort(), 30_000);
+        }
+      }
+      if (signal.aborted) throw signal.reason;
       let onAbort;
       const deadline = new Promise((_, reject) => {
         onAbort = () => reject(signal.reason);
@@ -23,6 +32,8 @@ export async function planSuggestion(engine, goal, requestPlan, getScope = () =>
       }
     } catch {
       // The editor can still plan locally.
+    } finally {
+      clearTimeout(timer);
     }
   }
   return engine.plan(goal, proposals, proposals === undefined ? JSON.stringify(getScope()) : scope);

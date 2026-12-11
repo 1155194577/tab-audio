@@ -69,6 +69,29 @@ test("falls back to local planning even when cloud authentication never finishes
   assert.equal(await result, "offline");
 });
 
+test("plans offline and can reach the cloud without AbortSignal.timeout", async (t) => {
+  const timeout = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
+  t.after(() => Object.defineProperty(AbortSignal, "timeout", timeout));
+  delete AbortSignal.timeout;
+  const engine = { planInput: () => "input", plan: (_, proposals) => proposals ?? "offline" };
+  assert.equal(await planSuggestion(engine, "Remove fillers", null), "offline");
+  let signal;
+  const result = await planSuggestion(engine, "Remove fillers", (_, requestSignal) => {
+    signal = requestSignal;
+    return { edits: [] };
+  });
+  assert.equal(signal.aborted, false);
+  assert.deepEqual(JSON.parse(result), { edits: [] });
+});
+
+test("uses local planning if creating the deadline fails", async (t) => {
+  t.mock.method(AbortSignal, "timeout", () => { throw new Error("No timeout"); });
+  const engine = { planInput: () => "input", plan: (_, proposals) => proposals ?? "offline" };
+  const request = t.mock.fn();
+  assert.equal(await planSuggestion(engine, "Remove fillers", request), "offline");
+  assert.equal(request.mock.callCount(), 0);
+});
+
 test("preserves a zero-edit result and surfaces local planner errors", async () => {
   const engine = { plan: () => Uint32Array.of() };
   assert.equal((await planSuggestion(engine, "Remove fillers", null)).length, 0);

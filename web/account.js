@@ -55,7 +55,7 @@ async function api(path, method = "GET", options = {}) {
     idToken = authgear.getIDTokenHint();
   }
   const headers = { Authorization: `Bearer ${authgear.accessToken}`, "X-Authgear-ID-Token": idToken, ...options.headers };
-  options.signal?.throwIfAborted();
+  if (options.signal?.aborted) throw options.signal.reason;
   const response = await fetch(path, { ...options, method, headers });
   const body = await response.json();
   return { ok: response.ok, status: response.status, body };
