@@ -6,6 +6,7 @@ use crate::{
     codec::{Codec, TokenTrack},
     edit::{Cut, Kind, Suggestion, Word},
     feedback::{self, Action, Dataset, Source},
+    infill::{Clip, Proposal, Timeline},
     input,
     playback::{self, Transport},
     session::{Change, Decision, Session},
@@ -45,6 +46,32 @@ struct ReviewedEdit {
     edit: agent::Edit,
     planner: &'static str,
     proposal_id: u64,
+}
+
+struct Typing {
+    range: std::ops::Range<usize>,
+    visible: std::ops::Range<usize>,
+    trailing: bool,
+    text: String,
+}
+
+fn typing_field(ui: &mut Ui, typing: &mut Typing) {
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut typing.text)
+            .id_salt("transcript-typing")
+            .desired_width(180.0)
+            .text_color(VIOLET)
+            .hint_text("Delete selected text"),
+    );
+    response.request_focus();
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    ui.label(
+        RichText::new("Tab apply · Esc skip")
+            .size(11.0)
+            .color(VIOLET),
+    );
 }
 
 fn prioritize_agent_reviews(
@@ -206,6 +233,14 @@ pub struct Editor {
     source_input: AudioInput,
     source_error: Option<String>,
     cursor: Cursor,
+    typing: Option<Typing>,
+    typing_proposals: Vec<Proposal>,
+    typing_focus: Option<usize>,
+    transcript_words: Vec<Word>,
+    transcript_sources: Vec<Option<usize>>,
+    timeline: Option<Arc<Timeline>>,
+    #[cfg(target_arch = "wasm32")]
+    speech: Option<(usize, mpsc::Receiver<bool>)>,
     drag_selecting: bool,
     reveal_caret: bool,
     word_rects: Vec<(usize, egui::Rect)>,
@@ -260,6 +295,9 @@ impl Editor {
         visuals.selection.bg_fill = GHOST;
         ctx.set_visuals(visuals);
         let transport = Arc::new(Mutex::new(Transport {
+            timeline: None,
+            #[cfg(target_arch = "wasm32")]
+            speech: None,
             plan: Plan(vec![]),
             decoded: None,
             position: 0.0,
@@ -310,6 +348,8 @@ impl Editor {
         let codec_worker = codec::Worker::start(audio.clone(), bundled, ctx.clone());
         let mut editor = Self {
             audio,
+            transcript_sources: (0..words.len()).map(Some).collect(),
+            transcript_words: words.clone(),
             words,
             suggestions,
             session,
@@ -322,6 +362,12 @@ impl Editor {
             source_input: AudioInput::Idle,
             source_error: None,
             cursor: Cursor::default(),
+            typing: None,
+            typing_proposals: Vec::new(),
+            typing_focus: None,
+            timeline: None,
+            #[cfg(target_arch = "wasm32")]
+            speech: None,
             drag_selecting: false,
             reveal_caret: false,
             word_rects: Vec::new(),
@@ -467,7 +513,134 @@ impl Editor {
             .filter(|(_, d)| **d == Decision::Accepted)
             .map(|(s, _)| s.cut)
             .chain(self.session.manual.iter().copied())
+            .chain(self.accepted_typing().filter_map(|(_, edit)| edit.cut))
             .collect()
+    }
+
+    fn accepted_typing(&self) -> impl Iterator<Item = (usize, &Proposal)> {
+        self.typing_proposals
+            .iter()
+            .zip(&self.session.typing)
+            .enumerate()
+            .filter(|(_, (_, decision))| **decision == Decision::Accepted)
+            .map(|(i, (proposal, _))| (i, proposal))
+    }
+
+    fn begin_typing(&mut self, text: String) {
+        let target = self.cursor.target(self.transcript_words.len());
+        let visible = self
+            .cursor
+            .selection()
+            .unwrap_or(self.cursor.caret..self.cursor.caret);
+        self.stage_typing(visible, target.is_some_and(|word| word.after), text);
+    }
+
+    fn stage_typing(&mut self, visible: std::ops::Range<usize>, trailing: bool, text: String) {
+        let mut sources = self.transcript_sources[visible.clone()]
+            .iter()
+            .flatten()
+            .copied();
+        let boundary = self.transcript_sources[visible.start..]
+            .iter()
+            .find_map(|i| *i)
+            .unwrap_or(self.words.len());
+        let range = sources.next().map_or(boundary..boundary, |first| {
+            first..sources.next_back().unwrap_or(first) + 1
+        });
+        self.typing_focus = None;
+        self.typing = Some(Typing {
+            range,
+            visible,
+            trailing,
+            text,
+        });
+    }
+
+    fn decide_typing(&mut self, decision: Decision) -> bool {
+        let index = if let Some(Typing {
+            range,
+            visible,
+            trailing,
+            text,
+        }) = self.typing.take()
+        {
+            let clip = Clip {
+                audio: &self.audio,
+                words: &self.words,
+            };
+            let mut proposal = Proposal::new(&self.words, range, trailing, &text, &clip);
+            proposal.removed = self
+                .timeline
+                .as_ref()
+                .into_iter()
+                .flat_map(|timeline| {
+                    self.transcript_words[visible.clone()]
+                        .iter()
+                        .filter_map(|word| {
+                            let frame = timeline.audio.at(word.start);
+                            timeline
+                                .inserts
+                                .iter()
+                                .find(|span| span.frames.start == frame)
+                                .map(|span| span.id)
+                        })
+                })
+                .collect();
+            if proposal.cut.is_none() && proposal.words.is_empty() && proposal.removed.is_empty() {
+                return true;
+            }
+            self.typing_proposals.push(proposal);
+            self.typing_proposals.len() - 1
+        } else if let Some(index) = self.typing_focus.take() {
+            index
+        } else {
+            return false;
+        };
+        let proposal = &self.typing_proposals[index];
+        let span = proposal.cut.unwrap_or(Cut {
+            start: proposal.at,
+            end: proposal.at,
+        });
+        let edit = self.feedback_edit(span, Source::ManualTranscript, None, None);
+        self.session.decide_typing(index, decision);
+        self.feedback.record(
+            if decision == Decision::Accepted {
+                Action::Accept
+            } else {
+                Action::Skip
+            },
+            None,
+            edit,
+        );
+        let at = proposal.at;
+        self.reveal_caret = true;
+        self.update_plan(None);
+        let time = self
+            .timeline
+            .as_ref()
+            .and_then(|timeline| {
+                timeline
+                    .inserts
+                    .iter()
+                    .find(|span| span.id.0 == index)
+                    .map(|span| timeline.audio.time(span.frames.start))
+            })
+            .unwrap_or_else(|| self.source_to_timeline(at));
+        self.seek(time);
+        if decision == Decision::Accepted {
+            let i = self
+                .transcript_words
+                .iter()
+                .position(|word| word.start >= time)
+                .unwrap_or(self.transcript_words.len());
+            self.cursor.place(i, false);
+        }
+        self.status = if decision == Decision::Accepted {
+            "Applied transcript edit".into()
+        } else {
+            "Skipped transcript edit".into()
+        };
+        true
     }
 
     fn update_plan(&mut self, audition: Option<Cut>) {
@@ -476,8 +649,15 @@ impl Editor {
             self.edit_revision += 1;
         }
         let cuts = self.cuts();
+        let timeline = Timeline::new(&self.audio, self.accepted_typing()).map(Arc::new);
+        if timeline.is_some()
+            || self.timeline.is_some()
+            || self.typing_proposals.iter().any(|edit| edit.cut.is_some())
+        {
+            self.rebuild_timeline(timeline);
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.codec != Codec::Crossfade {
+        if self.codec != Codec::Crossfade && self.timeline.is_none() {
             let mut t = self.transport.lock().unwrap();
             t.playing = false;
             t.scrub = None;
@@ -488,7 +668,22 @@ impl Editor {
             self.send_codec(cuts);
             return;
         }
-        let plan = Plan::build(&self.audio, &cuts, &self.cache);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.timeline.is_some() {
+            self.codec_revision += 1;
+            self.codec_busy = false;
+            self.pending_audition = None;
+        }
+        let plan = self.timeline.as_ref().map_or_else(
+            || Plan::build(&self.audio, &cuts, &self.cache),
+            |timeline| {
+                Plan::build(
+                    &timeline.audio,
+                    &timeline.cuts(&self.audio, &cuts, !cfg!(target_arch = "wasm32")),
+                    &[],
+                )
+            },
+        );
         let mut t = self.transport.lock().unwrap();
         t.plan = plan;
         t.decoded = None;
@@ -497,6 +692,179 @@ impl Editor {
         if let Some(cut) = audition {
             self.audition(cut);
         }
+    }
+
+    fn rebuild_timeline(&mut self, timeline: Option<Arc<Timeline>>) {
+        let caret_source = self
+            .transcript_sources
+            .get(self.cursor.caret..)
+            .and_then(|tail| tail.iter().find_map(|i| *i))
+            .unwrap_or(self.words.len());
+        let mut words = Vec::new();
+        let mut sources = Vec::new();
+        for boundary in 0..=self.words.len() {
+            if let Some(timeline) = &timeline {
+                for span in timeline
+                    .inserts
+                    .iter()
+                    .filter(|span| span.boundary == boundary)
+                {
+                    words.push(Word {
+                        text: span.text.clone(),
+                        start: timeline.audio.time(span.frames.start),
+                        end: timeline.audio.time(span.frames.end),
+                        paragraph: self
+                            .words
+                            .get(boundary)
+                            .or_else(|| self.words.last())
+                            .map_or(0, |word| word.paragraph),
+                    });
+                    sources.push(None);
+                }
+            }
+            if let Some(word) = self.words.get(boundary) {
+                if self.accepted_typing().any(|(_, edit)| {
+                    edit.cut
+                        .is_some_and(|cut| transcript::is_removed(word, &[cut]))
+                }) {
+                    continue;
+                }
+                let mut word = word.clone();
+                if let Some(timeline) = &timeline {
+                    word.start = timeline
+                        .audio
+                        .time(timeline.frame(self.audio.at(word.start), true));
+                    word.end = timeline
+                        .audio
+                        .time(timeline.frame(self.audio.at(word.end), false));
+                }
+                words.push(word);
+                sources.push(Some(boundary));
+            }
+        }
+        self.cursor.place(
+            sources
+                .iter()
+                .position(|&source| source == Some(caret_source))
+                .unwrap_or(words.len()),
+            false,
+        );
+        self.transcript_words = words;
+        self.transcript_sources = sources;
+        self.word_rects.clear();
+        let mut t = self.transport.lock().unwrap();
+        let frame = t.position as usize;
+        let source = self
+            .timeline
+            .as_ref()
+            .map_or(frame, |old| old.source(frame));
+        t.position = timeline
+            .as_ref()
+            .map_or(source, |new| new.frame(source, false)) as f64;
+        t.last_played = None;
+        t.playing = false;
+        t.stop = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            t.speech = None;
+        }
+        t.timeline = timeline.clone();
+        self.timeline = timeline;
+    }
+
+    fn timeline_audio(&self) -> &Audio {
+        self.timeline
+            .as_ref()
+            .map_or(&self.audio, |timeline| &timeline.audio)
+    }
+
+    fn timeline_cuts(&self, pending: bool) -> Vec<Cut> {
+        self.timeline.as_ref().map_or_else(
+            || self.playback_cuts(),
+            |timeline| timeline.cuts(&self.audio, &self.cuts(), pending),
+        )
+    }
+
+    fn pending_span(&self, word: &Word) -> Option<usize> {
+        let timeline = self.timeline.as_ref()?;
+        let frame = timeline.audio.at(word.start);
+        timeline
+            .inserts
+            .iter()
+            .position(|span| span.pending && span.frames.start == frame)
+    }
+
+    fn write_timeline(
+        &self,
+        output: impl std::io::Write + std::io::Seek,
+    ) -> Result<(), hound::Error> {
+        if let Some(timeline) = &self.timeline {
+            Plan::build(&timeline.audio, &self.timeline_cuts(true), &[])
+                .write(&timeline.audio, output)
+        } else {
+            Plan::build(&self.audio, &self.cuts(), &self.cache).write(&self.audio, output)
+        }
+    }
+
+    fn warn_pending_export(&mut self) {
+        if let Some(timeline) = &self.timeline {
+            let count = timeline.inserts.iter().filter(|span| span.pending).count();
+            if count > 0 {
+                self.status
+                    .push_str(&format!(" · {count} pending infill word(s) omitted"));
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn poll_speech(&mut self, ctx: &Context) -> Option<usize> {
+        let current = self.transport.lock().unwrap().speech;
+        if self
+            .speech
+            .as_ref()
+            .is_some_and(|(index, _)| Some(*index) != current)
+        {
+            crate::web::cancel_speech();
+            self.speech = None;
+        }
+        let index = current?;
+        let span = self.timeline.as_ref()?.inserts.get(index)?;
+        let word = self
+            .transcript_words
+            .iter()
+            .position(|word| self.pending_span(word) == Some(index))?;
+        let (_, result) = self
+            .speech
+            .get_or_insert_with(|| (index, crate::web::speak(&span.text)));
+        match result.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                self.reveal_caret |= self.cursor.follow(
+                    transcript::CaretWord {
+                        index: word,
+                        after: false,
+                    },
+                    self.transcript_words.len(),
+                );
+                ctx.request_repaint_after(Duration::from_millis(24));
+                Some(word)
+            }
+            result => {
+                self.transport.lock().unwrap().speech = None;
+                self.speech = None;
+                if !matches!(result, Ok(true)) {
+                    self.status = "Browser speech unavailable · word remains pending infill".into();
+                }
+                None
+            }
+        }
+    }
+
+    fn source_to_timeline(&self, time: f64) -> f64 {
+        self.timeline.as_ref().map_or(time, |timeline| {
+            timeline
+                .audio
+                .time(timeline.frame(self.audio.at(time), false))
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -581,15 +949,21 @@ impl Editor {
     }
 
     fn can_preview(&self) -> bool {
-        self.codec == Codec::Crossfade || self.transport.lock().unwrap().decoded.is_some()
+        self.timeline.is_some()
+            || self.codec == Codec::Crossfade
+            || self.transport.lock().unwrap().decoded.is_some()
     }
 
     fn seek(&self, time: f64) {
         let mut t = self.transport.lock().unwrap();
-        t.position = self.audio.at(time) as f64;
+        t.position = self.timeline_audio().at(time) as f64;
         t.last_played = None;
         t.stop = None;
         t.scrub = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            t.speech = None;
+        }
     }
 
     fn follow_playback(&mut self) -> Option<usize> {
@@ -601,8 +975,9 @@ impl Editor {
                 t.last_played.take()
             }
         }? / f64::from(self.audio.rate);
-        let target = transcript::playback_word(&self.words, &self.playback_cuts(), time)?;
-        self.reveal_caret |= self.cursor.follow(target, self.words.len());
+        let target =
+            transcript::playback_word(&self.transcript_words, &self.timeline_cuts(true), time)?;
+        self.reveal_caret |= self.cursor.follow(target, self.transcript_words.len());
         (!target.after).then_some(target.index)
     }
 
@@ -640,20 +1015,29 @@ impl Editor {
             return;
         }
         let mut t = self.transport.lock().unwrap();
-        if t.position >= self.audio.frames.len() as f64 {
+        if t.position >= self.timeline_audio().frames.len() as f64 {
             t.position = 0.0;
         }
         t.stop = None;
         t.scrub = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            t.speech = None;
+        }
         t.playing = !t.playing;
     }
 
     fn audition(&mut self, cut: Cut) {
         let playing = self.ensure_playback();
         let mut t = self.transport.lock().unwrap();
-        t.position = self.audio.at((cut.start - 1.0).max(0.0)) as f64;
+        t.position = self
+            .timeline_audio()
+            .at(self.source_to_timeline((cut.start - 1.0).max(0.0))) as f64;
         t.last_played = None;
-        t.stop = Some(self.audio.at(cut.end + 0.65) as f64);
+        t.stop = Some(
+            self.timeline_audio()
+                .at(self.source_to_timeline(cut.end + 0.65)) as f64,
+        );
         t.scrub = None;
         t.playing = playing;
     }
@@ -687,6 +1071,9 @@ impl Editor {
     }
 
     fn decide(&mut self, decision: Decision) {
+        if self.decide_typing(decision) {
+            return;
+        }
         let Some(index) = self.session.focus else {
             return;
         };
@@ -757,10 +1144,21 @@ impl Editor {
                     self.agent_edits.contains_key(i)
                 });
             }
+            if let Change::Typing(index, _) = change
+                && self.typing_focus == Some(index)
+            {
+                self.typing_focus = None;
+            }
             self.feedback.redo();
         } else {
-            if !self.session.undo() {
+            if self.typing.take().is_some() {
                 return;
+            }
+            let Some(change) = self.session.undo_change() else {
+                return;
+            };
+            if let Change::Typing(index, _) = change {
+                self.typing_focus = Some(index);
             }
             self.feedback.undo();
         }
@@ -777,7 +1175,7 @@ impl Editor {
         self.update_plan(None);
         self.transport.lock().unwrap().playing = false;
         if let Some(i) = self.session.focus {
-            self.seek(self.suggestions[i].cut.start);
+            self.seek(self.source_to_timeline(self.suggestions[i].cut.start));
         }
         self.queue();
         self.status = if cleared {
@@ -807,28 +1205,32 @@ impl Editor {
         if !self.cursor.active {
             return;
         }
-        let cuts = self.cuts();
+        let cuts = self.timeline_cuts(false);
         let selection = self.cursor.selection().or_else(|| {
             (!selection_only)
-                .then(|| self.cursor.adjacent(&self.words, &cuts, backward))
+                .then(|| {
+                    self.cursor
+                        .adjacent(&self.transcript_words, &cuts, backward)
+                })
                 .flatten()
                 .map(|i| i..i + 1)
         });
         if let Some(range) = selection
-            && self.words[range.clone()]
+            && self.transcript_words[range.clone()]
                 .iter()
                 .any(|word| !transcript::is_removed(word, &cuts))
-            && let Some(cut) = transcript::selection_cut(&self.words, range.clone())
         {
-            self.cursor.place(range.start, false);
-            self.status = format!("Manually cut {} word(s)", range.len());
-            self.manual_cut(cut, Source::ManualTranscript);
+            self.stage_typing(range, false, String::new());
         }
     }
 
     fn copy_selection(&self, ctx: &Context) {
         if let Some(range) = self.cursor.selection() {
-            let text = transcript::selection_text(&self.words, range, &self.cuts());
+            let text = transcript::selection_text(
+                &self.transcript_words,
+                range,
+                &self.timeline_cuts(false),
+            );
             if !text.is_empty() {
                 ctx.copy_text(text);
             }
@@ -837,10 +1239,15 @@ impl Editor {
 
     fn move_caret(&mut self, key: Key, extend: bool, jump: bool) {
         self.token_selection = None;
-        let cuts = self.cuts();
-        let changed = self
-            .cursor
-            .navigate(key, extend, jump, &self.words, &cuts, &self.word_rects);
+        let cuts = self.timeline_cuts(false);
+        let changed = self.cursor.navigate(
+            key,
+            extend,
+            jump,
+            &self.transcript_words,
+            &cuts,
+            &self.word_rects,
+        );
         self.reveal_caret = true;
         if !changed {
             return;
@@ -848,13 +1255,14 @@ impl Editor {
         if matches!(
             key,
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
-        ) && let Some(target) = self.cursor.target(self.words.len())
+        ) && let Some(target) = self.cursor.target(self.transcript_words.len())
             && self.can_preview()
             && self.ensure_playback()
         {
-            let word = &self.words[target.index];
+            let word = &self.transcript_words[target.index];
             let time = if target.after { word.end } else { word.start };
-            let preview = (!transcript::is_removed(word, &cuts)).then_some((
+            let pending = self.pending_span(word);
+            let preview = (pending.is_none() && !transcript::is_removed(word, &cuts)).then_some((
                 target.index,
                 Cut {
                     start: word.start,
@@ -864,7 +1272,11 @@ impl Editor {
             self.transport
                 .lock()
                 .unwrap()
-                .scrub_word(&self.audio, time, preview);
+                .scrub_word(self.timeline_audio(), time, preview);
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.transport.lock().unwrap().speech = pending;
+            }
         } else {
             let mut t = self.transport.lock().unwrap();
             t.scrub = None;
@@ -872,11 +1284,11 @@ impl Editor {
                 && !extend
                 && t.playing
                 && t.stop.is_none()
-                && let Some(target) = self.cursor.target(self.words.len())
+                && let Some(target) = self.cursor.target(self.transcript_words.len())
             {
-                let word = &self.words[target.index];
+                let word = &self.transcript_words[target.index];
                 let time = if target.after { word.end } else { word.start };
-                t.position = self.audio.at(time) as f64;
+                t.position = self.timeline_audio().at(time) as f64;
                 t.last_played = None;
             }
         }
@@ -900,32 +1312,40 @@ impl Editor {
             .into()
         });
         let decoded = self.transport.lock().unwrap().decoded.clone();
-        if self.codec != Codec::Crossfade && decoded.is_none() {
+        if self.timeline.is_none() && self.codec != Codec::Crossfade && decoded.is_none() {
             return;
         }
         let result = File::create_new(&path)
             .map_err(hound::Error::from)
             .and_then(|f| match decoded {
                 Some(take) => Plan(vec![]).write(&take.audio, f),
-                None => Plan::build(&self.audio, &self.cuts(), &self.cache).write(&self.audio, f),
+                None => self.write_timeline(f),
             });
+        let exported = result.is_ok();
         self.status = match result {
             Ok(()) => format!("Exported {}", std::path::Path::new(&path).display()),
             Err(e) => format!("Export failed: {e}"),
         };
+        if exported {
+            self.warn_pending_export();
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
     fn export(&mut self) {
         let mut wav = std::io::Cursor::new(Vec::new());
-        let result = Plan::build(&self.audio, &self.cuts(), &self.cache)
-            .write(&self.audio, &mut wav)
+        let result = self
+            .write_timeline(&mut wav)
             .map_err(|error| error.to_string())
             .and_then(|()| crate::web::download_wav(wav.get_ref()));
+        let exported = result.is_ok();
         self.status = match result {
             Ok(()) => "Downloaded tab-audio-edited.wav".into(),
             Err(error) => format!("Export failed: {error}"),
         };
+        if exported {
+            self.warn_pending_export();
+        }
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
@@ -945,6 +1365,25 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
+        if self.typing.is_some() {
+            let decision = ctx.input_mut(|input| {
+                let mut decision = None;
+                input.events.retain(|event| {
+                    match Shortcut::from_event(event) {
+                        Some((Shortcut::Accept, false)) => decision = Some(Decision::Accepted),
+                        Some((Shortcut::Skip, false)) => decision = Some(Decision::Skipped),
+                        Some((Shortcut::Accept | Shortcut::Skip, true)) => {}
+                        _ => return true,
+                    }
+                    false
+                });
+                decision
+            });
+            if let Some(decision) = decision {
+                self.decide_typing(decision);
+            }
+            return;
+        }
         if self.prompt.is_some() {
             let close = ctx.input_mut(|input| {
                 let mut close = false;
@@ -966,6 +1405,24 @@ impl Editor {
             return;
         }
         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        let text = ctx.input_mut(|input| {
+            let mut text = String::new();
+            input.events.retain(|event| {
+                if let egui::Event::Text(value) | egui::Event::Paste(value) = event
+                    && !value.trim().is_empty()
+                {
+                    text.push_str(value);
+                    false
+                } else {
+                    true
+                }
+            });
+            text
+        });
+        if !text.is_empty() {
+            self.begin_typing(text);
+            return;
+        }
         for action in ctx.input_mut(|i| Shortcut::consume(&mut i.events)) {
             match action {
                 Shortcut::Accept => self.decide(Decision::Accepted),
@@ -984,7 +1441,7 @@ impl Editor {
                 Shortcut::SelectAll => {
                     self.token_selection = None;
                     self.transport.lock().unwrap().scrub = None;
-                    self.cursor.select_all(self.words.len());
+                    self.cursor.select_all(self.transcript_words.len());
                 }
                 Shortcut::Copy => self.copy_selection(ctx),
                 Shortcut::Cut => {
@@ -1014,10 +1471,19 @@ impl Editor {
 
     fn submit_agent(&mut self, #[cfg(not(target_arch = "wasm32"))] ctx: &Context) {
         let goal = self.prompt.take().unwrap_or_default();
-        let (scope, selection) = self
-            .cursor
-            .selection()
-            .map_or((0..self.words.len(), false), |range| (range, true));
+        let (scope, selection) =
+            self.cursor
+                .selection()
+                .map_or((0..self.words.len(), false), |range| {
+                    let mut sources = self.transcript_sources[range].iter().flatten();
+                    let Some(&first) = sources.next() else {
+                        return (0..self.words.len(), false);
+                    };
+                    (
+                        first..sources.next_back().copied().unwrap_or(first) + 1,
+                        true,
+                    )
+                });
         let request = agent::Request {
             goal,
             audio: self.audio.clone(),
@@ -1124,7 +1590,7 @@ impl Editor {
             }
             self.token_selection = None;
             self.token_anchor = None;
-            self.seek(self.suggestions[first].cut.start);
+            self.seek(self.source_to_timeline(self.suggestions[first].cut.start));
             self.queue();
         }
         self.status = format!(
@@ -1362,7 +1828,7 @@ impl Editor {
                     i,
                 ));
                 self.cursor = Cursor::default();
-                self.seek(track.time(i));
+                self.seek(self.source_to_timeline(track.time(i)));
             }
         }
         ui.add_space(5.0);
@@ -1403,13 +1869,16 @@ impl Editor {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 7.0, BG);
         let dx = rect.width() / self.peaks.len() as f32;
-        let duration = self.audio.duration().max(0.001);
+        let duration = self.timeline_audio().duration().max(0.001);
         let mid = rect.center().y;
-        let cuts = self.playback_cuts();
-        let focus = self
-            .session
-            .focus
-            .map(|i| self.display_cut(self.suggestions[i].cut));
+        let cuts = self.timeline_cuts(false);
+        let focus = self.session.focus.map(|i| {
+            let cut = self.display_cut(self.suggestions[i].cut);
+            Cut {
+                start: self.source_to_timeline(cut.start),
+                end: self.source_to_timeline(cut.end),
+            }
+        });
         for (i, peak) in self.peaks.iter().enumerate() {
             let t = i as f64 / self.peaks.len() as f64 * duration;
             let x = rect.left() + (i as f32 + 0.5) * dx;
@@ -1440,8 +1909,8 @@ impl Editor {
             self.token_selection = None;
             self.cursor = Cursor::default();
             self.seek(time);
-            if let Some(target) = transcript::seek_word(&self.words, &self.playback_cuts(), time) {
-                self.reveal_caret = self.cursor.follow(target, self.words.len());
+            if let Some(target) = transcript::seek_word(&self.transcript_words, &cuts, time) {
+                self.reveal_caret = self.cursor.follow(target, self.transcript_words.len());
             }
         }
     }
@@ -1453,14 +1922,15 @@ impl Editor {
         playing_word: Option<usize>,
         height: f32,
     ) {
-        let cuts = self.cuts();
+        let mut typing = self.typing.take();
+        let cuts = self.timeline_cuts(false);
         let mut last = None;
         let mut click = None;
         let mut drag_start = None;
         let mut focus = None;
-        let mut word_rects = Vec::with_capacity(self.words.len());
+        let mut word_rects = Vec::with_capacity(self.transcript_words.len());
         let selection = self.cursor.selection();
-        let caret_word = self.cursor.target(self.words.len());
+        let caret_word = self.cursor.target(self.transcript_words.len());
         let reveal_caret = std::mem::take(&mut self.reveal_caret);
         egui::ScrollArea::vertical()
             .id_salt("transcript")
@@ -1471,19 +1941,31 @@ impl Editor {
                 ..Default::default()
             })
             .show(ui, |ui| {
-                for (i, w) in self.words.iter().enumerate() {
+                if self.transcript_words.is_empty()
+                    && let Some(typing) = &mut typing
+                {
+                    ui.horizontal(|ui| typing_field(ui, typing));
+                }
+                for (i, w) in self.transcript_words.iter().enumerate() {
                     if last == Some(w.paragraph) {
                         continue;
                     }
                     last = Some(w.paragraph);
-                    let group = self.words[i..]
+                    let group = self.transcript_words[i..]
                         .iter()
                         .take_while(|w| w.paragraph == last.unwrap());
                     let paragraph = i..i + group.clone().count();
                     if group.clone().all(|w| transcript::is_removed(w, &cuts))
+                        && !typing.as_ref().is_some_and(|typing| {
+                            paragraph.contains(&typing.visible.start)
+                                || typing.visible.start == paragraph.end && typing.trailing
+                        })
                         && !self.suggestions.iter().enumerate().any(|(j, s)| {
                             self.session.decisions[j] != Decision::Skipped
-                                && paragraph.clone().any(|k| gap_tag_after(&self.words, k, s))
+                                && paragraph
+                                    .clone()
+                                    .filter_map(|k| self.transcript_sources[k])
+                                    .any(|k| gap_tag_after(&self.words, k, s))
                         })
                     {
                         continue;
@@ -1491,10 +1973,13 @@ impl Editor {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(5.0, 10.0);
                         for (i, w) in (i..).zip(group) {
-                            let span = Cut {
-                                start: w.start,
-                                end: w.end,
-                            };
+                            if let Some(typing) = &mut typing
+                                && typing.visible.start == i
+                                && (!typing.trailing || !typing.visible.is_empty() || i == 0)
+                            {
+                                typing_field(ui, typing);
+                            }
+                            let source = self.transcript_sources[i].map(|i| &self.words[i]);
                             let accepted = transcript::is_cut(w, &cuts);
                             let removed = transcript::is_removed(w, &cuts);
                             let ghost = self
@@ -1503,7 +1988,12 @@ impl Editor {
                                 .enumerate()
                                 .find(|(j, s)| {
                                     self.session.decisions[*j] == Decision::Pending
-                                        && s.cut.overlaps(span)
+                                        && source.is_some_and(|word| {
+                                            s.cut.overlaps(Cut {
+                                                start: word.start,
+                                                end: word.end,
+                                            })
+                                        })
                                 })
                                 .map(|(j, _)| j);
                             let focused = ghost.is_some() && ghost == self.session.focus;
@@ -1518,7 +2008,17 @@ impl Editor {
                             };
                             if !removed {
                                 let mut label = RichText::new(&w.text).size(19.0).color(color);
-                                if accepted || ghost.is_some() {
+                                let pending = self.pending_span(w).is_some();
+                                if pending {
+                                    label =
+                                        label.underline().color(Color32::from_rgb(245, 186, 103));
+                                }
+                                if accepted
+                                    || ghost.is_some()
+                                    || typing
+                                        .as_ref()
+                                        .is_some_and(|typing| typing.visible.contains(&i))
+                                {
                                     label = label.strikethrough();
                                 }
                                 if playing_word == Some(i) {
@@ -1538,7 +2038,19 @@ impl Editor {
                                             .sense(Sense::click_and_drag()),
                                     )
                                     .on_hover_cursor(egui::CursorIcon::Text);
+                                if pending {
+                                    response
+                                        .clone()
+                                        .on_hover_text("Pending infill · omitted from WAV export");
+                                }
                                 word_rects.push((i, response.rect));
+                                if let Some(typing) = &mut typing
+                                    && typing.visible.start == i + 1
+                                    && typing.visible.is_empty()
+                                    && (typing.trailing || i + 1 == self.transcript_words.len())
+                                {
+                                    typing_field(ui, typing);
+                                }
                                 if response.clicked_by(egui::PointerButton::Primary) {
                                     let after = response
                                         .interact_pointer_pos()
@@ -1553,7 +2065,9 @@ impl Editor {
                                 }
                             }
                             for (j, s) in self.suggestions.iter().enumerate() {
-                                if gap_tag_after(&self.words, i, s) {
+                                if self.transcript_sources[i]
+                                    .is_some_and(|source| gap_tag_after(&self.words, source, s))
+                                {
                                     let state = self.session.decisions[j];
                                     if state != Decision::Skipped {
                                         let caption = if self.agent_edits.contains_key(&j) {
@@ -1617,6 +2131,7 @@ impl Editor {
                     ui.scroll_to_rect(*rect, None);
                 }
             });
+        self.typing = typing;
         self.word_rects = word_rects;
         if let Some(j) = focus {
             self.session.focus = Some(j);
@@ -1646,12 +2161,12 @@ impl Editor {
             self.drag_selecting = ui.input(|input| input.pointer.primary_down());
             ui.ctx().request_repaint();
         } else if let Some((i, after)) = click {
-            self.token_anchor = Some(self.words[i].start);
+            self.token_anchor = self.transcript_sources[i].map(|source| self.words[source].start);
             self.token_selection = None;
             self.cursor
                 .place_with_affinity(i + usize::from(after), shift, after);
             if !shift {
-                self.seek(self.words[i].start);
+                self.seek(self.transcript_words[i].start);
             } else {
                 self.transport.lock().unwrap().scrub = None;
             }
@@ -1813,11 +2328,15 @@ impl eframe::App for Editor {
         }
         let playback_word = self.follow_playback();
         self.shortcuts(ctx);
+        #[cfg(target_arch = "wasm32")]
+        let speech_word = self.poll_speech(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let speech_word: Option<usize> = None;
         let (position, playing, preview_word, auditioning) = {
             let t = self.transport.lock().unwrap();
             let position = t.scrub.as_ref().map_or(t.position, |scrub| scrub.position);
             (
-                self.audio.time(position as usize),
+                self.timeline_audio().time(position as usize),
                 t.playing,
                 t.scrub.as_ref().map(|scrub| scrub.word),
                 t.stop.is_some(),
@@ -1883,7 +2402,7 @@ impl eframe::App for Editor {
                             RichText::new(format!(
                                 "{}  /  {}",
                                 clock(position),
-                                clock(self.audio.duration())
+                                clock(self.timeline_audio().duration())
                             ))
                             .monospace()
                             .color(MUTED),
@@ -1929,7 +2448,7 @@ impl eframe::App for Editor {
                                 self.agent_prompt(ui);
                                 ui.label(caption("TRANSCRIPT  /  CLICK ANY WORD TO SEEK", MUTED));
                                 ui.add_space(16.0);
-                                if self.words.is_empty() {
+                                if self.transcript_words.is_empty() && self.typing.is_none() {
                                     ui.label(
                                         RichText::new("No transcript for this audio.").color(MUTED),
                                     );
@@ -1937,7 +2456,8 @@ impl eframe::App for Editor {
                                     self.transcript(
                                         ui,
                                         auditioning.then_some(position),
-                                        preview_word
+                                        speech_word
+                                            .or(preview_word)
                                             .or(playback_word.filter(|_| playing && !auditioning)),
                                         (bottom - 65.0).max(70.0),
                                     );

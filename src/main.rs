@@ -4,6 +4,7 @@ mod audio;
 mod codec;
 mod edit;
 mod feedback;
+mod infill;
 mod input;
 #[cfg(not(target_arch = "wasm32"))]
 mod ml;
