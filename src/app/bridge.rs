@@ -113,6 +113,12 @@ impl UiEditor {
             }
             e.poll_codec();
             e.poll_agent();
+            if let Some(preview) = &mut self.preview {
+                if let Some(joins) = preview.prepared.try_iter().last() {
+                    preview.cache = joins;
+                }
+                preview.poll_codec();
+            }
         }
         #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
         if let Some(result) = e.fish.as_ref().and_then(|job| job.try_recv().ok()) {
@@ -227,8 +233,8 @@ impl UiEditor {
             "feedbackError": e.feedback.error,
             "codec": e.codec,
             "effectiveCodec": e.effective_codec(),
-            "codecBusy": e.codec_busy,
-            "canPreview": e.can_preview(),
+            "codecBusy": e.codec_busy || p.codec_busy,
+            "canPreview": e.can_preview() && p.can_preview(),
             "agentBusy": agent_busy,
             "codecs": codecs,
         })
@@ -362,6 +368,11 @@ impl UiEditor {
             if codec != self.editor.codec {
                 self.pause();
                 self.editor.choose_codec(codec);
+            }
+            if let Some(preview) = &mut self.preview
+                && codec != preview.codec
+            {
+                preview.choose_codec(codec);
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -575,7 +586,8 @@ impl UiEditor {
                 parts,
             )
             .map_err(|e| e.to_string())?;
-            let preview = Editor::new(
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+            let mut preview = Editor::new(
                 &self.ctx,
                 Arc::new(arranged.audio),
                 arranged.words,
@@ -585,6 +597,10 @@ impl UiEditor {
                 #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
                 None,
             );
+            #[cfg(not(target_arch = "wasm32"))]
+            if e.codec != Codec::Crossfade {
+                preview.choose_codec(e.codec);
+            }
             (Some(preview), arranged.cut_count)
         } else {
             (None, 0)
