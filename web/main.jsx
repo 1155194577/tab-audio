@@ -1,5 +1,7 @@
 import "@fontsource-variable/roboto";
-import { Alert, AppBar, Box, Button, Chip, CircularProgress, Container, CssBaseline, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, ListItemIcon, Menu, MenuItem, Stack, TextField, ThemeProvider, Toolbar, Tooltip, Typography } from "@mui/material";
+import { Alert, AppBar, Box, Button, Card, CardContent, Chip, CircularProgress, Container, CssBaseline, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, FormControlLabel, IconButton, ListItemIcon, Menu, MenuItem, Stack, Switch, TextField, ThemeProvider, ToggleButton, ToggleButtonGroup, Toolbar, Tooltip, Typography } from "@mui/material";
+import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
+import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import AudioFileOutlinedIcon from "@mui/icons-material/AudioFileOutlined";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
@@ -11,12 +13,12 @@ import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import StopCircleOutlinedIcon from "@mui/icons-material/StopCircleOutlined";
 import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
-import { retainModifyDraft } from "./modify.js";
-import { editorShortcut, transcriptText, typingShortcut } from "./shortcuts.js";
+import { MonacoTranscript } from "./monaco-transcript.jsx";
+import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
+import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -34,32 +36,85 @@ const preferredMode = () => {
   return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 };
 
+const transcriptKey = (session) => `${session.sourceKey}-transcript`;
+const renderTranscript = (engine, session, text, reference) => {
+  const { editWords } = session;
+  const parts = transcriptParts(editWords, text, reference);
+  const sameSources = parts.filter((part) => !part.newline).every((part, i) => part.source === editWords[i]?.source);
+  engine.set_transcript(text === transcriptText(editWords) && sameSources ? undefined : JSON.stringify(parts));
+};
+
+function openDocument(engine, session = JSON.parse(engine.snapshot())) {
+  const initial = transcriptText(session.editWords);
+  let draft = initial;
+  let reference;
+  let saved = false;
+  let error = null;
+  try {
+    const key = transcriptKey(session);
+    const stored = session.hasTranscript ? localStorage.getItem(key) : null;
+    if (stored !== null) {
+      const alignment = JSON.parse(localStorage.getItem(`${key}-alignment`));
+      if (alignment?.text === stored) reference = alignment.reference;
+      if (stored !== initial || reference) renderTranscript(engine, session, stored, reference);
+      draft = stored;
+      saved = true;
+      session = JSON.parse(engine.snapshot());
+    }
+  } catch (reason) {
+    error = String(reason);
+  }
+  return { session, draft, reference, saved, error };
+}
+
 function App({ engine, startupError }) {
   const [mode, setMode] = useState(preferredMode);
   const theme = useMemo(() => editorTheme(mode), [mode]);
-  const [session, setSession] = useState(() => engine && JSON.parse(engine.snapshot()));
+  const [initial] = useState(() => engine && openDocument(engine));
+  const [session, setSession] = useState(initial?.session);
+  const [draft, setDraft] = useState(initial?.draft ?? "");
+  const [savedDraft, setSavedDraft] = useState({ text: initial?.draft ?? "", reference: initial?.reference });
+  const [textSaved, setTextSaved] = useState(initial?.saved ?? false);
+  const [textError, setTextError] = useState(initial?.error ?? null);
+  const [layout, setLayout] = useState(() => initial?.session.hasTranscript ? "split" : "preview");
+  const [autoRender, setAutoRender] = useState(false);
   const [transport, setTransport] = useState(() => engine?.transport());
   const playback = useMemo(() => transport && JSON.parse(transport), [transport]);
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const [planError, setPlanError] = useState(null);
-  const [rewrite, setRewrite] = useState(null);
-  const [modify, setModify] = useState(null);
-  const [note, setNote] = useState("");
-  const [noteError, setNoteError] = useState(null);
+  const [proposal, setProposal] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+  const [feedbackError, setFeedbackError] = useState(null);
   const transcript = useRef(null);
+  const monacoActions = useRef(null);
+  const reference = useRef(initial?.reference);
+  const sourceRevision = useRef(initial?.session.sourceRevision);
+  const applied = useRef({ text: initial?.draft, reference: initial?.reference,
+    words: initial?.session.editWords, cuts: JSON.stringify(initial?.session.sourceCuts) });
   const workspace = useRef(null);
   const sourceButton = useRef(null);
   const refresh = useCallback(() => {
-    const next = JSON.parse(engine.snapshot());
+    let next = JSON.parse(engine.snapshot());
+    if (next.sourceRevision !== sourceRevision.current) {
+      const document = openDocument(engine, next);
+      next = document.session;
+      sourceRevision.current = next.sourceRevision;
+      reference.current = document.reference;
+      applied.current = { text: document.draft, reference: document.reference,
+        words: next.editWords, cuts: JSON.stringify(next.sourceCuts) };
+      setLayout(next.hasTranscript ? "split" : "preview");
+      setDraft(document.draft);
+      setSavedDraft({ text: document.draft, reference: document.reference });
+      setTextSaved(document.saved);
+      setTextError(document.error);
+    }
     setSession(next);
-    setModify((draft) => retainModifyDraft(draft, next));
     setTransport(engine.transport());
   }, [engine]);
 
   useEffect(() => {
     if (!engine) return;
-    workspace.current.focus({ preventScroll: true });
     const timer = setInterval(() => setTransport(engine.transport()), 40);
     const flushSave = () => engine.finish_save();
     const flushWhenHidden = () => {
@@ -86,149 +141,201 @@ function App({ engine, startupError }) {
     const timer = setInterval(refresh, 80);
     return () => clearInterval(timer);
   }, [refresh, session?.source]);
-  useEffect(() => {
-    if ((!session?.suggestionWaiting && !session?.snoozed) || session.focus != null || session.draft) return;
-    const timer = setTimeout(refresh, session.snoozed ? 1000 : 100);
-    return () => clearTimeout(timer);
-  }, [refresh, session]);
 
-  const command = useCallback((action) => {
+  const commit = useCallback(() => {
+    const cuts = JSON.stringify(session.sourceCuts);
+    try {
+      if (transcriptChanged(applied.current, draft, reference.current) || cuts !== applied.current.cuts) {
+        renderTranscript(engine, session, draft, reference.current);
+        applied.current = { text: draft, reference: reference.current, words: session.editWords, cuts };
+      }
+      setTextError(null);
+      return true;
+    } catch (reason) {
+      setTextError(String(reason));
+      return false;
+    }
+  }, [draft, engine, session]);
+  const editing = layout !== "preview";
+  const previewing = layout !== "editor";
+  const suggestion = session?.suggestions[proposal];
+  const suggestionHasWords = !!suggestion && session.editWords.some((word) => affectsWord(suggestion, word));
+  const suggestionInEditor = useMemo(() =>
+    suggestionHasWords && suggestionEdits(session.editWords, draft, [suggestion], reference.current).length > 0
+  , [draft, session, suggestion, suggestionHasWords]);
+  const needsSave = transcriptChanged(savedDraft, draft, reference.current);
+  const needsRender = !!session && (transcriptChanged(applied.current, draft, reference.current) ||
+    JSON.stringify(session.sourceCuts) !== applied.current.cuts);
+
+  useEffect(() => {
+    if (!autoRender || !needsRender || session.source !== "idle") return;
+    const timer = setTimeout(() => {
+      if (commit()) refresh();
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [autoRender, commit, needsRender, refresh, session?.source]);
+
+  const review = (index, accept) => {
+    if (!engine.review_suggestion(index, accept)) return false;
+    refresh();
+    return true;
+  };
+  const rewrite = (sources, instruction) => {
+    const error = engine.rewrite(Uint32Array.from(sources), instruction);
+    refresh();
+    if (error && instruction == null) setTextError(error);
+    return error;
+  };
+  const openFeedback = (index) => {
+    if (engine.open_feedback(index)) {
+      setFeedback("");
+      setFeedbackError(null);
+    }
+  };
+  const closeFeedback = () => {
+    engine.cancel_feedback();
+    setFeedback(null);
+  };
+  const reviewHistory = (action, before, beforeReference, text, alignment) => {
     engine.command(action);
-    if (["apply", "skip", "previous"].includes(action) &&
-        !transcript.current.contains(document.activeElement)) {
-      workspace.current.focus({ preventScroll: true });
+    if (applied.current.text === before && applied.current.reference === beforeReference) {
+      const next = JSON.parse(engine.snapshot());
+      try {
+        renderTranscript(engine, next, text, alignment);
+        applied.current = { text, reference: alignment, words: next.editWords, cuts: JSON.stringify(next.sourceCuts) };
+        setTextError(null);
+      } catch (reason) {
+        setTextError(String(reason));
+      }
     }
     refresh();
-  }, [engine, refresh]);
+  };
 
-  const recording = session?.source === "recording";
-  const reviewing = !recording && session?.focus != null;
-  const prompting = goal !== null || modify !== null || session?.feedbackOpen;
+  const command = useCallback((action) => {
+    if (action === "save") {
+      if (session.source !== "idle" || !commit()) return;
+      if (needsSave) {
+        try {
+          const key = transcriptKey(session);
+          localStorage.setItem(key, draft);
+          localStorage.setItem(`${key}-alignment`, JSON.stringify({ text: draft, reference: reference.current }));
+          setSavedDraft({ text: draft, reference: reference.current });
+          setTextSaved(true);
+        } catch (reason) {
+          setTextError(String(reason));
+        }
+      }
+    }
+    if (action === "export" && !commit()) return;
+    if (action === "apply" || action === "skip") {
+      if (action === "apply" && !editing) return;
+      if (!suggestion || session.source !== "idle") return;
+      if (monacoActions.current) {
+        monacoActions.current.review(proposal, action === "apply");
+      }
+    } else if ((action === "undo" || action === "redo") && monacoActions.current) {
+      monacoActions.current.history(action === "redo");
+    } else {
+      engine.command(action);
+    }
+    refresh();
+  }, [commit, draft, editing, engine, needsSave, proposal, refresh, session, suggestion]);
+
+  const selectLayout = (_, next) => {
+    if (!next || (next !== "editor" && !commit())) return;
+    if (next === "editor") engine.pause();
+    setLayout(next);
+    if (next === "preview") {
+      requestAnimationFrame(() => transcript.current?.focus({ preventScroll: true }));
+    }
+    refresh();
+  };
+
+  const jumpToPreview = () => {
+    const offset = monacoActions.current?.offset();
+    if (offset == null) return;
+    const words = alignTranscript(session.editWords, draft, reference.current).filter((part) => !part.newline);
+    const index = words.findLastIndex((word) => word.start <= offset);
+    if (!words.length || !commit()) return;
+    const next = JSON.parse(engine.snapshot());
+    const visible = next.words.flatMap((_, i) => next.removed[i] ? [] : [i]);
+    engine.jump_word(visible[Math.max(0, index)]);
+    refresh();
+    transcript.current.focus({ preventScroll: true });
+  };
+
+  const jumpToEditor = () => {
+    const cursor = playback.playingWord ?? playback.caret?.index;
+    if (cursor == null) return;
+    const offset = playheadEditorOffset(session, applied.current, draft, reference.current, cursor);
+    if (offset != null) monacoActions.current?.reveal(offset);
+  };
+
+  const prompting = goal !== null;
   useEffect(() => {
     if (!prompting) setPlanError(null);
   }, [prompting]);
-  const drafting = session?.draft != null;
-  const canEditTranscript = session?.canEditTranscript;
-  const typeText = useCallback((value) => {
-    engine.type_text(value);
-    refresh();
-  }, [engine, refresh]);
-  const hoverSuggestion = useCallback((index) => {
-    engine.hover_suggestion(index);
-    refresh();
-  }, [engine, refresh]);
-  const decideTyping = useCallback((action) => {
-    transcript.current.focus({ preventScroll: true });
-    command(action);
-  }, [command]);
-  const goToOrAccept = useCallback(() => {
-    const index = session.focus;
-    const anchor = session.suggestions[index]?.anchor;
-    const region = transcript.current;
-    const word = region.querySelector(`[data-word="${anchor}"]`);
-    const bounds = region.getBoundingClientRect();
-    const rect = word?.getBoundingClientRect();
-    if (word && (session.selection || playback.caret?.index !== anchor ||
-        rect.top < bounds.top || rect.bottom > bounds.bottom)) {
-      engine.focus_suggestion(index);
-      word.scrollIntoView({ block: "nearest" });
-      region.focus({ preventScroll: true });
-      refresh();
-    } else {
-      command("apply");
-    }
-  }, [command, engine, playback, refresh, session]);
-  const openRewrite = useCallback(() => {
-    const anchor = session?.selection && transcript.current.querySelector("[data-rewrite]");
-    if (anchor && !drafting) setRewrite(anchor);
-  }, [session, drafting]);
+
   useEffect(() => {
     if (!engine) return;
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing || (event.target instanceof Node && !event.target.isConnected)) return;
-      const action = editorShortcut(event, reviewing, mac);
+      const action = editorShortcut(event, false, mac);
       if (action === "save") {
         event.preventDefault();
         if (!event.repeat) command(action);
         return;
       }
-      const targets = [document.body, transcript.current, workspace.current,
-        transcript.current.querySelector("[data-transcript-input]")];
-      const typingAction = !prompting && !menu && typingShortcut(event,
-        drafting && transcript.current.contains(event.target), false);
-      if (typingAction) {
-        event.preventDefault();
-        if (!event.repeat) decideTyping(typingAction);
-        return;
-      }
-      if (drafting && targets.includes(event.target)) return;
-      if (drafting && transcript.current.contains(event.target)) return;
       if (action === "agent" && !menu) {
+        if (!editing) return;
         event.preventDefault();
         setGoal((previous) => previous === null ? "" : null);
         return;
       }
-      if (prompting || menu || rewrite) return;
+      if (prompting || menu) return;
+      const targets = [document.body, transcript.current, workspace.current];
       if (action === "controls" && sourceButton.current && !sourceButton.current.disabled) {
         event.preventDefault();
         sourceButton.current.focus();
         return;
       }
       if (!targets.includes(event.target) || action === "controls") return;
-      const text = canEditTranscript && transcriptText(event);
-      if (text) {
+      if (!previewing && ["move", "play", "copy", "selectAll"].includes(action)) return;
+      if (["cut", "delete", "backspace"].includes(action)) {
         event.preventDefault();
-        typeText(text);
         return;
       }
-      if (event.repeat && (event.key === " " || (event.key === "Tab" && reviewing))) {
+      if (event.repeat && event.key === " ") {
         event.preventDefault();
       }
       if (!action) return;
       event.preventDefault();
       if (action === "move") {
-        const elements = Array.from(transcript.current.querySelectorAll("[data-word]"));
+        const elements = Array.from(transcript.current?.querySelectorAll("[data-word]") ?? []);
         const rects = new Float32Array(elements.flatMap((word) => {
           const { left, top, right, bottom } = word.getBoundingClientRect();
           return [Number(word.dataset.word), left, top, right, bottom];
         }));
         engine.move_caret(event.key, event.shiftKey, event.ctrlKey || event.metaKey, rects);
         refresh();
-      } else if (action === "rewrite") {
-        openRewrite();
-      } else if (action === "apply") {
-        goToOrAccept();
-      } else if (action === "copy" || action === "cut") {
+      } else if (action === "copy") {
         const text = engine.selection_text();
         if (text) navigator.clipboard?.writeText(text).catch(() => {});
-        if (action === "cut") command("cut");
       } else {
         command(action);
       }
     };
-    const onPaste = (event) => {
-      if (!canEditTranscript || drafting || prompting || menu ||
-          ![document.body, transcript.current, workspace.current,
-            transcript.current.querySelector("[data-transcript-input]")].includes(event.target)) return;
-      const text = event.clipboardData?.getData("text/plain");
-      if (!text?.trim()) return;
-      event.preventDefault();
-      typeText(text);
-    };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("paste", onPaste);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("paste", onPaste);
-    };
-  }, [engine, reviewing, prompting, menu, command, refresh, drafting,
-    canEditTranscript, typeText, decideTyping, rewrite, openRewrite, goToOrAccept]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [engine, editing, previewing, prompting, menu, command, refresh]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
     setMode(next);
     try { localStorage.setItem("tab-audio-theme", next); } catch { /* Nonessential preference. */ }
   };
+  const saveState = textError ? "failed" : session?.saveState === "saving" ? "saving"
+    : needsSave ? "dirty" : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
 
   return (
     <ThemeProvider theme={theme}>
@@ -295,88 +402,91 @@ function App({ engine, startupError }) {
           {session.sourceMessage && <Alert severity="info">{session.sourceMessage}…</Alert>}
           {session.sourceError && <Alert severity="warning">{session.sourceError}</Alert>}
           <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
-            <Button variant="outlined" startIcon={<SaveOutlinedIcon />} disabled={!session.canSave}
-              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Save edits</Button>
-            <Tooltip title={session.saveError ?? ""}>
-              <Chip role="status" size="small" label={saveLabels[session.saveState]}
-                color={session.saveState === "failed" ? "warning" : session.saveState === "saved" ? "success" : "default"} />
+            <Button variant="contained" startIcon={<SaveOutlinedIcon />}
+              disabled={session.source !== "idle" || (!needsRender && !session.canSave && !needsSave)}
+              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Render Audio</Button>
+            <FormControlLabel control={<Switch size="small" checked={autoRender}
+              onChange={(event) => setAutoRender(event.target.checked)} />} label="Auto-render" />
+            <Tooltip title={textError ?? session.saveError ?? ""}>
+              <Chip role="status" size="small" label={saveLabels[saveState]}
+                color={saveState === "failed" ? "warning" : saveState === "saved" ? "success" : "default"} />
             </Tooltip>
           </Stack>
-          <Transport session={session} transport={playback} onCommand={command} onSeek={(time) => {
-            engine.seek(time);
-            refresh();
-          }} />
-          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) 300px" }, gap: 2.5, alignItems: "start" }}>
-            <Transcript session={session} transport={playback} root={transcript}
-              onType={typeText} onDecideTyping={decideTyping} onHoverSuggestion={hoverSuggestion}
-              completion={(value) => engine.completion(value)}
-              modify={modify} onModifyChange={(goal) => setModify((draft) => draft && { ...draft, goal })}
-              onModifyClose={() => setModify(null)} onModifySubmit={() => {
-                const error = engine.rewrite(modify.start, modify.end, modify.goal);
-                setModify(error ? { ...modify, error } : null);
-                refresh();
-              }}
-              onRewrite={openRewrite} mac={mac}
-              onSuggestion={(action) => {
-                if (action === "goTo") goToOrAccept();
-                else {
-                  if (action === "feedback") { setNote(""); setNoteError(null); }
-                  command(action);
-                }
-              }}
-              onCommand={command} onAgent={() => setGoal("")} onDragState={(dragging) => engine.set_dragging(dragging)}
-              onPlaceWord={(...args) => {
-                engine.place_word(...args);
+          {textError && <Alert severity="warning">{textError}</Alert>}
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
+            <ToggleButtonGroup exclusive value={layout} onChange={selectLayout} aria-label="Layout" size="small">
+              <ToggleButton value="split" disabled={!session.hasTranscript}>Split</ToggleButton>
+              <ToggleButton value="editor" disabled={!session.hasTranscript}>Editor</ToggleButton>
+              <ToggleButton value="preview">Preview</ToggleButton>
+            </ToggleButtonGroup>
+            {editing && <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />}
+              onClick={() => setGoal("")}>Ask agent</Button>}
+          </Stack>
+          <Box sx={{
+            display: "grid", alignItems: "start", gap: 1.5,
+            gridTemplateColumns: layout === "split" ? { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) auto minmax(0, 1fr)" }
+              : "minmax(0, 1fr)",
+          }}>
+            {session.hasTranscript && <Card component="section" aria-label="Transcript editor"
+              sx={{ display: editing ? "block" : "none", minWidth: 0 }}>
+              <CardContent>
+                <Typography variant="h2">Editor</Typography>
+                <MonacoTranscript key={session.sourceRevision} visible={editing} text={draft} theme={mode === "dark" ? "vs-dark" : "vs"}
+                  readOnly={session.source !== "idle"}
+                  reference={reference.current} onChange={(text, alignment) => {
+                    reference.current = alignment;
+                    setDraft(text);
+                  }} onSave={() => command("save")} onReview={review} onReviewHistory={reviewHistory} words={session.editWords}
+                  suggestions={session.suggestions} actions={monacoActions} mac={mac}
+                  onProposal={setProposal} onRewrite={rewrite} onFeedback={openFeedback}
+                  completion={(text) => engine.completion(text)} />
+              </CardContent>
+            </Card>}
+            {layout === "split" && <Stack direction={{ xs: "row", md: "column" }}
+              sx={{ justifyContent: "center", alignSelf: "center" }}>
+              <Tooltip title="Jump audio to editor cursor">
+                <IconButton aria-label="Jump audio to editor cursor" onClick={jumpToPreview}><ArrowForwardRoundedIcon /></IconButton>
+              </Tooltip>
+              <Tooltip title="Jump editor to playhead">
+                <IconButton aria-label="Jump editor to playhead" onClick={jumpToEditor}><ArrowBackRoundedIcon /></IconButton>
+              </Tooltip>
+            </Stack>}
+            {previewing && <Stack spacing={1.5} sx={{ minWidth: 0 }}>
+              <Transport session={session} transport={playback} onCommand={command} onSeek={(time) => {
+                engine.seek(time);
                 refresh();
               }} />
-            <Suggestions session={session} onCommand={command} mac={mac} />
+              <Transcript session={session} transport={playback} root={transcript}
+                onDragState={(dragging) => engine.set_dragging(dragging)}
+                onPlaceWord={(...args) => {
+                  engine.place_word(...args);
+                  refresh();
+                }} />
+            </Stack>}
           </Box>
-          <Typography variant="body2" color="text.secondary" role="status">{playback.status}</Typography>
+          {editing && <Suggestions session={session} focus={proposal} onCommand={command} mac={mac}
+            alreadyRemoved={suggestionHasWords && !suggestionInEditor} />}
+          <Typography variant="body2" color="text.secondary" role="status">{session.status}</Typography>
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>
-      <Menu anchorEl={rewrite} open={Boolean(rewrite)} disableRestoreFocus disableEnforceFocus onClose={() => setRewrite(null)}>
-        <Typography variant="overline" sx={{ px: 2 }}>Rewrite</Typography>
-        <MenuItem onClick={() => {
-          flushSync(() => {
-            setRewrite(null);
-            if (session.selection) {
-              setModify({ ...session.selection, words: session.words, goal: "" });
-            }
-          });
-          transcript.current.querySelector("[data-modify-input]")?.focus({ preventScroll: true });
-        }}>Modify</MenuItem>
-        <MenuItem onClick={() => {
-          setRewrite(null);
-          if (!session.selection) return;
-          const error = engine.rewrite(session.selection.start, session.selection.end);
-          if (error) setModify({ ...session.selection, words: session.words, goal: "", error });
-          else transcript.current.focus({ preventScroll: true });
-          refresh();
-        }}>Review</MenuItem>
-      </Menu>
-      <Dialog open={Boolean(session?.feedbackOpen)} onClose={() => command("cancelFeedback")} fullWidth maxWidth="xs">
+      <Dialog open={feedback !== null} onClose={closeFeedback} aria-labelledby="feedback-title" fullWidth maxWidth="sm">
         <Box component="form" onSubmit={(event) => {
           event.preventDefault();
-          if (!note.trim()) return;
-          setNoteError(engine.save_feedback(note) ?? null);
-          refresh();
+          const error = engine.save_feedback(feedback);
+          if (error) setFeedbackError(error);
+          else { closeFeedback(); refresh(); }
         }}>
-          <DialogTitle>Suggestion feedback</DialogTitle>
+          <DialogTitle id="feedback-title">Suggestion feedback</DialogTitle>
           <DialogContent>
-            <TextField autoFocus multiline rows={3} fullWidth value={note}
-              placeholder="What should this suggestion do differently?"
-              error={Boolean(noteError)} helperText={noteError}
-              slotProps={{ htmlInput: { maxLength: 500, "aria-label": "Suggestion feedback" } }}
-              onChange={(event) => setNote(event.target.value)} />
+            <TextField autoFocus fullWidth multiline label="Feedback" value={feedback ?? ""}
+              onChange={(event) => setFeedback(event.target.value)} error={Boolean(feedbackError)} helperText={feedbackError} />
           </DialogContent>
-          <DialogActions>
-            <Button onClick={() => command("cancelFeedback")}>Cancel</Button>
-            <Button type="submit" disabled={!note.trim()}>Save feedback</Button>
-          </DialogActions>
+          <DialogActions><Button onClick={closeFeedback}>Cancel</Button>
+            <Button type="submit" disabled={!feedback?.trim()}>Save feedback</Button></DialogActions>
         </Box>
       </Dialog>
-      <Dialog open={goal !== null} onClose={() => setGoal(null)} aria-labelledby="agent-title" fullWidth maxWidth="sm">
+      <Dialog open={prompting} onClose={() => setGoal(null)} aria-labelledby="agent-title" fullWidth maxWidth="sm">
         <Box component="form" onSubmit={(event) => {
           event.preventDefault();
           if (!goal?.trim()) return;

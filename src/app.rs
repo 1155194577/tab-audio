@@ -526,6 +526,7 @@ impl Editor {
         words: Vec<Word>,
         suggestions: Vec<Suggestion>,
         title: String,
+        #[cfg(target_arch = "wasm32")] restore: bool,
         #[cfg(not(target_arch = "wasm32"))] bundled: bool,
         #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))] whisper_model: Option<
             std::path::PathBuf,
@@ -600,7 +601,14 @@ impl Editor {
         let detector_count = suggestions.len();
         let mut session = Session::new(detector_count);
         let save_key = save::key(&audio);
-        let restored = save::load(&save_key).and_then(|checkpoint| match checkpoint {
+        #[cfg(not(target_arch = "wasm32"))]
+        let restore = true;
+        let restored = if restore {
+            save::load(&save_key)
+        } else {
+            Ok(None)
+        }
+        .and_then(|checkpoint| match checkpoint {
             Some(checkpoint) => checkpoint
                 .restore(&mut session, &audio, &suggestions)
                 .map(|typing| Some((checkpoint.codec, typing))),
@@ -755,6 +763,8 @@ impl Editor {
                     Vec::new(),
                     Vec::new(),
                     take.title,
+                    #[cfg(target_arch = "wasm32")]
+                    true,
                     #[cfg(not(target_arch = "wasm32"))]
                     false,
                     #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
