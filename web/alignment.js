@@ -3,7 +3,7 @@ export const maxAlignmentSeconds = 600;
 const alphabet = " ETAONIHSRDLUMWCFGYPBVK'XJQZ";
 const ids = Object.fromEntries([...alphabet].map((char, i) => [char, i + 4]));
 const vocabSize = 32;
-const unspokenToken = /^[\p{P}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]+$/u;
+export const unspokenToken = /^[\p{P}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]+$/u;
 
 export function spokenLineIndex(lines) {
   return Math.max(0, lines.findIndex(line => line.match(/\S+/g)?.some(token => !unspokenToken.test(token))));

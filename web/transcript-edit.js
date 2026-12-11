@@ -1,4 +1,5 @@
 import { diffArrays } from "diff";
+import { unspokenToken } from "./alignment.js";
 
 export function transcriptChanged(previous, text, reference) {
   return previous.text !== text || previous.reference !== reference;
@@ -11,7 +12,8 @@ export function transcriptText(words) {
 }
 
 const wordKey = (text) => {
-  const normalized = text.normalize("NFC").toLowerCase();
+  const spoken = (text.match(/\S+/g) ?? []).filter(token => !unspokenToken.test(token)).join(" ");
+  const normalized = (spoken || text).normalize("NFC").toLowerCase();
   return normalized.replace(/^[\p{P}]+|[\p{P}]+$/gu, "") || normalized;
 };
 

@@ -55,6 +55,17 @@ test("keeps aligned punctuation with its spoken word when other text is edited",
   ]);
 });
 
+test("removing punctuation attached to an aligned word keeps its audio source", () => {
+  const words = [
+    { text: "Go —", source: 0 },
+    { text: "---\nnow", source: 1 },
+    { text: "again 😊", source: 2 },
+  ];
+  assert.deepEqual(transcriptParts(words, "Go now again"), [
+    { text: "Go", source: 0 }, { text: "now", source: 1 }, { text: "again", source: 2 },
+  ]);
+});
+
 test("keeps the audio of the second take after applying a suggested retake cut", () => {
   const words = ["I", "started", "I", "started", "again"].map((text, source) => ({
     text, source, start: source, end: source + 0.5, paragraph: 0,
