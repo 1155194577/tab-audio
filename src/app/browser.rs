@@ -6,6 +6,7 @@ use wasm_bindgen::prelude::*;
 pub struct BrowserEditor {
     editor: Editor,
     ctx: Context,
+    dragging: bool,
 }
 
 #[wasm_bindgen]
@@ -20,7 +21,11 @@ impl BrowserEditor {
         });
         let ctx = Context::default();
         let editor = Editor::new(&ctx, Arc::new(audio), words, suggestions, title);
-        Ok(Self { editor, ctx })
+        Ok(Self {
+            editor,
+            ctx,
+            dragging: false,
+        })
     }
 
     pub fn snapshot(&mut self) -> String {
@@ -73,7 +78,12 @@ impl BrowserEditor {
 
     pub fn transport(&mut self) -> String {
         let e = &mut self.editor;
-        let playback_word = e.follow_playback();
+        let playback_word = if self.dragging {
+            e.playback_target()
+                .and_then(|word| (!word.after).then_some(word.index))
+        } else {
+            e.follow_playback()
+        };
         let caret = e.cursor.target(e.words.len()).map(|word| {
             json!({
                 "index": word.index, "after": word.after,
@@ -122,6 +132,10 @@ impl BrowserEditor {
 
     pub fn seek(&mut self, time: f64) {
         self.editor.seek_playhead(time);
+    }
+
+    pub fn set_dragging(&mut self, dragging: bool) {
+        self.dragging = dragging;
     }
 
     pub fn place_word(&mut self, index: usize, after: bool, extend: bool, seek: bool) {

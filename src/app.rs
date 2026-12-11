@@ -1196,7 +1196,7 @@ impl Editor {
         }
     }
 
-    fn follow_playback(&mut self) -> Option<usize> {
+    fn playback_target(&self) -> Option<transcript::CaretWord> {
         let time = {
             let mut t = self.transport.lock().unwrap();
             if t.playing {
@@ -1205,8 +1205,11 @@ impl Editor {
                 t.last_played.take()
             }
         }? / f64::from(self.audio.rate);
-        let target =
-            transcript::playback_word(&self.transcript_words, &self.timeline_cuts(true), time)?;
+        transcript::playback_word(&self.transcript_words, &self.timeline_cuts(true), time)
+    }
+
+    fn follow_playback(&mut self) -> Option<usize> {
+        let target = self.playback_target()?;
         self.reveal_caret |= self.cursor.follow(target, self.transcript_words.len());
         (!target.after).then_some(target.index)
     }
