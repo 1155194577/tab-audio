@@ -4,6 +4,7 @@ mod audio;
 mod codec;
 mod edit;
 mod feedback;
+mod input;
 #[cfg(not(target_arch = "wasm32"))]
 mod ml;
 mod playback;
@@ -108,7 +109,7 @@ fn run() -> AnyResult<()> {
         options,
         Box::new(move |cc| {
             Ok(Box::new(app::Editor::new(
-                cc,
+                &cc.egui_ctx,
                 Arc::new(audio),
                 words,
                 suggestions,

@@ -38,7 +38,7 @@ The transcript editor cuts recorded words; typing does not insert or synthesize 
 
 ## Browser edition
 
-The browser edition opens the bundled diary and supports the same Tab/Esc review, manual word cuts, Crossfade playback, and Ctrl+I (Cmd+I on macOS) offline agent. Use **Export WAV** to download your edit. Processing stays in your browser; opening your own files, model codecs, and online planning are desktop-only.
+The browser edition opens the bundled diary and supports the same Tab/Esc review, manual word cuts, Crossfade playback, and Ctrl+I (Cmd+I on macOS) offline agent. Use **Export WAV** to download your edit. Audio processing stays in your browser; model codecs and online planning are desktop-only.
 
 To run it locally, install [Trunk](https://trunkrs.dev/) 0.21.14, then run:
 
@@ -51,7 +51,11 @@ The **Deploy web editor** GitHub Actions workflow publishes the release build to
 
 ## Open your audio
 
-Pass a mono/stereo WAV and a JSON array of ordered, non-overlapping words in source seconds. Optional `paragraph` groups adjacent text in the editor.
+Use **Import audio file** to open a mono or stereo WAV on desktop, or WAV, MP3, and other browser-supported audio formats on the web. To use your microphone, choose **Record voice**, grant microphone access if prompted, then choose **Stop recording**. Browser recording requires HTTPS or localhost.
+
+A successful import or recording replaces the current editing session. You can play, seek, and export the new audio as WAV. These controls do not generate a transcript.
+
+For transcript-based editing, pass a mono/stereo WAV and a JSON array of ordered, non-overlapping words in source seconds to the desktop CLI. Optional `paragraph` groups adjacent text in the editor.
 
 ```sh
 cargo run --locked -- open interview.wav interview.json
