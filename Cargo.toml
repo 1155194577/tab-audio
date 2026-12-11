@@ -10,11 +10,14 @@ fish = ["dep:fish-audio", "dep:tokio"]
 mimi = ["dep:candle-core", "dep:candle-transformers"]
 
 [dependencies]
-cpal = "0.17"
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
 hound = "3.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = "0.17"
+eframe = { version = "0.33", default-features = false, features = ["x11", "wayland"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 sha2 = "0.10"
 whisper-rs = { version = "0.16", optional = true }
@@ -23,3 +26,10 @@ fish-audio = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 candle-core = { version = "0.11.1", optional = true }
 candle-transformers = { version = "0.11.1", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { version = "0.17", features = ["wasm-bindgen"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "HtmlAnchorElement", "HtmlCanvasElement", "Url"] }

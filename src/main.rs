@@ -3,22 +3,42 @@ mod app;
 mod audio;
 mod codec;
 mod edit;
+#[cfg(not(target_arch = "wasm32"))]
 mod ml;
 mod playback;
 mod session;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
-use audio::{Audio, Plan};
-use edit::{Cut, Word};
+use audio::Audio;
+use edit::Word;
+use std::error::Error;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
-    error::Error,
     ffi::{OsStr, OsString},
     fs::File,
     path::{Path, PathBuf},
     sync::Arc,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use {audio::Plan, edit::Cut};
 
 pub type AnyResult<T> = Result<T, Box<dyn Error>>;
 
+fn demo() -> AnyResult<(Audio, Vec<Word>, String)> {
+    Ok((
+        Audio::demo()?,
+        serde_json::from_str(include_str!("../samples/demo.json"))?,
+        "A little audio diary".to_owned(),
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    web::start();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     if let Err(error) = run() {
         eprintln!("tab-audio: {error}");
@@ -26,6 +46,7 @@ fn main() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run() -> AnyResult<()> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
@@ -51,11 +72,7 @@ fn run() -> AnyResult<()> {
     }
     let bundled = args.is_empty();
     let (audio, words, title) = match args.as_slice() {
-        [] => (
-            Audio::demo()?,
-            serde_json::from_str(include_str!("../samples/demo.json"))?,
-            "A little audio diary".to_owned(),
-        ),
+        [] => demo()?,
         [cmd, input, trailing @ ..] if cmd == "open" => open(Path::new(input), trailing)?,
         _ => return Err("Invalid arguments; use --help".into()),
     };
@@ -103,6 +120,7 @@ fn run() -> AnyResult<()> {
     .map_err(|e| e.to_string().into())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open(input: &Path, trailing: &[OsString]) -> AnyResult<(Audio, Vec<Word>, String)> {
     let audio = Audio::read_wav(input)?;
     let model = match trailing {
@@ -130,6 +148,7 @@ fn open(input: &Path, trailing: &[OsString]) -> AnyResult<(Audio, Vec<Word>, Str
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn title(path: &Path) -> String {
     path.file_stem()
         .and_then(OsStr::to_str)
@@ -137,6 +156,7 @@ fn title(path: &Path) -> String {
         .to_owned()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn detect_speech(_audio: &Audio) -> AnyResult<Option<Vec<Cut>>> {
     #[cfg(feature = "silero")]
     if let Some(model) = std::env::var_os("SILERO_MODEL") {

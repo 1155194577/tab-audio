@@ -1,31 +1,33 @@
-#[cfg(feature = "mimi")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "mimi"))]
 mod mimi;
+#[cfg(not(target_arch = "wasm32"))]
 mod speech;
 
-use crate::{
-    AnyResult,
-    audio::{Audio, Plan},
-    edit::Cut,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::audio::Plan;
+use crate::{AnyResult, audio::Audio, edit::Cut};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use sha2::{Digest, Sha256};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     ffi::OsStr,
-    fmt,
     fs::{self, File},
     io::{BufReader, Read},
-    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::Instant,
 };
+use std::{fmt, ops::Range};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Codec {
     #[default]
     Crossfade,
+    #[cfg(not(target_arch = "wasm32"))]
     Mimi,
+    #[cfg(not(target_arch = "wasm32"))]
     SpeechTokenizer,
 }
 
@@ -33,7 +35,9 @@ impl fmt::Display for Codec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Crossfade => "Crossfade",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Mimi => "Mimi",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::SpeechTokenizer => "SpeechTokenizer",
         })
     }
@@ -42,6 +46,7 @@ impl fmt::Display for Codec {
 impl Codec {
     pub fn load(self) -> AnyResult<Box<dyn SpeechCodec>> {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Mimi => {
                 #[cfg(feature = "mimi")]
                 return Ok(Box::new(mimi::Mimi::load(&env_path("MIMI_MODEL")?)?));
@@ -51,6 +56,7 @@ impl Codec {
                         .into(),
                 )
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Self::SpeechTokenizer => Ok(Box::new(speech::SpeechTokenizer::load(
                 &env_path("SPEECHTOKENIZER_CONFIG")?,
                 &env_path("SPEECHTOKENIZER_MODEL")?,
@@ -59,6 +65,7 @@ impl Codec {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn available(self) -> bool {
         match self {
             Self::Crossfade => true,
@@ -69,6 +76,7 @@ impl Codec {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn demo_cache(self, spec: Spec) -> Option<TokenTrack> {
         let (data, checkpoints) = match self {
             Self::Mimi => (
@@ -105,6 +113,7 @@ impl Codec {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn checksum(key: &str) -> Option<String> {
     let mut f = BufReader::new(File::open(env_path(key).ok()?).ok()?);
     let mut digest = Sha256::new();
@@ -118,6 +127,7 @@ fn checksum(key: &str) -> Option<String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn env_path(key: &str) -> AnyResult<PathBuf> {
     std::env::var_os(key)
         .map(PathBuf::from)
@@ -137,13 +147,16 @@ impl Spec {
         f64::from(self.sample_rate) / self.hop as f64
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn bitrate(self) -> f64 {
         self.fps() * self.codebooks as f64 * (self.vocabulary - 1).ilog2().saturating_add(1) as f64
     }
 }
 
 pub trait SpeechCodec {
+    #[cfg(not(target_arch = "wasm32"))]
     fn spec(&self) -> Spec;
+    #[cfg(not(target_arch = "wasm32"))]
     fn encode(&mut self, audio: &Audio) -> AnyResult<TokenTrack>;
     fn decode(&mut self, track: &TokenTrack) -> AnyResult<Audio>;
 }
@@ -216,6 +229,7 @@ impl TokenTrack {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn edit(&self, cuts: &[Cut]) -> TokenEdit {
         let mut removed: Vec<_> = cuts
             .iter()
@@ -267,12 +281,14 @@ struct Span {
     output: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct TokenEdit {
     pub track: TokenTrack,
     spans: Vec<Span>,
     seams: Vec<f64>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TokenEdit {
     pub fn decode(self, codec: &mut dyn SpeechCodec) -> AnyResult<DecodedTake> {
         let audio = if self.track.frames.is_empty() {
@@ -292,23 +308,27 @@ pub struct DecodedTake {
     spans: Vec<Span>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Job {
     pub revision: u64,
     pub codec: Codec,
     pub cuts: Vec<Cut>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub enum ResultEvent {
     Track(Arc<TokenTrack>),
     Ready(Arc<DecodedTake>),
     Error(String),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Worker {
     pub jobs: mpsc::Sender<Job>,
     pub results: mpsc::Receiver<(u64, ResultEvent)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Worker {
     pub fn start(audio: Arc<Audio>, bundled: bool, ctx: eframe::egui::Context) -> Self {
         let (jobs, requests) = mpsc::channel::<Job>();
@@ -373,6 +393,7 @@ impl DecodedTake {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn benchmark(name: &OsStr, input: &Path, edits: &Path, output: &Path) -> AnyResult<()> {
     let kind = match name.to_str() {
         Some("mimi") => Codec::Mimi,
@@ -420,7 +441,7 @@ pub fn benchmark(name: &OsStr, input: &Path, edits: &Path, output: &Path) -> Any
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

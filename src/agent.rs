@@ -4,9 +4,13 @@ use crate::{
     codec::{Codec, TokenTrack},
     edit::{Cut, Kind, Suggestion, Word},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use serde::Deserialize;
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Read, ops::Range, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{io::Read, time::Duration};
 
 const MAX_EDITS: usize = 32;
 
@@ -20,7 +24,7 @@ pub struct Request {
     pub applied: Vec<Cut>,
     pub codec: Codec,
     pub track: Option<Arc<TokenTrack>>,
-    #[cfg(feature = "whisper")]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
     pub whisper_model: Option<std::path::PathBuf>,
 }
 
@@ -39,6 +43,7 @@ pub struct Review {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(not(target_arch = "wasm32"))]
 struct Proposal {
     reason: String,
     first_word: Option<usize>,
@@ -48,6 +53,7 @@ struct Proposal {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(not(target_arch = "wasm32"))]
 struct Proposals {
     edits: Vec<Proposal>,
 }
@@ -157,6 +163,7 @@ pub fn run(request: Request) -> AnyResult<Review> {
     if request.codec != Codec::Crossfade && request.track.is_none() {
         return Err("Wait for the active codec to finish encoding before planning.".into());
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let (source, mut edits, note) = match api_key() {
         Some(key) => {
             let base = std::env::var("OPENAI_BASE_URL")
@@ -164,11 +171,10 @@ pub fn run(request: Request) -> AnyResult<Review> {
             let model = std::env::var("OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".into());
             ("AI planner", online(&request, &base, &model, &key)?, None)
         }
-        _ => {
-            let (edits, note) = offline(&request)?;
-            ("Offline planner", edits, note)
-        }
+        _ => offline_review(&request)?,
     };
+    #[cfg(target_arch = "wasm32")]
+    let (source, mut edits, note) = offline_review(&request)?;
     let mut model = request
         .track
         .as_ref()
@@ -186,7 +192,7 @@ pub fn run(request: Request) -> AnyResult<Review> {
                 .ok_or("Could not find the proposed join in the preview.")?
         };
         edit.warning = seam_warning(&audio, seam);
-        #[cfg(feature = "whisper")]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
         if edit.warning.is_none()
             && let Some(path) = &request.whisper_model
             && audio.energy_speech(Cut {
@@ -205,6 +211,12 @@ pub fn run(request: Request) -> AnyResult<Review> {
     })
 }
 
+fn offline_review(request: &Request) -> AnyResult<(&'static str, Vec<Edit>, Option<String>)> {
+    let (edits, note) = offline(request)?;
+    Ok(("Offline planner", edits, note))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn api_key() -> Option<String> {
     std::env::var("OPENAI_API_KEY")
         .ok()
@@ -212,9 +224,13 @@ fn api_key() -> Option<String> {
 }
 
 pub fn is_online() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return false;
+    #[cfg(not(target_arch = "wasm32"))]
     api_key().is_some()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn online(request: &Request, base: &str, model: &str, key: &str) -> AnyResult<Vec<Edit>> {
     let endpoint = planner_endpoint(base)?;
     let words: Vec<_> = request
@@ -267,6 +283,7 @@ fn online(request: &Request, base: &str, model: &str, key: &str) -> AnyResult<Ve
     parse(request, content)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn planner_endpoint(base: &str) -> AnyResult<reqwest::Url> {
     let mut url = reqwest::Url::parse(base).map_err(|_| "OPENAI_BASE_URL is not a valid URL.")?;
     let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
@@ -284,6 +301,7 @@ fn planner_endpoint(base: &str) -> AnyResult<reqwest::Url> {
     Ok(url)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse(request: &Request, text: &str) -> AnyResult<Vec<Edit>> {
     let plan: Proposals =
         serde_json::from_str(text).map_err(|_| "Planner returned invalid edit JSON.")?;
@@ -603,7 +621,7 @@ fn seam_warning(audio: &Audio, seam: usize) -> Option<&'static str> {
         .then_some("Abrupt change near the join; listen before accepting.")
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

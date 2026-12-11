@@ -1,7 +1,9 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::codec;
 use crate::{
     agent,
     audio::{Audio, Join, Plan},
-    codec::{self, Codec, TokenTrack},
+    codec::{Codec, TokenTrack},
     edit::{Cut, Kind, Suggestion, Word},
     playback::{self, Transport},
     session::{Decision, Session},
@@ -12,10 +14,15 @@ use eframe::egui::{
 };
 use std::{
     collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
     fs::{File, OpenOptions},
     io::Write,
-    sync::{Arc, Mutex, mpsc},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::mpsc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const BG: Color32 = Color32::from_rgb(20, 20, 29);
@@ -28,10 +35,12 @@ const MINT: Color32 = Color32::from_rgb(128, 235, 194);
 const GHOST: Color32 = Color32::from_rgb(64, 51, 92);
 
 struct ReviewedEdit {
+    #[cfg(not(target_arch = "wasm32"))]
     codec: Codec,
     edit: agent::Edit,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn clear_stale_agent_edits(
     codec: Codec,
     suggestions: &[Suggestion],
@@ -121,24 +130,31 @@ pub struct Editor {
     selection: Option<(usize, usize)>,
     peaks: Vec<f32>,
     cache: Vec<Arc<Join>>,
+    #[cfg(not(target_arch = "wasm32"))]
     prepare: mpsc::Sender<Vec<Cut>>,
+    #[cfg(not(target_arch = "wasm32"))]
     prepared: mpsc::Receiver<Vec<Arc<Join>>>,
     codec: Codec,
+    #[cfg(not(target_arch = "wasm32"))]
     codec_worker: codec::Worker,
     codec_track: Option<Arc<TokenTrack>>,
+    #[cfg(not(target_arch = "wasm32"))]
     codec_revision: u64,
     codec_busy: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     pending_audition: Option<Cut>,
     token_anchor: Option<f64>,
     token_selection: Option<(usize, usize)>,
     prompt: Option<String>,
     focus_prompt: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     edit_revision: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     agent_job: Option<(u64, mpsc::Receiver<Result<agent::Review, String>>)>,
     agent_edits: BTreeMap<usize, ReviewedEdit>,
-    #[cfg(feature = "whisper")]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
     whisper_model: Option<std::path::PathBuf>,
-    #[cfg(feature = "fish")]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
     fish: Option<mpsc::Receiver<Result<(), String>>>,
 }
 
@@ -149,8 +165,10 @@ impl Editor {
         words: Vec<Word>,
         suggestions: Vec<Suggestion>,
         title: String,
-        bundled: bool,
-        #[cfg(feature = "whisper")] whisper_model: Option<std::path::PathBuf>,
+        #[cfg(not(target_arch = "wasm32"))] bundled: bool,
+        #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))] whisper_model: Option<
+            std::path::PathBuf,
+        >,
     ) -> Self {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
@@ -167,27 +185,34 @@ impl Editor {
             playing: false,
             stop: None,
         }));
+        #[cfg(not(target_arch = "wasm32"))]
         let (stream, status) = match playback::start(audio.clone(), transport.clone()) {
             Ok(stream) => (Some(stream), "Original audio stays untouched.".to_owned()),
             Err(error) => (None, format!("Audio output unavailable: {error}")),
         };
-        let (prepare, jobs) = mpsc::channel::<Vec<Cut>>();
-        let (results, prepared) = mpsc::channel();
-        let worker_audio = audio.clone();
-        let ctx = cc.egui_ctx.clone();
-        std::thread::spawn(move || {
-            while let Ok(request) = jobs.recv() {
-                let request = jobs.try_iter().last().unwrap_or(request);
-                let joins = request
-                    .into_iter()
-                    .flat_map(|cut| Plan::build(&worker_audio, &[cut], &[]).0)
-                    .collect();
-                if results.send(joins).is_err() {
-                    break;
+        #[cfg(target_arch = "wasm32")]
+        let (stream, status) = (None, "Original audio stays untouched.".to_owned());
+        #[cfg(not(target_arch = "wasm32"))]
+        let (prepare, prepared) = {
+            let (prepare, jobs) = mpsc::channel::<Vec<Cut>>();
+            let (results, prepared) = mpsc::channel();
+            let worker_audio = audio.clone();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                while let Ok(request) = jobs.recv() {
+                    let request = jobs.try_iter().last().unwrap_or(request);
+                    let joins = request
+                        .into_iter()
+                        .flat_map(|cut| Plan::build(&worker_audio, &[cut], &[]).0)
+                        .collect();
+                    if results.send(joins).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
                 }
-                ctx.request_repaint();
-            }
-        });
+            });
+            (prepare, prepared)
+        };
         let peaks = (0..220)
             .map(|i| {
                 let start = audio.frames.len() * i / 220;
@@ -198,6 +223,7 @@ impl Editor {
             })
             .collect();
         let session = Session::new(suggestions.len());
+        #[cfg(not(target_arch = "wasm32"))]
         let codec_worker = codec::Worker::start(audio.clone(), bundled, cc.egui_ctx.clone());
         let editor = Self {
             audio,
@@ -211,24 +237,31 @@ impl Editor {
             selection: None,
             peaks,
             cache: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             prepare,
+            #[cfg(not(target_arch = "wasm32"))]
             prepared,
             codec: Codec::Crossfade,
+            #[cfg(not(target_arch = "wasm32"))]
             codec_worker,
             codec_track: None,
+            #[cfg(not(target_arch = "wasm32"))]
             codec_revision: 0,
             codec_busy: false,
+            #[cfg(not(target_arch = "wasm32"))]
             pending_audition: None,
             token_anchor: None,
             token_selection: None,
             prompt: None,
             focus_prompt: false,
+            #[cfg(not(target_arch = "wasm32"))]
             edit_revision: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             agent_job: None,
             agent_edits: BTreeMap::new(),
-            #[cfg(feature = "whisper")]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
             whisper_model,
-            #[cfg(feature = "fish")]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
             fish: None,
         };
         editor.queue();
@@ -236,6 +269,7 @@ impl Editor {
     }
 
     fn queue(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(i) = self.session.focus {
             let cuts = self
                 .session
@@ -258,18 +292,13 @@ impl Editor {
     }
 
     fn update_plan(&mut self, audition: Option<Cut>) {
-        self.edit_revision += 1;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.edit_revision += 1;
+        }
         let cuts = self.cuts();
-        if self.codec == Codec::Crossfade {
-            let plan = Plan::build(&self.audio, &cuts, &self.cache);
-            let mut t = self.transport.lock().unwrap();
-            t.plan = plan;
-            t.decoded = None;
-            drop(t);
-            if let Some(cut) = audition {
-                self.audition(cut);
-            }
-        } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.codec != Codec::Crossfade {
             let mut t = self.transport.lock().unwrap();
             t.playing = false;
             t.decoded = None;
@@ -277,9 +306,19 @@ impl Editor {
             self.pending_audition = audition;
             self.codec_busy = true;
             self.send_codec(cuts);
+            return;
+        }
+        let plan = Plan::build(&self.audio, &cuts, &self.cache);
+        let mut t = self.transport.lock().unwrap();
+        t.plan = plan;
+        t.decoded = None;
+        drop(t);
+        if let Some(cut) = audition {
+            self.audition(cut);
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn send_codec(&mut self, cuts: Vec<Cut>) {
         self.codec_revision += 1;
         if self
@@ -297,6 +336,7 @@ impl Editor {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn choose_codec(&mut self, codec: Codec) {
         self.codec = codec;
         self.codec_track = None;
@@ -319,6 +359,7 @@ impl Editor {
         self.queue();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn clear_stale_agent_reviews(&mut self) -> bool {
         clear_stale_agent_edits(
             self.codec,
@@ -328,6 +369,7 @@ impl Editor {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn poll_codec(&mut self) {
         while let Ok((revision, event)) = self.codec_worker.results.try_recv() {
             if revision != self.codec_revision {
@@ -365,8 +407,23 @@ impl Editor {
         t.stop = None;
     }
 
-    fn toggle(&self) {
-        if self.stream.is_none() || !self.can_preview() {
+    fn playback_available(&self) -> bool {
+        cfg!(target_arch = "wasm32") || self.stream.is_some()
+    }
+
+    fn ensure_playback(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if self.stream.is_none() {
+            match playback::start(self.audio.clone(), self.transport.clone()) {
+                Ok(stream) => self.stream = Some(stream),
+                Err(error) => self.status = format!("Audio output unavailable: {error}"),
+            }
+        }
+        self.stream.is_some()
+    }
+
+    fn toggle(&mut self) {
+        if !self.can_preview() || !self.ensure_playback() {
             return;
         }
         let mut t = self.transport.lock().unwrap();
@@ -377,13 +434,15 @@ impl Editor {
         t.playing = !t.playing;
     }
 
-    fn audition(&self, cut: Cut) {
+    fn audition(&mut self, cut: Cut) {
+        let playing = self.ensure_playback();
         let mut t = self.transport.lock().unwrap();
         t.position = self.audio.at((cut.start - 1.0).max(0.0)) as f64;
         t.stop = Some(self.audio.at(cut.end + 0.65) as f64);
-        t.playing = self.stream.is_some();
+        t.playing = playing;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn log_decision(&self, action: &str, index: usize) -> crate::AnyResult<()> {
         let suggestion = self.suggestions[index];
         let cut = suggestion.cut;
@@ -429,7 +488,7 @@ impl Editor {
         } else {
             s.kind.label()
         };
-        let action = if decision == Decision::Accepted {
+        if decision == Decision::Accepted {
             self.status = format!(
                 "Applied {} • {}",
                 label.to_lowercase(),
@@ -440,12 +499,18 @@ impl Editor {
                 }
             );
             self.update_plan(Some(s.cut));
-            "accept"
         } else {
             self.status = format!("Skipped {}", label.to_lowercase());
-            "skip"
-        };
-        if let Err(e) = self.log_decision(action, index) {
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(e) = self.log_decision(
+            if decision == Decision::Accepted {
+                "accept"
+            } else {
+                "skip"
+            },
+            index,
+        ) {
             self.status
                 .push_str(&format!(" • feedback log unavailable: {e}"));
         }
@@ -457,7 +522,10 @@ impl Editor {
 
     fn undo(&mut self) {
         self.session.undo();
+        #[cfg(not(target_arch = "wasm32"))]
         let cleared = self.clear_stale_agent_reviews();
+        #[cfg(target_arch = "wasm32")]
+        let cleared = false;
         self.token_selection = None;
         self.token_anchor = None;
         self.update_plan(None);
@@ -500,6 +568,7 @@ impl Editor {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn export(&mut self) {
         let path = std::env::var_os("TAB_AUDIO_EXPORT").unwrap_or_else(|| {
             match self.codec {
@@ -525,7 +594,20 @@ impl Editor {
         };
     }
 
-    #[cfg(feature = "fish")]
+    #[cfg(target_arch = "wasm32")]
+    fn export(&mut self) {
+        let mut wav = std::io::Cursor::new(Vec::new());
+        let result = Plan::build(&self.audio, &self.cuts(), &self.cache)
+            .write(&self.audio, &mut wav)
+            .map_err(|error| error.to_string())
+            .and_then(|()| crate::web::download_wav(wav.get_ref()));
+        self.status = match result {
+            Ok(()) => "Downloaded tab-audio-edited.wav".into(),
+            Err(error) => format!("Export failed: {error}"),
+        };
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
     fn fish_infill(&mut self, ctx: &Context, cut: Cut) {
         let (send, receive) = mpsc::channel();
         self.fish = Some(receive);
@@ -577,7 +659,7 @@ impl Editor {
                 Shortcut::Play => self.toggle(),
                 Shortcut::Delete => self.manual(),
                 Shortcut::Agent => {
-                    if self.agent_job.is_none() {
+                    if !self.agent_busy() {
                         self.prompt = Some(String::new());
                         self.focus_prompt = true;
                         break;
@@ -587,7 +669,14 @@ impl Editor {
         }
     }
 
-    fn submit_agent(&mut self, ctx: &Context) {
+    fn agent_busy(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return false;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.agent_job.is_some()
+    }
+
+    fn submit_agent(&mut self, #[cfg(not(target_arch = "wasm32"))] ctx: &Context) {
         let goal = self.prompt.take().unwrap_or_default();
         let (scope, selection) = self
             .selection
@@ -604,19 +693,25 @@ impl Editor {
             applied: self.cuts(),
             codec: self.codec,
             track: self.codec_track.clone(),
-            #[cfg(feature = "whisper")]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
             whisper_model: self.whisper_model.clone(),
         };
-        let (send, receive) = mpsc::channel();
-        self.agent_job = Some((self.edit_revision, receive));
-        let ctx = ctx.clone();
-        self.status = "Agent is planning and checking joins…".into();
-        std::thread::spawn(move || {
-            let _ = send.send(agent::run(request).map_err(|error| error.to_string()));
-            ctx.request_repaint();
-        });
+        #[cfg(target_arch = "wasm32")]
+        self.apply_review(agent::run(request).map_err(|error| error.to_string()));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (send, receive) = mpsc::channel();
+            self.agent_job = Some((self.edit_revision, receive));
+            let ctx = ctx.clone();
+            self.status = "Agent is planning and checking joins…".into();
+            std::thread::spawn(move || {
+                let _ = send.send(agent::run(request).map_err(|error| error.to_string()));
+                ctx.request_repaint();
+            });
+        }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn poll_agent(&mut self) {
         let Some((revision, receiver)) = &self.agent_job else {
             return;
@@ -632,6 +727,10 @@ impl Editor {
             self.status = "Edit or engine changed; open the agent again to replan.".into();
             return;
         }
+        self.apply_review(result);
+    }
+
+    fn apply_review(&mut self, result: Result<agent::Review, String>) {
         let review = match result {
             Ok(review) => review,
             Err(error) => {
@@ -667,6 +766,7 @@ impl Editor {
             self.agent_edits.insert(
                 index,
                 ReviewedEdit {
+                    #[cfg(not(target_arch = "wasm32"))]
                     codec: self.codec,
                     edit,
                 },
@@ -691,7 +791,7 @@ impl Editor {
     }
 
     fn agent_prompt(&mut self, ui: &mut Ui) {
-        if self.agent_job.is_some() {
+        if self.agent_busy() {
             ui.label(caption("AGENT / PLANNING AND CHECKING JOINS…", VIOLET));
             ui.add_space(12.0);
         } else if let Some(goal) = &mut self.prompt {
@@ -729,7 +829,10 @@ impl Editor {
             }).small().color(MUTED));
             ui.add_space(12.0);
             if submit {
-                self.submit_agent(ui.ctx());
+                self.submit_agent(
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ui.ctx(),
+                );
             }
         }
     }
@@ -744,6 +847,7 @@ impl Editor {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn codec_strip(&mut self, ui: &mut Ui, position: f64) {
         let mut selected = self.codec;
         ui.horizontal(|ui| {
@@ -1193,7 +1297,7 @@ impl Editor {
                 {
                     self.decide(Decision::Skipped);
                 }
-                #[cfg(feature = "fish")]
+                #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
                 if s.kind == Kind::Retake
                     && std::env::var_os("FISH_API_KEY").is_some()
                     && ui
@@ -1251,12 +1355,15 @@ impl Editor {
 
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        if let Some(joins) = self.prepared.try_iter().last() {
-            self.cache = joins;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(joins) = self.prepared.try_iter().last() {
+                self.cache = joins;
+            }
+            self.poll_codec();
+            self.poll_agent();
         }
-        self.poll_codec();
-        self.poll_agent();
-        #[cfg(feature = "fish")]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
         if let Some(result) = self.fish.as_ref().and_then(|job| job.try_recv().ok()) {
             self.status = match result {
                 Ok(()) => "Exported Fish infill to tab-audio-infill.wav".to_owned(),
@@ -1308,7 +1415,7 @@ impl eframe::App for Editor {
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                self.stream.is_some() && self.can_preview(),
+                                self.playback_available() && self.can_preview(),
                                 egui::Button::new(if playing { "Pause" } else { "Play" }),
                             )
                             .clicked()
@@ -1341,8 +1448,11 @@ impl eframe::App for Editor {
                     });
                     ui.add_space(8.0);
                     self.waveform(ui, position);
-                    ui.add_space(11.0);
-                    self.codec_strip(ui, position);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        ui.add_space(11.0);
+                        self.codec_strip(ui, position);
+                    }
                 });
                 ui.add_space(15.0);
                 let bottom = ui.available_height() - 34.0;
@@ -1408,7 +1518,7 @@ fn clock(seconds: f64) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

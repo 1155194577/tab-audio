@@ -1,7 +1,6 @@
 use crate::edit::Cut;
 use std::{
     io::{Cursor, Read, Seek},
-    path::Path,
     sync::Arc,
 };
 
@@ -18,7 +17,8 @@ impl Audio {
         Self::read(Cursor::new(include_bytes!("../samples/demo.wav")))
     }
 
-    pub fn read_wav(path: &Path) -> Result<Self, hound::Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_wav(path: &std::path::Path) -> Result<Self, hound::Error> {
         Self::read(std::fs::File::open(path)?)
     }
 
@@ -60,6 +60,7 @@ impl Audio {
         self.time(self.frames.len())
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub fn mono_at(&self, rate: u32) -> Vec<f32> {
         let step = self.rate as f64 / rate as f64;
         let len = (self.frames.len() as f64 / step) as usize;
@@ -81,6 +82,7 @@ impl Audio {
             .collect()
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     fn downsample_mono(&self, step: f64, len: usize) -> Vec<f32> {
         use std::f64::consts::PI;
 
@@ -118,6 +120,7 @@ impl Audio {
             .collect()
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub fn mono(samples: Vec<f32>, rate: u32) -> Self {
         Self {
             frames: samples.into_iter().map(|x| [x; 2]).collect(),
