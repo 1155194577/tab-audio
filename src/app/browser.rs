@@ -30,11 +30,11 @@ impl BrowserEditor {
 
     pub fn snapshot(&mut self) -> String {
         let e = &mut self.editor;
-        e.refresh_suggestion();
-        e.advance_suggestion(Editor::suggestion_time(&self.ctx), &self.ctx);
         if !matches!(e.save.state, save::State::Saving(_)) {
             e.poll_source(&self.ctx);
         }
+        e.refresh_suggestion();
+        e.advance_suggestion(Editor::suggestion_time(&self.ctx), &self.ctx);
         let (source, source_message) = match &e.source_input {
             AudioInput::Idle => ("idle", None),
             AudioInput::Recording(_) => ("recording", None),
@@ -123,6 +123,7 @@ impl BrowserEditor {
             "waveformCuts": waveform_cuts, "pendingWords": pending_words, "draft": draft,
             "canEditTranscript": !e.words.is_empty() || !e.transcript_words.is_empty(),
             "suggestions": suggestions, "focus": e.inline_suggestion(), "queued": e.session.focus,
+            "suggestionWaiting": e.suggestion_idle_until.is_some(),
             "snoozed": e.suggestion_snoozed_until.is_some(), "collapsed": e.suggestion_collapsed,
             "feedbackOpen": e.suggestion_feedback.is_some(),
             "selection": e.cursor.selection(),
@@ -203,6 +204,12 @@ impl BrowserEditor {
             e.cursor
                 .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
         }
+        if matches!(
+            action,
+            "applyTyping" | "skipTyping" | "undo" | "redo" | "delete" | "backspace" | "cut"
+        ) {
+            e.watch_caret_suggestion(&self.ctx);
+        }
     }
 
     pub fn type_text(&mut self, text: String) {
@@ -226,11 +233,18 @@ impl BrowserEditor {
 
     pub fn seek(&mut self, time: f64) {
         self.editor.seek_playhead(time);
+        self.editor.watch_suggestion(None, false, &self.ctx);
     }
 
     pub fn set_dragging(&mut self, dragging: bool) {
         self.dragging = dragging;
         self.editor.drag_selecting = dragging;
+    }
+
+    pub fn hover_suggestion(&mut self, index: Option<usize>) {
+        let e = &mut self.editor;
+        let spot = index.filter(|&i| i < e.transcript_words.len() && e.typing.is_none());
+        e.watch_suggestion(spot, false, &self.ctx);
     }
 
     pub fn place_word(&mut self, index: usize, after: bool, extend: bool, preview: bool) {
@@ -242,6 +256,11 @@ impl BrowserEditor {
         e.token_selection = None;
         e.cursor
             .place_with_affinity(index + usize::from(after), extend, after);
+        if extend {
+            e.watch_suggestion(None, false, &self.ctx);
+        } else {
+            e.watch_caret_suggestion(&self.ctx);
+        }
         if preview && !extend {
             e.preview_clicked_word(index);
         } else {
@@ -270,6 +289,7 @@ impl BrowserEditor {
             })
             .collect();
         e.move_caret(key, extend, jump);
+        e.watch_caret_suggestion(&self.ctx);
     }
 
     pub fn focus_suggestion(&mut self, index: usize) {

@@ -49,6 +49,7 @@ const REMOVAL_BG: Color32 = Color32::from_rgb(94, 49, 54);
 const REPLACEMENT_BG: Color32 = Color32::from_rgb(36, 67, 57);
 const ACTION_BLUE: Color32 = Color32::from_rgb(61, 165, 216);
 const SUGGESTION_DELAY: Duration = Duration::from_millis(450);
+const SUGGESTION_IDLE: Duration = Duration::from_secs(1);
 const SUGGESTION_SNOOZE: Duration = Duration::from_secs(300);
 const COMPLETION_DELAY: Duration = Duration::from_millis(300);
 const WAVEFORM_BUCKETS: usize = 220;
@@ -449,6 +450,9 @@ pub struct Editor {
     suggestions: Vec<Suggestion>,
     session: Session,
     suggestion_after: Option<f64>,
+    suggestion_spot: Option<usize>,
+    suggestion_idle_until: Option<f64>,
+    suggestion_ready: bool,
     suggestion_visible: Option<usize>,
     jump_suggestion: Option<usize>,
     suggestion_snoozed_until: Option<f64>,
@@ -628,6 +632,9 @@ impl Editor {
             suggestions,
             session,
             suggestion_after: None,
+            suggestion_spot: None,
+            suggestion_idle_until: None,
+            suggestion_ready: false,
             suggestion_visible: None,
             jump_suggestion: None,
             suggestion_snoozed_until: None,
@@ -862,6 +869,10 @@ impl Editor {
     }
 
     fn stage_typing(&mut self, visible: std::ops::Range<usize>, trailing: bool, text: String) {
+        self.suggestion_spot = None;
+        self.suggestion_idle_until = None;
+        self.suggestion_ready = false;
+        self.suggestion_menu = None;
         let mut sources = self.transcript_sources[visible.clone()]
             .iter()
             .flatten()
@@ -1006,16 +1017,45 @@ impl Editor {
     }
 
     fn refresh_suggestion(&mut self) {
+        let was_ready = self.suggestion_ready;
+        let previous = self.session.focus;
         self.refresh_reviews();
         self.keep_review_focus();
+        if was_ready && previous != self.session.focus {
+            self.suggestion_ready = false;
+        }
     }
 
     fn inline_suggestion(&self) -> Option<usize> {
         self.session.focus.filter(|_| {
-            self.suggestion_after.is_none()
+            self.suggestion_ready
+                && self.suggestion_after.is_none()
                 && self.suggestion_snoozed_until.is_none()
                 && self.typing.is_none()
         })
+    }
+
+    fn watch_suggestion(&mut self, spot: Option<usize>, restart: bool, ctx: &Context) {
+        if !restart && self.suggestion_spot == spot {
+            return;
+        }
+        self.suggestion_spot = spot;
+        self.suggestion_ready = false;
+        self.suggestion_menu = None;
+        self.suggestion_idle_until =
+            spot.map(|_| Self::suggestion_time(ctx) + SUGGESTION_IDLE.as_secs_f64());
+        if spot.is_some() {
+            ctx.request_repaint_after(SUGGESTION_IDLE);
+        }
+    }
+
+    fn watch_caret_suggestion(&mut self, ctx: &Context) {
+        let spot = self
+            .cursor
+            .target(self.transcript_words.len())
+            .filter(|_| self.cursor.selection().is_none())
+            .map(|word| word.index);
+        self.watch_suggestion(spot, true, ctx);
     }
 
     fn delay_suggestion(&mut self, ctx: &Context) {
@@ -1046,6 +1086,30 @@ impl Editor {
                 self.suggestion_after = None;
             } else {
                 ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+            }
+        }
+        if let Some(until) = self.suggestion_idle_until {
+            if now < until {
+                ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+            } else if self.suggestion_after.is_none()
+                && self.suggestion_snoozed_until.is_none()
+                && self.typing.is_none()
+            {
+                self.suggestion_idle_until = None;
+                if let Some(spot) = self.suggestion_spot {
+                    self.session.focus = self
+                        .pending_reviews
+                        .iter()
+                        .copied()
+                        .filter_map(|index| {
+                            self.suggestion_anchor(self.suggestions[index])
+                                .map(|anchor| (index, anchor.abs_diff(spot)))
+                        })
+                        .min_by_key(|&(_, distance)| distance)
+                        .map(|(index, _)| index);
+                    self.suggestion_ready = self.session.focus.is_some();
+                    self.queue();
+                }
             }
         }
     }
@@ -1781,6 +1845,12 @@ impl Editor {
         self.token_anchor = None;
         self.refresh_reviews();
         self.next_review(index);
+        let spot = self
+            .cursor
+            .target(self.transcript_words.len())
+            .map(|word| word.index)
+            .or(self.suggestion_spot);
+        self.watch_suggestion(spot, true, ctx);
         self.queue();
     }
 
@@ -2268,6 +2338,7 @@ impl Editor {
         self.refresh_after_manual();
         if self.session.focus != previous {
             self.delay_suggestion(ctx);
+            self.watch_caret_suggestion(ctx);
         }
     }
 
@@ -2378,6 +2449,7 @@ impl Editor {
                     typing.text.push_str(&suffix);
                 }
                 self.decide(decision, ctx);
+                self.watch_caret_suggestion(ctx);
             }
             if save {
                 self.request_save(ctx);
@@ -2451,16 +2523,19 @@ impl Editor {
                 Shortcut::Skip => {
                     self.suggestion_menu = None;
                     if self.rewrite_scope.take().is_none() {
-                        self.decide(Decision::Skipped, ctx);
+                        self.suggestion_action(SuggestionAction::Reject, ctx);
                     }
                 }
-                Shortcut::Undo => self.history(false),
-                Shortcut::Redo => self.history(true),
+                Shortcut::Undo | Shortcut::Redo => {
+                    self.history(matches!(action, Shortcut::Redo));
+                    self.watch_caret_suggestion(ctx);
+                }
                 Shortcut::Play => self.toggle(),
                 Shortcut::Delete => self.manual(false, false, ctx),
                 Shortcut::Backspace => self.manual(true, false, ctx),
                 Shortcut::SelectAll => {
                     self.select_all();
+                    self.watch_suggestion(None, false, ctx);
                 }
                 Shortcut::Copy => self.copy_selection(ctx),
                 Shortcut::Cut => {
@@ -2470,7 +2545,10 @@ impl Editor {
                     }
                 }
                 Shortcut::Save => self.request_save(ctx),
-                Shortcut::Move(key, extend, jump) => self.move_caret(key, extend, jump),
+                Shortcut::Move(key, extend, jump) => {
+                    self.move_caret(key, extend, jump);
+                    self.watch_caret_suggestion(ctx);
+                }
                 Shortcut::Agent => {
                     if !self.agent_busy() {
                         self.prompt = Some(String::new());
@@ -3222,6 +3300,17 @@ impl Editor {
         let mut last = None;
         let mut click = None;
         let mut drag_start = None;
+        let mut hover = None;
+        let moved = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerGone
+                )
+            })
+        });
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let mut over_controls = false;
         let active = active_index.map(|i| {
             let mut s = self.suggestions[i];
             s.cut = self.display_cut(s.cut);
@@ -3380,6 +3469,14 @@ impl Editor {
                                             )
                                             .on_hover_cursor(egui::CursorIcon::Text);
                                         word_rects.push((i, response.rect));
+                                        if ui.is_rect_visible(response.rect)
+                                            && pointer.is_some_and(|pos| {
+                                                ui.clip_rect().contains(pos)
+                                                    && response.rect.contains(pos)
+                                            })
+                                        {
+                                            hover = Some(i);
+                                        }
                                         if pending {
                                             response.clone().on_hover_text(
                                                 "Pending infill · omitted from WAV export",
@@ -3456,6 +3553,7 @@ impl Editor {
                         vec2(38.0, 22.0),
                     );
                     if ui.is_rect_visible(hint) {
+                        over_controls |= pointer.is_some_and(|pos| hint.contains(pos));
                         action = self.suggestion_badge(ui, hint, index);
                     }
                 }
@@ -3507,6 +3605,16 @@ impl Editor {
             });
         self.typing = typing;
         self.word_rects = word_rects;
+        if moved
+            && action.is_none()
+            && !over_controls
+            && self.suggestion_menu.is_none()
+            && self.typing.is_none()
+            && self.prompt.is_none()
+            && self.cursor.selection().is_none()
+        {
+            self.watch_suggestion(hover, false, ui.ctx());
+        }
         if let Some(action) = action {
             self.suggestion_action(action, ui.ctx());
         }
@@ -3525,6 +3633,7 @@ impl Editor {
         if let Some(start) = drag_start {
             self.transport.lock().unwrap().scrub = None;
             self.cursor.place(start, shift);
+            self.watch_suggestion(None, false, ui.ctx());
             self.drag_selecting = true;
             self.token_selection = None;
             self.token_anchor = None;
@@ -3547,6 +3656,9 @@ impl Editor {
             self.token_selection = None;
             self.cursor
                 .place_with_affinity(i + usize::from(after), shift, after);
+            if !shift {
+                self.watch_caret_suggestion(ui.ctx());
+            }
             ui.ctx().request_repaint();
             if shift {
                 self.transport.lock().unwrap().scrub = None;
@@ -3640,7 +3752,7 @@ impl Editor {
                     self.suggestion_action(SuggestionAction::Resume, ui.ctx());
                 }
             } else if pending > 0 {
-                ui.label(RichText::new("Preparing next suggestion…").color(MUTED));
+                ui.label(RichText::new("Pause over the transcript for a suggestion.").color(MUTED));
             } else {
                 ui.label(
                     RichText::new("Queue complete")
@@ -4074,6 +4186,7 @@ mod tests {
         assert_eq!(editor.pending_reviews, [2, 1, 3]);
         assert_eq!(editor.session.focus, Some(2));
         editor.advance_suggestion(SUGGESTION_DELAY.as_secs_f64(), &ctx);
+        editor.suggestion_ready = true;
         editor.previous_suggestion();
         assert_eq!(editor.session.focus, Some(3));
         editor.history(false);
@@ -4370,23 +4483,44 @@ mod tests {
         editor.session = Session::new(editor.suggestions.len());
         editor.detector_proposals = vec![0; editor.suggestions.len()];
         let ctx = Context::default();
+        editor.refresh_suggestion();
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.watch_suggestion(Some(2), false, &ctx);
+        editor.advance_suggestion(0.9, &ctx);
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.advance_suggestion(1.0, &ctx);
+        assert_eq!(editor.inline_suggestion(), Some(2));
+        editor.watch_suggestion(None, false, &ctx);
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.cursor.place(0, false);
+        editor.watch_caret_suggestion(&ctx);
+        editor.advance_suggestion(1.0, &ctx);
         assert_eq!(editor.inline_suggestion(), Some(0));
-
-        editor.decide(Decision::Accepted, &ctx);
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
+        editor.suggestion_visible = Some(0);
+        editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
         let next = editor.session.focus.unwrap();
-        let last = if next == 1 { 2 } else { 1 };
         assert_eq!(editor.inline_suggestion(), None);
         editor.decide(Decision::Accepted, &ctx);
         assert_eq!(editor.session.decisions[next], Decision::Pending);
 
         editor.advance_suggestion(SUGGESTION_DELAY.as_secs_f64(), &ctx);
-        assert_eq!(editor.inline_suggestion(), Some(next));
-        editor.manual_cut(editor.suggestions[next].cut, Source::ManualTranscript, &ctx);
-        assert_eq!(editor.session.focus, Some(last));
         assert_eq!(editor.inline_suggestion(), None);
+        editor.advance_suggestion(1.0, &ctx);
+        let near = editor.inline_suggestion().unwrap();
+        editor.manual_cut(editor.suggestions[near].cut, Source::ManualTranscript, &ctx);
+        assert_eq!(editor.inline_suggestion(), None);
+        editor.advance_suggestion(1.0, &ctx);
+        assert!(
+            editor
+                .inline_suggestion()
+                .is_some_and(|index| index != near)
+        );
         editor.history(false);
         editor.previous_suggestion();
-        assert_eq!(editor.inline_suggestion(), Some(next));
+        assert_eq!(editor.inline_suggestion(), Some(near));
+        editor.begin_typing("new".into());
+        assert_eq!(editor.inline_suggestion(), None);
     }
 
     #[test]
@@ -4536,6 +4670,8 @@ mod tests {
         editor.begin_typing("draft".into());
         editor.decide(Decision::Accepted, &ctx);
         editor.history(false);
+        editor.watch_suggestion(Some(2), true, &ctx);
+        editor.advance_suggestion(1.0, &ctx);
         assert_eq!(editor.inline_suggestion(), Some(0));
         editor.history(true);
         assert_eq!(editor.session.typing[0], Decision::Accepted);
@@ -4558,6 +4694,7 @@ mod tests {
         editor.session = Session::new(1);
         editor.detector_proposals.push(0);
         let ctx = Context::default();
+        editor.suggestion_ready = true;
         editor.token_anchor = Some(0.25);
         editor.token_selection = Some((1, 3));
         editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
@@ -4615,10 +4752,12 @@ mod tests {
         });
         editor.session = Session::new(1);
         editor.detector_proposals.push(9);
+        editor.suggestion_ready = true;
         editor.suggestion_action(SuggestionAction::Feedback, &ctx);
         editor.decide_suggestion(Decision::Accepted, &ctx);
         editor.history(false);
         editor.detector_proposals[0] = 10;
+        editor.suggestion_ready = true;
         editor.suggestion_action(SuggestionAction::Feedback, &ctx);
         assert_eq!(editor.suggestion_feedback.as_ref().unwrap().proposal_id, 9);
     }
@@ -4644,6 +4783,7 @@ mod tests {
         });
         editor.refresh_suggestion();
         assert_eq!(editor.suggestion_anchor(pause), Some(1));
+        editor.suggestion_ready = true;
         editor.suggestion_action(SuggestionAction::GoToOrAccept, &ctx);
         assert_eq!(editor.cursor.caret, 1);
         assert_eq!(editor.session.decisions[0], Decision::Pending);

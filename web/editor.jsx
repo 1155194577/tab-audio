@@ -83,10 +83,11 @@ export function Transport({ session, transport, onSeek, onCommand }) {
 }
 
 export function Transcript({ session, transport, root, onPlaceWord, onDragState, onCommand, onAgent, onType, onDecideTyping,
-  completion, modify, onModifyChange, onModifyClose, onModifySubmit, onRewrite, mac, onSuggestion }) {
+  completion, modify, onModifyChange, onModifyClose, onModifySubmit, onRewrite, mac, onSuggestion, onHoverSuggestion }) {
   const { words, removed, cutWords, pendingWords, draft, selection, suggestions, focus, queued, snoozed, collapsed, canEditTranscript } = session;
   const { auditioning, caret, playingWord, position } = transport;
   const pointer = useRef(null);
+  const hoveredWord = useRef(null);
   const typingInput = useRef(null);
   const composing = useRef(false);
   const draftInput = useRef(null);
@@ -219,7 +220,18 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
   };
   const pointerMove = (event) => {
     const start = pointer.current;
-    if (!start || start.id !== event.pointerId) return;
+    if (!start) {
+      if (event.pointerType !== "touch" && !draft && !modify && !selection && !suggestionMenu &&
+          !event.target.closest("[data-suggestion-controls]")) {
+        const index = atWord(event.target, event.clientX)?.index ?? null;
+        if (hoveredWord.current !== index) {
+          hoveredWord.current = index;
+          onHoverSuggestion(index);
+        }
+      }
+      return;
+    }
+    if (start.id !== event.pointerId) return;
     if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < (start.touch ? 8 : 4)) return;
     if (start.touch) {
       start.moved = true;
@@ -289,6 +301,10 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
             }
           }}
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
+          onPointerLeave={(event) => {
+            hoveredWord.current = null;
+            if (!suggestionMenu && !event.relatedTarget?.closest?.("[data-suggestion-controls]")) onHoverSuggestion(null);
+          }}
           onPointerCancel={endPointer} onLostPointerCapture={endPointer}
           sx={{
             minHeight: { xs: 120, sm: 220 }, maxHeight: { xs: 420, lg: 430 }, overflow: "auto",
@@ -331,7 +347,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
                 return (
                   <Box component="div" key={index} sx={{ display: "contents" }}>
                     {modifyIndex === index && modifyField}
-                    {current?.anchor === index && <Box component="span" sx={{ display: "inline-block", mr: 0.5 }}>
+                    {current?.anchor === index && <Box component="span" data-suggestion-controls sx={{ display: "inline-block", mr: 0.5 }}>
                       <Tooltip title={snoozed ? "Resume suggestions" : "Inline Suggestion (Tab)"}>
                         <Button size="small" aria-label={snoozed ? "Resume suggestions" : "Inline suggestion"}
                           onClick={(event) => snoozed ? onSuggestion("resume") : setSuggestionMenu(event.currentTarget)}
@@ -416,7 +432,7 @@ export function Suggestions({ session, onCommand, mac }) {
   const current = suggestions[focus];
   return (
     <Stack component="aside" spacing={2}>
-      <Card component="section" aria-labelledby="queue-title">
+      <Card component="section" aria-labelledby="queue-title" data-suggestion-controls>
         <CardContent sx={{ p: 2.5 }}>
           <Stack direction="row" spacing={1} sx={{ justifyContent: "space-between", alignItems: "center" }}>
             <Typography id="queue-title" variant="overline" color="primary.main">Suggestion queue</Typography>
@@ -437,7 +453,7 @@ export function Suggestions({ session, onCommand, mac }) {
               <Button variant="text" fullWidth onClick={() => onCommand("previous")}>Previous · Shift + Tab</Button>
             </Stack>
           ) : snoozed ? <Button onClick={() => onCommand("resume")}>Snoozed · Resume suggestions</Button>
-            : queued != null ? <Typography color="text.secondary">Preparing next suggestion…</Typography> : (
+            : queued != null ? <Typography color="text.secondary">Pause over the transcript for a suggestion.</Typography> : (
             <Stack spacing={1}>
               <CheckCircleOutlinedIcon color="success" />
               <Typography variant="h2">Queue complete</Typography>

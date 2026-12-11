@@ -87,7 +87,7 @@ function App({ engine, startupError }) {
     return () => clearInterval(timer);
   }, [refresh, session?.source]);
   useEffect(() => {
-    if (session?.queued == null || session.focus != null || session.draft) return;
+    if ((!session?.suggestionWaiting && !session?.snoozed) || session.focus != null || session.draft) return;
     const timer = setTimeout(refresh, session.snoozed ? 1000 : 100);
     return () => clearTimeout(timer);
   }, [refresh, session]);
@@ -111,6 +111,10 @@ function App({ engine, startupError }) {
   const canEditTranscript = session?.canEditTranscript;
   const typeText = useCallback((value) => {
     engine.type_text(value);
+    refresh();
+  }, [engine, refresh]);
+  const hoverSuggestion = useCallback((index) => {
+    engine.hover_suggestion(index);
     refresh();
   }, [engine, refresh]);
   const decideTyping = useCallback((action) => {
@@ -304,7 +308,7 @@ function App({ engine, startupError }) {
           }} />
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) 300px" }, gap: 2.5, alignItems: "start" }}>
             <Transcript session={session} transport={playback} root={transcript}
-              onType={typeText} onDecideTyping={decideTyping}
+              onType={typeText} onDecideTyping={decideTyping} onHoverSuggestion={hoverSuggestion}
               completion={(value) => engine.completion(value)}
               modify={modify} onModifyChange={(goal) => setModify((draft) => draft && { ...draft, goal })}
               onModifyClose={() => setModify(null)} onModifySubmit={() => {
