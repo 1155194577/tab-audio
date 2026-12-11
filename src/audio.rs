@@ -1,15 +1,10 @@
 use crate::edit::Cut;
 use std::{
     io::{Cursor, Read, Seek},
-    ops::Range,
     sync::Arc,
 };
 
 pub type Frame = [f32; 2];
-
-pub fn preview_window(end: usize, rate: u32) -> Range<usize> {
-    end.saturating_sub(rate as usize + rate as usize / 2)..end
-}
 
 pub struct Audio {
     pub frames: Vec<Frame>,
@@ -210,29 +205,6 @@ impl Plan {
             .map_or(caret, |join| caret.max(join.end + join.blend.len()))
     }
 
-    pub fn preview(&self, audio: &Audio, caret: usize) -> (usize, usize) {
-        let mut removed = 0;
-        let mut center = caret.min(audio.frames.len());
-        for join in &self.0 {
-            let resume = join.end + join.blend.len();
-            if caret >= resume {
-                center -= resume - join.start;
-            } else if caret >= join.start {
-                center = join.start - removed;
-            }
-            removed += resume - join.start;
-        }
-        let window = preview_window(center, audio.rate);
-        let mut start = window.start;
-        for join in &self.0 {
-            if start < join.start {
-                break;
-            }
-            start += join.end + join.blend.len() - join.start;
-        }
-        (start, window.len())
-    }
-
     fn join_ranges(audio: &Audio, cuts: &[Cut]) -> Vec<(usize, usize, usize)> {
         let mut ranges: Vec<_> = cuts
             .iter()
@@ -375,43 +347,6 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn caret_preview_crosses_cuts_in_edited_time() {
-        let audio = Audio::mono(vec![0.0; 8_000], 1_000);
-        let plan = Plan::build(
-            &audio,
-            &[
-                Cut {
-                    start: 1.0,
-                    end: 2.0,
-                },
-                Cut {
-                    start: 2.3,
-                    end: 5.0,
-                },
-            ],
-            &[],
-        );
-        assert_eq!(plan.preview(&audio, 1_500), (0, 1_000));
-        assert_eq!(plan.preview(&audio, 2_108), (0, 1_100));
-        assert_eq!(plan.preview(&audio, 3_000), (0, 1_292));
-        assert_eq!(plan.preview(&audio, 5_508), (292, 1_500));
-        assert_eq!(plan.preview(&audio, 8_000), (6_500, 1_500));
-        assert_eq!(
-            Plan::build(
-                &audio,
-                &[Cut {
-                    start: 0.0,
-                    end: 8.0
-                }],
-                &[]
-            )
-            .preview(&audio, 300)
-            .1,
-            0
-        );
-    }
 
     #[test]
     fn energy_speech_handles_excerpts_shorter_than_the_trim() {

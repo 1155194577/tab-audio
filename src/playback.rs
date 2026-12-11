@@ -1,6 +1,7 @@
 use crate::{
     audio::{Audio, Frame, Plan},
     codec::DecodedTake,
+    edit::Cut,
 };
 use cpal::{
     FromSample, SampleFormat, SizedSample,
@@ -19,29 +20,24 @@ pub struct Transport {
 
 pub struct Scrub {
     pub position: f64,
-    remaining: f64,
+    end: f64,
 }
 
 impl Transport {
-    pub fn scrub_at(&mut self, audio: &Audio, caret: f64) {
-        if self.playing && self.stop.is_none() {
-            return;
-        }
+    pub fn scrub_word(&mut self, audio: &Audio, caret: f64, word: Option<Cut>) {
         self.playing = false;
         self.position = audio.at(caret) as f64;
         self.stop = None;
-        let rate = f64::from(audio.rate);
-        let (position, remaining) = if let Some(codec) = &self.decoded {
-            let (start, duration) = codec.preview(caret);
-            (start * rate, duration * rate)
-        } else {
-            let (start, frames) = self.plan.preview(audio, self.position as usize);
-            self.position = self.plan.after_blend(self.position as usize) as f64;
-            (start as f64, frames as f64)
-        };
-        self.scrub = (remaining > 0.0).then_some(Scrub {
-            position,
-            remaining,
+        self.scrub = word.and_then(|word| {
+            let mut start = audio.at(word.start);
+            if self.decoded.is_none() {
+                start = self.plan.after_blend(start);
+            }
+            let end = audio.at(word.end);
+            (start < end).then_some(Scrub {
+                position: start as f64,
+                end: end as f64,
+            })
         });
     }
 
@@ -74,11 +70,10 @@ impl Transport {
     fn next_frame(&mut self, audio: &Audio, step: f64) -> Frame {
         if let Some(mut scrub) = self.scrub.take() {
             if let Some((position, frame)) = self.sample_at(audio, scrub.position)
-                && position < self.position
+                && position < scrub.end
             {
                 scrub.position = position + step;
-                scrub.remaining -= step;
-                self.scrub = (scrub.remaining > 0.0).then_some(scrub);
+                self.scrub = (scrub.position < scrub.end).then_some(scrub);
                 return frame;
             }
         } else if self.playing {
@@ -156,71 +151,53 @@ fn build<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::Cut;
-
     #[test]
-    fn scrub_restarts_and_crosses_seam_then_leaves_playhead_at_caret() {
+    fn scrub_plays_only_the_landing_word_and_parks_at_either_edge() {
         let audio = Audio::mono(
-            (0..4_000)
+            (0..400)
                 .map(|i| match i {
-                    0..1_000 => 0.25,
-                    3_508.. => -0.5,
-                    _ => 0.75,
+                    100..200 => 0.25,
+                    200..300 => 0.75,
+                    _ => -0.5,
                 })
                 .collect(),
             1_000,
         );
         let mut t = Transport {
-            plan: Plan::build(
-                &audio,
-                &[Cut {
-                    start: 1.0,
-                    end: 3.0,
-                }],
-                &[],
-            ),
+            plan: Plan::build(&audio, &[], &[]),
             decoded: None,
             position: 42.0,
-            playing: false,
+            playing: true,
             stop: None,
             scrub: None,
         };
-        t.scrub_at(&audio, 3.9);
+        let first = Cut {
+            start: 0.1,
+            end: 0.2,
+        };
+        let second = Cut {
+            start: 0.2,
+            end: 0.3,
+        };
+        t.scrub_word(&audio, first.end, Some(first));
         assert_eq!(t.next_frame(&audio, 1.0), [0.25; 2]);
-        for _ in 0..1_000 {
-            t.next_frame(&audio, 1.0);
-        }
-        t.scrub_at(&audio, 3.508);
-        let frames: Vec<_> = (0..1_500).map(|_| t.next_frame(&audio, 1.0)[0]).collect();
-        assert_eq!(frames[0], 0.25);
-        assert!(frames[999] > 0.25 && frames[999] < 0.75);
-        assert_eq!(frames[1_000], 0.75);
-        assert_eq!(frames[1_499], 0.75);
-        assert!(t.scrub.is_none());
-        assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
-        assert_eq!(t.position, 3_508.0);
-        t.playing = true;
-        assert_eq!(t.next_frame(&audio, 1.0), [-0.5; 2]);
-
-        t.playing = false;
-        t.scrub_at(&audio, 2.0);
-        let frames: Vec<_> = (0..1_000).map(|_| t.next_frame(&audio, 1.0)[0]).collect();
-        assert_eq!(frames[0], 0.25);
-        assert!(frames[999] > 0.25 && frames[999] < 0.75);
-        assert!(t.scrub.is_none());
-        assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
-        assert_eq!(t.position, 2_000.0);
-
-        for caret in [3.0, 3.004] {
-            t.scrub_at(&audio, caret);
-            for _ in 0..1_000 {
-                t.next_frame(&audio, 1.0);
+        for caret in [second.start, second.end] {
+            t.scrub_word(&audio, caret, Some(second));
+            for _ in 0..100 {
+                assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
             }
             assert!(t.scrub.is_none());
-            assert_eq!(t.position, 3_008.0);
+            assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
+            assert_eq!(t.position, audio.at(caret) as f64);
         }
-        t.playing = true;
+        t.scrub_word(&audio, first.start, Some(first));
+        t.scrub_word(&audio, second.start, None);
+        assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
+        assert_eq!(t.position, 200.0);
+
+        t.plan = Plan::build(&audio, &[first], &[]);
+        t.scrub_word(&audio, second.end, Some(second));
         assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
-        assert_eq!(t.position, 3_009.0);
+        assert_eq!(t.scrub.as_ref().unwrap().position, 209.0);
     }
 }
