@@ -19,18 +19,7 @@ const reverseBits = Array.from({ length: fftSize }, (_, i) => {
 const cos = Float32Array.from({ length: fftSize / 2 }, (_, i) => Math.cos(-2 * Math.PI * i / fftSize));
 const sin = Float32Array.from({ length: fftSize / 2 }, (_, i) => Math.sin(-2 * Math.PI * i / fftSize));
 
-function skipEdgeNoise(levels, peak, fromEnd) {
-  const levelAt = (i) => levels[fromEnd ? levels.length - 1 - i : i];
-  if (levels.length < 10) return 0;
-  const edge = Array.from({ length: 5 }, (_, i) => levelAt(i));
-  const noise = edge.reduce((sum, level) => sum + level, 0) / edge.length;
-  if (!(noise > 0) || noise >= peak * 0.25 || Math.max(...edge) - Math.min(...edge) > noise * 0.25) return 0;
-  let skipped = edge.length;
-  while (skipped < levels.length && levelAt(skipped) <= noise * 1.5) skipped++;
-  return skipped;
-}
-
-function mfcc(audio, hop, trimEdges = false) {
+function mfcc(audio, hop) {
   const re = new Float32Array(fftSize);
   const im = new Float32Array(fftSize);
   const power = new Float32Array(fftSize / 2 + 1);
@@ -47,10 +36,8 @@ function mfcc(audio, hop, trimEdges = false) {
   }
   const sorted = [...levels].sort((a, b) => a - b);
   const threshold = Math.max(0.0001, peak * 0.025, Math.min(peak * 0.12, sorted[Math.floor(sorted.length * 0.2)] * 2));
-  const first = trimEdges ? skipEdgeNoise(levels, peak, false) : 0;
-  const last = levels.length - (trimEdges ? skipEdgeNoise(levels, peak, true) : 0);
   const frames = [];
-  for (let frame = first; frame < last; frame++) {
+  for (let frame = 0; frame < levels.length; frame++) {
     if (levels[frame] < threshold) continue;
     const start = frame * hop;
     const end = Math.min(start + hop, audio.length);
@@ -116,7 +103,7 @@ export function dtw(reference, recording) {
   const n = reference.length;
   const m = recording.length;
   if (!n || !m) throw new Error("Not enough speech to align");
-  const radius = Math.max(12, Math.ceil(m * 0.15), Math.ceil(m / n));
+  const radius = Math.max(12, Math.ceil(m / 3), Math.ceil(m / n));
   const width = Math.min(m, 2 * radius + 1);
   if (n * width > 12_000_000) throw new Error("Take exceeds the local speech alignment budget");
   const offsets = new Int32Array(n);
@@ -131,7 +118,7 @@ export function dtw(reference, recording) {
     if (low) next[low - 1] = Infinity;
     const prior = i ? offsets[i - 1] : 0;
     for (let j = low; j < high; j++) {
-      let score = i === 0 && j === 0 ? 0 : j > prior && j <= prior + width ? previous[j - 1] : Infinity;
+      let score = i === 0 ? 0 : j > prior && j <= prior + width ? previous[j - 1] : Infinity;
       let step = 0;
       if (j >= prior && j < prior + width && previous[j] + 3 < score) {
         score = previous[j] + 3;
@@ -148,24 +135,30 @@ export function dtw(reference, recording) {
     }
     [previous, next] = [next, previous];
   }
-  if (!Number.isFinite(previous[m - 1])) throw new Error("Could not match local speech features");
+  const low = offsets[n - 1];
+  let end = low + width - 1;
+  for (let j = end - 1; j >= low; j--) {
+    if (previous[j] < previous[end]) end = j;
+  }
+  if (!Number.isFinite(previous[end])) throw new Error("Could not match local speech features");
   const first = new Int32Array(n);
   const last = new Int32Array(n);
   let i = n - 1;
-  let j = m - 1;
+  let j = end;
   last[i] = j;
-  while (i || j) {
+  while (i) {
     const step = back[i * width + j - offsets[i]];
     if (step !== 2) first[i--] = j;
     if (step !== 1) j--;
     if (step !== 2) last[i] = j;
   }
+  first[0] = j;
   return { first, last };
 }
 
 export function alignSynthesized(words, chunks, audio, duration) {
-  const hop = Math.max(320, Math.ceil(audio.length / 4800), Math.ceil(chunks.reduce((sum, chunk) => sum + chunk.length, 0) / 4800));
-  const recording = mfcc(audio, hop, true);
+  const hop = Math.max(320, Math.ceil(audio.length / 4000), Math.ceil(chunks.reduce((sum, chunk) => sum + chunk.length, 0) / 4000));
+  const recording = mfcc(audio, hop);
   const ranges = [];
   const reference = [];
   for (const chunk of chunks) {
