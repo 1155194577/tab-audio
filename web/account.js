@@ -60,7 +60,7 @@ async function api(path, method = "GET") {
   return { ok: response.ok, status: response.status, body };
 }
 
-export function useAccount() {
+export function useAccount(confirmNavigation) {
   const [user, setUser] = useState(null);
   const [usage, setUsage] = useState(null);
   const [ready, setReady] = useState(false);
@@ -94,6 +94,7 @@ export function useAccount() {
   }, [refreshUsage]);
 
   const signIn = async () => {
+    if (!confirmNavigation()) return;
     setBusy(true);
     setError(null);
     try {
@@ -107,6 +108,7 @@ export function useAccount() {
   };
 
   const signOut = async () => {
+    if (!confirmNavigation()) return;
     setBusy(true);
     setError(null);
     try {
@@ -139,6 +141,7 @@ export function useAccount() {
   };
 
   const openBilling = async action => {
+    if (!confirmNavigation()) return;
     setBusy(true);
     setError(null);
     try {

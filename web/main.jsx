@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useAccount } from "./account.js";
 import { AccountPanel } from "./account-panel.jsx";
+import { confirmAccountNavigation } from "./account-navigation.js";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { editorShortcut, transcriptText, typingShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
@@ -45,7 +46,7 @@ function App({ engine, startupError }) {
   const [planError, setPlanError] = useState(null);
   const [planning, setPlanning] = useState(false);
   const [accountOpen, setAccountOpen] = useState(null);
-  const account = useAccount();
+  const account = useAccount(() => confirmAccountNavigation(session?.saveState, window.confirm.bind(window)));
   const transcript = useRef(null);
   const workspace = useRef(null);
   const sourceButton = useRef(null);
