@@ -66,6 +66,18 @@ test("removing punctuation attached to an aligned word keeps its audio source", 
   ]);
 });
 
+test("an earlier repeated word cannot claim the next word's leading punctuation", () => {
+  const words = [
+    { text: "go", source: 0, paragraph: 0 },
+    { text: "---\nnow", source: 1, paragraph: 1 },
+    { text: "go\n---", source: 2, paragraph: 1 },
+  ];
+  assert.deepEqual(transcriptParts(words, transcriptText(words)), [
+    { text: "go", source: 0 }, { newline: true }, { text: "---\nnow", source: 1 },
+    { text: "go\n---", source: 2 },
+  ]);
+});
+
 test("keeps the audio of the second take after applying a suggested retake cut", () => {
   const words = ["I", "started", "I", "started", "again"].map((text, source) => ({
     text, source, start: source, end: source + 0.5, paragraph: 0,
