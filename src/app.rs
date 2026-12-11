@@ -573,7 +573,7 @@ impl Editor {
                 words: &self.words,
             };
             let anchor = self.timeline.as_ref().and_then(|timeline| {
-                let at = |index| {
+                let at = |index: usize| {
                     if self.transcript_sources.get(index) != Some(&None) {
                         return None;
                     }
