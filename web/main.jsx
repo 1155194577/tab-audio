@@ -198,6 +198,7 @@ function App({ engine, startupError }) {
 
   const selectLayout = (_, next) => {
     if (!next || (next !== "editor" && !commit())) return;
+    if (next === "editor") engine.pause();
     setLayout(next);
     if (next === "preview") {
       requestAnimationFrame(() => transcript.current?.focus({ preventScroll: true }));

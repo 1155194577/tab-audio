@@ -21,11 +21,10 @@ export function MonacoTranscript({ visible, text, theme, readOnly, onChange, onS
     const instance = monaco.editor.create(host.current, {
       model, theme, ariaLabel: "Edit transcript", automaticLayout: true, wordWrap: "on",
       minimap: { enabled: false }, scrollBeyondLastLine: false, fontSize: 15,
-      inlineSuggest: { enabled: true }, lightbulb: { enabled: "on" },
+      lightbulb: { enabled: "on" },
       quickSuggestions: false, wordBasedSuggestions: "off", tabFocusMode: true,
     });
     editor.current = instance;
-    const changes = model.onDidChangeContent(() => current.current.onChange(model.getValue()));
     instance.addAction({
       id: "tab-audio-save", label: "Save transcript edits",
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
@@ -46,17 +45,28 @@ export function MonacoTranscript({ visible, text, theme, readOnly, onChange, onS
         return { actions, dispose() {} };
       },
     });
-    const inline = monaco.languages.registerInlineCompletionsProvider("plaintext", {
-      provideInlineCompletions(target, position) {
-        if (target !== model) return { items: [] };
-        const part = proposed().flatMap(({ ranges }) => ranges).find((candidate) =>
-          rangeAt(model, candidate).containsPosition(position)
-        );
-        if (!part) return { items: [] };
-        const range = rangeAt(model, part);
-        return { items: [{ insertText: "", range, isInlineEdit: true, showRange: range }] };
-      },
-      disposeInlineCompletions() {},
+    const ghost = instance.createDecorationsCollection();
+    const showGhost = () => {
+      const position = instance.getPosition();
+      const part = proposed().flatMap(({ ranges }) => ranges).find((candidate) =>
+        rangeAt(model, candidate).containsPosition(position)
+      );
+      ghost.set(part ? [{
+        range: rangeAt(model, part),
+        options: {
+          inlineClassName: "tab-audio-cut-ghost",
+          after: {
+            content: " ✦ cut",
+            inlineClassName: "tab-audio-cut-note",
+            cursorStops: monaco.editor.InjectedTextCursorStops.None,
+          },
+        },
+      }] : []);
+    };
+    const cursor = instance.onDidChangeCursorPosition(showGhost);
+    const changes = model.onDidChangeContent(() => {
+      current.current.onChange(model.getValue());
+      showGhost();
     });
     actions.current = {
       offset() {
@@ -82,7 +92,7 @@ export function MonacoTranscript({ visible, text, theme, readOnly, onChange, onS
     return () => {
       actions.current = null;
       editor.current = null;
-      inline.dispose();
+      cursor.dispose();
       codeActions.dispose();
       changes.dispose();
       instance.dispose();
@@ -104,7 +114,11 @@ export function MonacoTranscript({ visible, text, theme, readOnly, onChange, onS
       <Typography variant="body2" color="text.secondary" sx={{ my: 1 }}>
         Enter adds a short pause. New words are marked for infill. Use the sparkle actions to review suggested cuts.
       </Typography>
-      <Box ref={host} sx={{ height: { xs: 280, md: 400 }, border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden" }} />
+      <Box ref={host} sx={{
+        height: { xs: 280, md: 400 }, border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden",
+        "& .tab-audio-cut-ghost": { textDecoration: "line-through", opacity: 0.6 },
+        "& .tab-audio-cut-note": { color: "text.secondary", opacity: 0.7 },
+      }} />
     </Box>
   );
 }

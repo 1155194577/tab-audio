@@ -283,10 +283,12 @@ impl BrowserEditor {
     }
 
     pub fn pause(&mut self) {
-        let mut t = self.active().transport.lock().unwrap();
-        t.playing = false;
-        t.stop = None;
-        t.scrub = None;
+        for editor in std::iter::once(&self.editor).chain(self.preview.as_ref()) {
+            let mut t = editor.transport.lock().unwrap();
+            t.playing = false;
+            t.stop = None;
+            t.scrub = None;
+        }
     }
 
     pub fn set_transcript(&mut self, parts: Option<String>) -> Result<(), JsValue> {
