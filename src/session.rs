@@ -51,13 +51,12 @@ impl Session {
             .filter(|&i| self.decisions[i] == Decision::Pending)
     }
 
-    pub fn previous(&mut self) {
-        if let Some(i) = self.focus {
-            self.focus = (0..i)
-                .rev()
-                .chain((i..self.decisions.len()).rev())
-                .find(|&j| self.decisions[j] == Decision::Pending);
-        }
+    pub fn previous_matching(&self, matches: impl Fn(usize) -> bool) -> Option<usize> {
+        let i = self.focus?;
+        (0..i)
+            .rev()
+            .chain((i..self.decisions.len()).rev())
+            .find(|&j| self.decisions[j] == Decision::Pending && matches(j))
     }
 
     pub fn add_manual(&mut self, cut: Cut) {
@@ -126,7 +125,7 @@ mod tests {
         let mut s = Session::new(4);
         assert_eq!(s.decide(Decision::Accepted), Some(0));
         assert_eq!(s.decide(Decision::Accepted), Some(1));
-        s.previous();
+        s.focus = s.previous_matching(|_| true);
         assert_eq!(s.focus, Some(3));
         assert_eq!(s.decide(Decision::Skipped), Some(3));
         assert_eq!(s.focus, Some(2));
