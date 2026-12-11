@@ -1,9 +1,11 @@
-import { Alert, Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, LinearProgress, ListItemIcon, Menu, MenuItem, Stack, Typography } from "@mui/material";
+import { Alert, Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, LinearProgress, ListItemIcon, Menu, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import CreditCardOutlinedIcon from "@mui/icons-material/CreditCardOutlined";
 import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownRounded";
 import LoginRoundedIcon from "@mui/icons-material/LoginRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
+import VpnKeyOutlinedIcon from "@mui/icons-material/VpnKeyOutlined";
 import { useState } from "react";
+import { mcpKey } from "./account.js";
 
 function Usage({ usage }) {
   if (!usage) return <Typography color="text.secondary" variant="body2">Account usage is not available yet.</Typography>;
@@ -13,11 +15,43 @@ function Usage({ usage }) {
       <Typography fontWeight={700}>{usage.plan}</Typography>
       <Typography variant="body2">{usage.percent}% used</Typography>
     </Stack>
-    <LinearProgress aria-label="Monthly planner usage" variant="determinate" value={usage.percent} sx={{ borderRadius: 1 }} />
+    <LinearProgress aria-label="Monthly plan credit usage" variant="determinate" value={usage.percent} sx={{ borderRadius: 1 }} />
     <Typography color="text.secondary" variant="caption">
-      {usage.used} / {usage.limit} planner runs · Resets {resets}
+      {usage.used} / {usage.limit} credits · Resets {resets}
     </Typography>
   </Stack>;
+}
+
+function McpKeyDialog({ close }) {
+  const [key, setKey] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const change = async method => {
+    setBusy(true);
+    setError(null);
+    try {
+      setKey((await mcpKey(method)).key ?? null);
+    } catch (error) {
+      setError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Dialog open onClose={busy ? undefined : close} aria-labelledby="mcp-key-title" fullWidth maxWidth="xs">
+    <DialogTitle id="mcp-key-title">MCP API key</DialogTitle>
+    <DialogContent>
+      <Stack spacing={2}>
+        <Typography variant="body2">Use this key to connect an AI agent to Tab Audio. Generating a key replaces any existing key. Copy the new key before closing; it won’t be shown again.</Typography>
+        {key && <TextField label="New MCP API key" value={key} fullWidth slotProps={{ input: { readOnly: true } }} />}
+        {error && <Alert severity="warning">{error}</Alert>}
+      </Stack>
+    </DialogContent>
+    <DialogActions>
+      <Button disabled={busy} onClick={close}>Close</Button>
+      <Button disabled={busy} onClick={() => change("DELETE")}>Revoke key</Button>
+      <Button variant="contained" disabled={busy} onClick={() => change("POST")}>Generate key</Button>
+    </DialogActions>
+  </Dialog>;
 }
 
 export function AccountPanel({ account, open, setOpen }) {
@@ -61,6 +95,7 @@ export function AccountPanel({ account, open, setOpen }) {
       </Box>
       <Divider />
       <MenuItem onClick={() => setOpen("billing")}><ListItemIcon><CreditCardOutlinedIcon fontSize="small" /></ListItemIcon>Plan &amp; billing</MenuItem>
+      <MenuItem onClick={() => setOpen("mcp-key")}><ListItemIcon><VpnKeyOutlinedIcon fontSize="small" /></ListItemIcon>MCP API key</MenuItem>
       <MenuItem disabled={busy} onClick={account.signOut}><ListItemIcon><LogoutRoundedIcon fontSize="small" /></ListItemIcon>Sign out</MenuItem>
     </Menu>
     <Dialog open={billing} onClose={close} aria-labelledby="billing-title" fullWidth maxWidth="xs">
@@ -77,5 +112,6 @@ export function AccountPanel({ account, open, setOpen }) {
           onClick={() => account.openBilling("checkout")}>Upgrade to Pro</Button>}
       </DialogActions>
     </Dialog>
+    {open === "mcp-key" && user && <McpKeyDialog close={close} />}
   </Box>;
 }

@@ -54,7 +54,7 @@ The **Deploy web editor** GitHub Actions workflow publishes the release build to
 
 ### Accounts and billing
 
-Google sign-in uses the Authgear SPA client. Enable the Google provider with alias `google` and register the exact production sign-in URI `https://tab-audio.1155194577.workers.dev` (no trailing slash) and logout URI `https://tab-audio.1155194577.workers.dev/`. For local testing, register the equivalent local URLs. The editor and offline planner still work signed out. Signed-in planner submissions use the account's monthly allowance: Free includes 50 runs and Pro includes 1,000. The allowance resets on the monthly anniversary of account creation (or the last day in shorter months). Audio and transcripts are not sent to the account API.
+Google sign-in uses the Authgear SPA client. Enable the Google provider with alias `google` and register the exact production sign-in URI `https://tab-audio.1155194577.workers.dev` (no trailing slash) and logout URI `https://tab-audio.1155194577.workers.dev/`. For local testing, register the equivalent local URLs. The editor and offline planner still work signed out. Free includes 50 credits and Pro includes 1,000; signed-in planner submissions cost one credit each. The allowance resets on the monthly anniversary of account creation (or the last day in shorter months). Audio and transcripts are not sent to the account API.
 
 To run the Worker with a local D1 database, use:
 
@@ -65,6 +65,46 @@ npx --yes wrangler@4.173.1 dev
 ```
 
 Before the first account-enabled deployment, apply the migration with `npx --yes wrangler@4.173.1 d1 migrations apply DB --remote`. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and `STRIPE_PRICE_ID` as Worker secrets (use a recurring Pro price). Enable the Stripe Billing Portal and configure the endpoint `https://tab-audio.1155194577.workers.dev/api/stripe/webhook` for `checkout.session.completed`, `customer.subscription.updated`, and `customer.subscription.deleted`. Until the secrets are set, accounts use Free and billing actions are unavailable.
+
+## Voice editing with MCP
+
+Sign in at [Tab Audio](https://tab-audio.1155194577.workers.dev), then select **Account menu → MCP API key → Generate key**. Save the key in your agent's environment as `TAB_AUDIO_API_KEY`. Generating a new key replaces the old one; **Revoke key** disables it. Don't paste the key into chat or commit it.
+
+Add this to `opencode.json` for [OpenCode](https://opencode.ai/docs/mcp-servers/):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "tab-audio": {
+      "type": "remote",
+      "url": "https://tab-audio.1155194577.workers.dev/mcp",
+      "oauth": false,
+      "headers": { "Authorization": "Bearer {env:TAB_AUDIO_API_KEY}" }
+    }
+  }
+}
+```
+
+For Claude Code: `claude mcp add --transport http tab-audio https://tab-audio.1155194577.workers.dev/mcp --header "Authorization: Bearer $TAB_AUDIO_API_KEY"` (enter the command in your shell, not in chat).
+
+1. Upload 1–4 mono/stereo 16-bit PCM WAVs at 8–48 kHz, at most 120 seconds and 8 MiB per file, 16 MiB per request after decoding. From a checkout, run `python3 scripts/upload_voice_batch.py --glossary Authgear intro.wav interview.wav` and give the agent the resulting job ID. The helper sends the bytes directly, without putting base64 audio in chat. Programmatic MCP clients can call `upload_audio_batch` with `files: [{name, wav_base64}, …]` and optional `glossary` terms. Audio is sent to the Worker and transcribed by Workers AI, unlike the local editor.
+2. Poll `get_job_status` with the returned `job_id`. Find earlier source files with `list_audio` and inspect a file with `get_audio`.
+3. Call `get_transcript` with a ready file's `audio_id`. It returns stable word IDs, estimated alignment in original seconds, confidence (or null when unavailable), and candidate pauses. Check ambiguous words and possible ASR omissions before cutting. `propose_cuts` suggests fillers and long gaps; a gap between words is not necessarily silence.
+4. Use `cut_words` for confirmed word IDs, `cut_audio` for confirmed original-time ranges, or `merge_audio` for an ordered set of compatible WAVs. Source WAVs are never overwritten. Save the rendered WAV from the returned link within 15 minutes; anyone with the link can download it until it expires. Each accepted source file and render charges one shared plan credit. Discovery, polling, transcript reads, and cut suggestions are free.
+
+Use the MCP prompts below in clients that surface them, or paste the examples into your agent chat:
+
+| MCP prompt | Example |
+| --- | --- |
+| `remove_fillers` | “Find every ‘um’ or ‘uh’ in this interview. Keep deliberate speech. Show the proposals and wait for approval before rendering.” |
+| `tighten_pauses` | “Show gaps longer than one second, keeping 0.25 seconds in each. Wait for my approval.” |
+| `cut_phrase` | “Cut ‘we'll start that again’ from the intro. Ask me which occurrence if it appears more than once.” |
+| `merge_batch` | “Join intro.wav, interview.wav, and outro.wav in that order. Return the merged WAV.” |
+
+### Deploy the MCP service
+
+Before the first deploy, provision the private R2 bucket `tab-audio-voice` and the queue `tab-audio-voice-jobs` in the Worker's account. Set an R2 lifecycle rule to expire the `voice/` prefix after seven days; the API also hides source records at seven days. Enable Workers AI and apply `npx --yes wrangler@4.173.1 d1 migrations apply DB --remote` before deploying. Use `wrangler dev --local` to test uploads and timed cuts without calling remote Workers AI. For a production smoke test, generate a key from the deployed app, then initialize `/mcp`, discover tools, upload an expendable test WAV, and verify the job and render.
 
 ## Save edits
 

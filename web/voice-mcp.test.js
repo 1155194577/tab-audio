@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import worker from "../worker/index.js";
+import { manageKey } from "../worker/mcp-keys.js";
+import { readWav, renderWavs } from "../worker/voice-wav.js";
+
+function fixture() {
+  const sqlite = new DatabaseSync(":memory:");
+  for (const name of ["0001_accounts", "0002_voice_mcp"]) {
+    sqlite.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
+  }
+  const objects = new Map();
+  const jobs = [];
+  const DB = {
+    prepare(sql) {
+      const statement = sqlite.prepare(sql);
+      return { bind(...values) {
+        const args = sql.includes("?1") ? [Object.fromEntries(values.map((value, i) => [String(i + 1), value]))] : values;
+        return { first: async () => statement.get(...args), run: async () => statement.run(...args),
+          all: async () => ({ results: statement.all(...args) }) };
+      } };
+    },
+    batch: statements => Promise.all(statements.map(statement => statement.run())),
+  };
+  const VOICE = {
+    put: async (key, value, options) => {
+      if (options?.onlyIf.get("If-None-Match") === "*" && objects.has(key)) return null;
+      return objects.set(key, new Response(value));
+    },
+    get: async key => objects.get(key)?.clone(),
+  };
+  const env = {
+    DB, VOICE, VOICE_JOBS: { sendBatch: async items => jobs.push(...items) },
+    AI: { run: async (model, options) => {
+      assert.equal(model, "@cf/openai/whisper-large-v3-turbo");
+      assert.match(options.initial_prompt, /Authgear/);
+      assert.equal(options.audio.contentType, "audio/wav");
+      return { text: "Um, Authgear works.", segments: [{ avg_logprob: -0.2, words: [
+        { word: "Um,", start: 0.1, end: 0.2 },
+        { word: "Authgear", start: 0.19, end: 0.4, probability: 0.9 },
+        { word: "works.", start: 1.4, end: 1.7 },
+      ] }] };
+    } },
+  };
+  return { sqlite, jobs, env };
+}
+
+const origin = "https://app.test";
+const wav = renderWavs([{ channels: 1, rate: 8000, samples: new Int16Array(16000).fill(400), duration: 2 }]).buffer;
+const base64 = Buffer.from(wav).toString("base64");
+
+function client(env, key) {
+  return (method, params, { id = 1, ...headers } = {}) => worker.fetch(new Request(origin + "/mcp", {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, ...headers },
+    body: JSON.stringify({ jsonrpc: "2.0", id: id === false ? undefined : id, method, params }),
+  }), env);
+}
+
+async function result(response) {
+  assert.equal(response.status, 200);
+  const { result, error } = await response.json();
+  assert.equal(error, undefined);
+  return result;
+}
+
+test("MCP batch queues, isolates sources, aligns words, proposes and renders cuts, and charges the shared plan", async () => {
+  const { env, sqlite, jobs } = fixture();
+  const create = sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, ?)");
+  create.run("editor", new Date().toISOString(), 47);
+  create.run("other", new Date().toISOString(), 0);
+  const { key } = await manageKey(env.DB, "editor", "POST");
+  const own = client(env, key);
+  const other = client(env, (await manageKey(env.DB, "other", "POST")).key);
+  const tool = async (send, name, args) => result(await send("tools/call", { name, arguments: args }));
+
+  assert.equal((await own("initialize", { protocolVersion: "2025-11-25" }, { Origin: "https://wrong.test" })).status, 403);
+  assert.equal((await client(env, "")("tools/list")).status, 401);
+  assert.deepEqual((await result(await own("initialize", { protocolVersion: "2025-03-26" }))).capabilities, { tools: {}, prompts: {} });
+  assert.equal((await own("notifications/initialized", {}, { id: false })).status, 202);
+  const list = await result(await own("tools/list"));
+  assert.equal(list.tools.length, 9);
+  assert.equal((await result(await own("prompts/list"))).prompts.length, 4);
+  const names = Array.from({ length: 2 }, (_, i) => ({ name: `part${i + 1}.wav`, wav_base64: base64 }));
+  const { structuredContent: batch } = await tool(own, "upload_audio_batch", { files: names, glossary: ["Authgear"] });
+  assert.equal(jobs.length, 2);
+  assert.equal((await tool(other, "get_job_status", { job_id: batch.job_id })).isError, true);
+  const { audio_id } = batch.audio[0];
+  assert.equal((await tool(other, "get_audio", { audio_id })).isError, true);
+  assert.equal((await tool(own, "get_job_status", { job_id: batch.job_id })).structuredContent.status, "queued");
+  let acks = 0;
+  await worker.queue({ messages: jobs.map(job => ({ body: job.body, attempts: 1,
+    retry: () => assert.fail("unexpected retry"), ack: () => acks++ })) }, env);
+  assert.equal(acks, 2);
+  assert.equal((await tool(own, "get_job_status", { job_id: batch.job_id })).structuredContent.status, "ready");
+  const transcript = (await tool(own, "get_transcript", { audio_id })).structuredContent;
+  assert.deepEqual(transcript.glossary, ["Authgear"]);
+  assert.deepEqual(transcript.words.map(({ id, start, confidence_source }) => [id, start, confidence_source]),
+    [[1, 0.1, "segment_estimate"], [2, 0.2, "word"], [3, 1.4, "segment_estimate"]]);
+  assert.ok(transcript.pauses.some(pause => pause.before_word_id === 2 && pause.after_word_id === 3));
+  const { edits } = (await tool(own, "propose_cuts", { audio_id, kinds: ["fillers", "pauses"] })).structuredContent;
+  assert.equal(edits[0].first_word_id, 1);
+  assert.match(edits[1].reason, /Gap between/);
+  const cut = (await tool(own, "cut_words", { audio_id, ranges: [{ first_word_id: 1, last_word_id: 1 }] })).structuredContent;
+  const downloaded = await worker.fetch(new Request(cut.download_url), env);
+  assert.equal(downloaded.headers.get("Content-Type"), "audio/wav");
+  assert.equal(readWav(await downloaded.arrayBuffer()).duration, 1.892);
+  assert.equal(sqlite.prepare("SELECT used FROM accounts WHERE subject = 'editor'").get().used, 50);
+  assert.match((await tool(own, "upload_audio_batch", { files: names })).content[0].text, /allowance exceeded/);
+  sqlite.exec("UPDATE voice_downloads SET expires_at = 1");
+  assert.equal((await worker.fetch(new Request(cut.download_url), env)).status, 404);
+  const rotated = await manageKey(env.DB, "editor", "POST");
+  assert.notEqual(rotated.key, key);
+  assert.equal((await own("tools/list")).status, 401);
+  await manageKey(env.DB, "editor", "DELETE");
+  assert.equal((await client(env, rotated.key)("tools/list")).status, 401);
+  sqlite.close();
+});
+
+test("WAV edits merge overlapping ranges, support ordered joins, and reject total deletion", () => {
+  const clip = readWav(wav);
+  assert.equal(renderWavs([clip], [{ start: 0.1, end: 0.4 }, { start: 0.15, end: 0.5 }]).duration, 1.592);
+  const next = { ...clip, samples: new Int16Array(clip.samples.length).fill(-400) };
+  const merged = readWav(renderWavs([next, clip]).buffer);
+  assert.equal(merged.duration, 3.992);
+  assert.equal(merged.samples[0], -400);
+  assert.equal(merged.samples.at(-1), 400);
+  assert.throws(() => renderWavs([clip], [{ start: 0, end: 2 }]), /entire clip/);
+});
+
+test("failed source storage, queue submission, and download registration do not spend credits", async () => {
+  const { env, sqlite } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, 10)").run("editor", new Date().toISOString());
+  const own = client(env, (await manageKey(env.DB, "editor", "POST")).key);
+  const call = async (name, args) => result(await own("tools/call", { name, arguments: args }));
+  const upload = () => call("upload_audio_batch", { files: [{ name: "part.wav", wav_base64: base64 }] });
+  const used = () => sqlite.prepare("SELECT used FROM accounts WHERE subject = 'editor'").get().used;
+  const put = env.VOICE.put, sendBatch = env.VOICE_JOBS.sendBatch;
+  env.VOICE.put = async () => { throw new Error("R2 write failed"); };
+  assert.equal((await upload()).isError, true);
+  assert.equal(used(), 10, "R2 write failure");
+  env.VOICE.put = put;
+  env.VOICE_JOBS.sendBatch = async () => { throw new Error("Queue unavailable"); };
+  assert.equal((await upload()).isError, true);
+  assert.equal(used(), 10, "queue failure");
+  env.VOICE_JOBS.sendBatch = sendBatch;
+  const { structuredContent: batch } = await upload();
+  assert.equal(used(), 11);
+  sqlite.exec("CREATE TRIGGER fail_download BEFORE INSERT ON voice_downloads BEGIN SELECT RAISE(ABORT, 'D1 write failed'); END");
+  assert.equal((await call("cut_audio", { audio_id: batch.audio[0].audio_id, cuts: [{ start: 0, end: 0.1 }] })).isError, true);
+  assert.equal(used(), 11, "download registration failure");
+  sqlite.close();
+});
+
+test("overlapping queue deliveries cannot change published word IDs", async () => {
+  const { env, sqlite, jobs } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at) VALUES (?, ?)").run("editor", new Date().toISOString());
+  const own = client(env, (await manageKey(env.DB, "editor", "POST")).key);
+  const call = async (name, args) => result(await own("tools/call", { name, arguments: args }));
+  const { structuredContent: batch } = await call("upload_audio_batch", { files: [{ name: "part.wav", wav_base64: base64 }] });
+  const { audio_id } = batch.audio[0];
+  const firstStarted = Promise.withResolvers(), firstResult = Promise.withResolvers();
+  let runs = 0, acks = 0;
+  const alignment = (word, start) => ({ text: word, segments: [{ words: [{ word, start, end: start + 0.2 }] }] });
+  env.AI.run = async () => {
+    if (++runs === 1) {
+      firstStarted.resolve();
+      return firstResult.promise;
+    }
+    return alignment("original", 0.1);
+  };
+  const delivery = () => worker.queue({ messages: [{ body: jobs[0].body, attempts: 1,
+    retry: () => assert.fail("unexpected retry"), ack: () => acks++ }] }, env);
+  const slow = delivery();
+  await firstStarted.promise;
+  await delivery();
+  const read = async () => (await call("get_transcript", { audio_id })).structuredContent.words;
+  const published = await read();
+  assert.equal(published[0].text, "original");
+  firstResult.resolve(alignment("different", 0.6));
+  await slow;
+  await delivery();
+  assert.deepEqual(await read(), published);
+  assert.equal(runs, 2);
+  assert.equal(acks, 3);
+  sqlite.close();
+});
+
+test("accepts extensible 16-bit PCM WAVs but rejects non-PCM subformats", () => {
+  const extensible = Buffer.alloc(wav.byteLength + 24);
+  Buffer.from(wav).copy(extensible, 0, 0, 36);
+  Buffer.from(wav).copy(extensible, 60, 36);
+  extensible.writeUInt32LE(extensible.length - 8, 4);
+  extensible.writeUInt32LE(40, 16);
+  extensible.writeUInt16LE(0xfffe, 20);
+  extensible.writeUInt16LE(22, 36);
+  extensible.writeUInt16LE(16, 38);
+  extensible.writeUInt32LE(4, 40);
+  Buffer.from("0100000000001000800000aa00389b71", "hex").copy(extensible, 44);
+  assert.deepEqual(readWav(extensible.buffer), readWav(wav));
+  extensible[44] = 3;
+  assert.throws(() => readWav(extensible.buffer), /Only 16-bit PCM/);
+});
+
+test("supports legacy JSON-RPC batches and returns no response for notifications", async () => {
+  const { env, sqlite } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at) VALUES (?, ?)").run("editor", new Date().toISOString());
+  const { key } = await manageKey(env.DB, "editor", "POST");
+  const send = (messages, version) => worker.fetch(new Request(origin + "/mcp", { method: "POST", headers: {
+    "Content-Type": "application/json", Authorization: `Bearer ${key}`,
+    ...(version && { "MCP-Protocol-Version": version }),
+  }, body: JSON.stringify(messages) }), env);
+  const notification = { jsonrpc: "2.0", method: "notifications/initialized" };
+  const ping = { jsonrpc: "2.0", method: "ping", id: 2 };
+  const batch = [notification, ping, false, { jsonrpc: "2.0", method: "tools/list", id: "tools" }];
+  const response = await send(batch, "2025-03-26");
+  assert.equal(response.status, 200);
+  const [pong, invalid, discovery] = await response.json();
+  assert.deepEqual(pong, { jsonrpc: "2.0", id: 2, result: {} });
+  assert.equal(invalid.error.code, -32600);
+  assert.equal(discovery.id, "tools");
+  assert.equal(discovery.result.tools.length, 9);
+  const accepted = await send([notification, notification]);
+  assert.equal(accepted.status, 202);
+  assert.equal(await accepted.text(), "");
+  assert.equal((await send([], "2025-03-26")).status, 400);
+  assert.equal((await send([ping], "2025-06-18")).status, 400);
+  sqlite.close();
+});
