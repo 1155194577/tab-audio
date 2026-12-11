@@ -26,7 +26,12 @@ pub struct Scrub {
 impl Transport {
     pub fn scrub_word(&mut self, audio: &Audio, caret: f64, word: Option<Cut>) {
         self.playing = false;
-        self.position = audio.at(caret) as f64;
+        let caret = audio.at(caret);
+        self.position = if self.decoded.is_none() {
+            self.plan.after_blend(caret)
+        } else {
+            caret
+        } as f64;
         self.stop = None;
         self.scrub = word.and_then(|word| {
             let mut start = audio.at(word.start);
@@ -199,5 +204,32 @@ mod tests {
         t.scrub_word(&audio, second.end, Some(second));
         assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
         assert_eq!(t.scrub.as_ref().unwrap().position, 209.0);
+    }
+
+    #[test]
+    fn scrub_at_a_cut_end_resumes_after_the_blend() {
+        let audio = Audio::mono(
+            (0..400)
+                .map(|i| if (200..208).contains(&i) { 0.25 } else { 0.75 })
+                .collect(),
+            1_000,
+        );
+        let cut = Cut {
+            start: 0.1,
+            end: 0.2,
+        };
+        let mut t = Transport {
+            plan: Plan::build(&audio, &[cut], &[]),
+            decoded: None,
+            position: 0.0,
+            playing: false,
+            stop: None,
+            scrub: None,
+        };
+        t.scrub_word(&audio, cut.end, None);
+        assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
+        t.playing = true;
+        assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
+        assert_eq!(t.position, 209.0);
     }
 }
