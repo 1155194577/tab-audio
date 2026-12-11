@@ -63,7 +63,6 @@ impl Cursor {
         true
     }
 
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn align_to_visible_word(&mut self, words: &[Word], cuts: &[Cut]) {
         let Some(target) = self.target(words.len()) else {
             return;

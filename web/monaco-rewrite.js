@@ -38,11 +38,11 @@ export function installRewrite(monaco, editor, model, current, reference, mac, o
       event.stopPropagation();
       if (event.key === "Escape") { event.preventDefault(); close(); }
     };
-    form.onsubmit = (event) => {
+    form.onsubmit = async (event) => {
       event.preventDefault();
       if (!input.value.trim()) return;
       if (!sameRewriteScope(scope, scopeAt(span))) { close(); return; }
-      const result = current().onRewrite(scope.sources, input.value.trim());
+      const result = await current().onRewrite(scope.sources, input.value.trim());
       if (result) error.textContent = result;
       else { close(); onDone(); }
     };
@@ -55,12 +55,12 @@ export function installRewrite(monaco, editor, model, current, reference, mac, o
     input.focus({ preventScroll: true });
   };
   const commandId = `tab-audio-rewrite:${model.uri}`;
-  const command = monaco.editor.registerCommand(commandId, (_, action, value, version) => {
+  const command = monaco.editor.registerCommand(commandId, async (_, action, value, version) => {
     if (model.getVersionId() !== version || current().readOnly) return;
     const range = monaco.Range.lift(value);
     if (action === "Modify") open(range);
     else {
-      const result = current().onRewrite(scopeAt(offsets(range)).sources);
+      const result = await current().onRewrite(scopeAt(offsets(range)).sources);
       if (!result) onDone();
     }
   });

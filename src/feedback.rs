@@ -109,6 +109,12 @@ pub struct Dataset {
     path: PathBuf,
 }
 
+impl Default for Dataset {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Dataset {
     pub fn new() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
@@ -154,6 +160,11 @@ impl Dataset {
         if let Err(error) = self.append_event(event) {
             self.error = Some(error);
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn suggest(&mut self, edit: Edit) -> u64 {

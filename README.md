@@ -6,6 +6,20 @@ A native Rust audio editor for the **Tab → Tab → Tab** workflow. Read the tr
 
 ## Try it
 
+### macOS desktop app (Tauri)
+
+The Mac desktop app wraps the React/Material UI/Monaco editor in [Tauri v2](https://v2.tauri.app/) on top of the native Rust audio backend (CPAL playback/recording, local saves, online/offline agent, and local Mimi / SpeechTokenizer codecs):
+
+```sh
+npm ci
+npm run build:desktop
+cargo run --manifest-path src-tauri/Cargo.toml --locked
+```
+
+To build a native macOS `.app` / `.dmg` bundle, install the Tauri CLI (`cargo install tauri-cli --version '^2'`) and run `cargo tauri build`. Optional Rust features (`mimi`, `whisper`, `silero`, `fish`) forward from `src-tauri`, e.g. `MIMI_MODEL=/path/to/model.safetensors cargo run --manifest-path src-tauri/Cargo.toml --locked --release --features mimi`.
+
+### Native egui desktop / CLI
+
 On Ubuntu, install the desktop audio build dependencies and run with current stable Rust:
 
 ```sh

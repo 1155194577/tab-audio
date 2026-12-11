@@ -1,0 +1,26 @@
+[package]
+name = "tab-audio-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Tab Audio native desktop app wrapping the React/MUI/Monaco web UI in Tauri"
+
+[lib]
+name = "tab_audio_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+mimi = ["tab-audio/mimi"]
+whisper = ["tab-audio/whisper"]
+silero = ["tab-audio/silero"]
+fish = ["tab-audio/fish"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rfd = "0.17.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tab-audio = { path = ".." }
+tauri = { version = "2", features = [] }

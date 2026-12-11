@@ -17,16 +17,16 @@ export function Alignment({ engine, session, onAligned }) {
   useEffect(() => {
     if (session.source !== "idle") stop();
   }, [session.source, stop]);
-  const align = (event) => {
+  const align = async (event) => {
     event.preventDefault();
     if (worker.current || !text.trim()) return;
     setNotice(null);
     try {
       const revision = session.sourceRevision;
-      const audio = engine.alignment_audio(revision);
+      const audio = await engine.alignmentAudio(revision);
       const job = new Worker(new URL("./alignment-worker.js", import.meta.url), { type: "module" });
       worker.current = job;
-      job.onmessage = ({ data }) => {
+      job.onmessage = async ({ data }) => {
         if (worker.current !== job) return;
         if (data.message) {
           setProgress(data.message);
@@ -35,11 +35,11 @@ export function Alignment({ engine, session, onAligned }) {
         stop();
         try {
           if (data.error) throw new Error(data.error);
-          engine.apply_alignment(revision, JSON.stringify(data.words));
+          await engine.applyAlignment(revision, JSON.stringify(data.words));
           setNotice(data.approximate
             ? { severity: "warning", text: "Approximate timing only. English model alignment was unavailable or did not match; review the word positions." }
             : { severity: "success", text: "Transcript aligned to the recording." });
-          onAligned();
+          await onAligned();
         } catch (error) {
           setNotice({ severity: "error", text: String(error) });
         }
