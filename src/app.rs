@@ -33,6 +33,11 @@ const MUTED: Color32 = Color32::from_rgb(166, 161, 190);
 const VIOLET: Color32 = Color32::from_rgb(195, 176, 255);
 const MINT: Color32 = Color32::from_rgb(128, 235, 194);
 const GHOST: Color32 = Color32::from_rgb(64, 51, 92);
+const WAVEFORM_BUCKETS: usize = 220;
+
+fn waveform_boundary(frames: usize, bucket: usize) -> usize {
+    (frames / WAVEFORM_BUCKETS) * bucket + (frames % WAVEFORM_BUCKETS) * bucket / WAVEFORM_BUCKETS
+}
 
 struct ReviewedEdit {
     #[cfg(not(target_arch = "wasm32"))]
@@ -290,10 +295,10 @@ impl Editor {
             });
             (prepare, prepared)
         };
-        let peaks = (0..220)
+        let peaks = (0..WAVEFORM_BUCKETS)
             .map(|i| {
-                let start = audio.frames.len() * i / 220;
-                let end = audio.frames.len() * (i + 1) / 220;
+                let start = waveform_boundary(audio.frames.len(), i);
+                let end = waveform_boundary(audio.frames.len(), i + 1);
                 audio.frames[start..end]
                     .iter()
                     .fold(0.0_f32, |max, f| max.max(f[0].abs().max(f[1].abs())))
@@ -1968,6 +1973,23 @@ fn clock(seconds: f64) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_boundaries_cover_long_clips_in_order() {
+        let frames = 408 * 48_000 + 1;
+        let boundaries: Vec<_> = (0..=WAVEFORM_BUCKETS)
+            .map(|i| waveform_boundary(frames, i))
+            .collect();
+        assert_eq!(boundaries[0], 0);
+        assert_eq!(boundaries[WAVEFORM_BUCKETS], frames);
+        assert!(boundaries.windows(2).all(|pair| pair[1] > pair[0]));
+        for (i, boundary) in boundaries.into_iter().enumerate() {
+            assert_eq!(
+                boundary as u64,
+                frames as u64 * i as u64 / WAVEFORM_BUCKETS as u64
+            );
+        }
+    }
 
     #[test]
     fn opening_audio_replaces_the_current_session_only_on_success() {
