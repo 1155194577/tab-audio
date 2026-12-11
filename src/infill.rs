@@ -4,7 +4,7 @@ use crate::{
 };
 use std::ops::Range;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Insert {
     pub text: String,
     pub source: Option<Range<usize>>,
@@ -44,6 +44,7 @@ impl Infill for Clip<'_> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Proposal {
     pub boundary: usize,
     pub at: f64,

@@ -51,6 +51,12 @@ trunk serve --locked
 
 The **Deploy web editor** GitHub Actions workflow publishes the release build to the `tab-audio` Cloudflare Worker using static assets. Configure a GitHub Actions secret named `CLOUDFLARE_API_TOKEN` with Workers deploy access to the account in `wrangler.jsonc`, then run the workflow from `main`. Wrangler prints the public `workers.dev` URL; no DNS changes are needed.
 
+## Save edits
+
+When the editor shows **Unsaved changes**, click **Save edits** or press **Ctrl+S** (**Cmd+S** on macOS). The editor shows **Saving…**, then **Saved** or a retryable error. Saving keeps your cuts, accepted transcript edits (including pending infill), and preview engine locally and restores them when you reopen the same audio. Unaccepted drafts aren't saved. If the saved engine isn't available, the editor uses Crossfade. The browser stores edits on this device in this browser; desktop stores them in `~/.tab-audio`.
+
+Saving doesn't copy the original audio or write a new WAV. Use **Export WAV** for a playable copy. Keep the original file if you plan to reimport it, and export a recording before leaving if you don't have another copy.
+
 ## Open your audio
 
 Use **Import audio file** to open a mono or stereo WAV on desktop, or WAV, MP3, and other browser-supported audio formats on the web. To use your microphone, choose **Record voice**, grant microphone access if prompted, then choose **Stop recording**. Browser recording requires HTTPS or localhost.

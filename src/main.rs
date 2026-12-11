@@ -9,6 +9,7 @@ mod input;
 #[cfg(not(target_arch = "wasm32"))]
 mod ml;
 mod playback;
+mod save;
 mod session;
 mod transcript;
 #[cfg(target_arch = "wasm32")]
