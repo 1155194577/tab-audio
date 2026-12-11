@@ -13,6 +13,14 @@
   </head>
   <body>
     <canvas id="tab-audio" tabindex="0" aria-label="Tab Audio editor"></canvas>
+    <script>
+      window.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+            event.key.toLowerCase() === "i") {
+          event.preventDefault();
+        }
+      }, { capture: true });
+    </script>
     <p id="loading" role="status">Loading Tab Audio…</p>
     <noscript>Enable JavaScript to run the editor.</noscript>
   </body>
