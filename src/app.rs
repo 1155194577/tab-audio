@@ -1344,10 +1344,6 @@ impl Editor {
         let cleared = self.clear_stale_agent_reviews();
         #[cfg(target_arch = "wasm32")]
         let cleared = false;
-        if cleared {
-            self.session.clear_redo();
-            self.feedback.clear_redo();
-        }
         self.edits_changed();
         self.transport.lock().unwrap().playing = false;
         if let Some(i) = self.session.focus {
@@ -1355,7 +1351,7 @@ impl Editor {
         }
         self.queue();
         self.status = if cleared {
-            "Undo • Previous-engine agent review cleared; reopen the agent to replan.".to_owned()
+            "Previous-engine agent review cleared; reopen the agent to replan.".to_owned()
         } else if redo {
             "Redo • edit queue updated".to_owned()
         } else {
@@ -3036,6 +3032,35 @@ mod tests {
         assert!(matches!(editor.save.state, save::State::Dirty));
         editor.history(true);
         assert!(matches!(editor.save.state, save::State::Clean));
+    }
+
+    #[test]
+    fn undoing_the_last_insert_invalidates_stale_reviews_without_losing_redo() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.begin_typing("pending".into());
+        editor.decide_typing(Decision::Accepted);
+        editor.choose_codec(Codec::SpeechTokenizer);
+        editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "Offline planner",
+            edits: vec![agent::Edit {
+                cut: Cut {
+                    start: 1.25,
+                    end: 1.75,
+                },
+                reason: "test".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        editor.history(false);
+        assert!(editor.timeline.is_none());
+        assert!(editor.agent_edits.is_empty());
+        assert_eq!(editor.session.decisions, [Decision::Skipped]);
+        editor.history(true);
+        assert!(editor.timeline.is_some());
+        assert_eq!(editor.session.typing, [Decision::Accepted]);
     }
 
     #[test]
