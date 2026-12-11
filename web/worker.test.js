@@ -82,7 +82,7 @@ test("AI planner authenticates, reserves quota before inference, and only return
     DB: { prepare: sql => ({ bind: (...args) => ({
       first: async () => {
         if (sql.startsWith("SELECT")) return { ...account };
-        assert.deepEqual(args, [0, "user", 1000, 50]);
+        assert.deepEqual(args, [0, "user", 1000, 50, 1]);
         if (account.used >= 50) return null;
         account.used++;
         return { ...account };

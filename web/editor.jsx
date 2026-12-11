@@ -23,6 +23,8 @@ export function Transport({ session, transport, onSeek, onCommand }) {
   const theme = useTheme();
   const waveformPointer = useRef(null);
   const max = Math.max(duration, 0.001);
+  const seekValue = Math.min(position, max);
+  const playheadX = seekValue / max * peaks.length;
   const bars = peaks.map((peak, i) => {
     const time = i / peaks.length * max;
     const height = Math.max(2, Math.sqrt(peak) * 40);
@@ -61,13 +63,17 @@ export function Transport({ session, transport, onSeek, onCommand }) {
             sx={{ width: "100%", height: 76, display: "block", cursor: "ew-resize", touchAction: "pan-y" }}
             {...waveformSeekHandlers(waveformPointer, duration, onSeek)}>
             {bars}
-            <line x1={position / max * peaks.length} x2={position / max * peaks.length} y1="0" y2="100"
+            <line x1={playheadX} x2={playheadX} y1="0" y2="100"
               stroke={theme.palette.text.primary} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
           </Box>
         </Paper>
         <Slider size="small" aria-label="Seek audio" getAriaValueText={clock}
-          value={Math.min(position, max)} min={0} max={max} step={0.001}
-          onChange={(_, value) => onSeek(value)} sx={{ display: "block", mt: 0.5, mb: -1 }} />
+          value={seekValue} min={0} max={max} step={0.001} onChange={(_, value) => onSeek(value)}
+          sx={{
+            display: "block", width: "auto", mx: "1px", mt: 0.5, mb: -1,
+            "& .MuiSlider-thumb": { transitionProperty: "box-shadow" },
+            "& .MuiSlider-track": { transition: "none" },
+          }} />
       </CardContent>
     </Card>
   );

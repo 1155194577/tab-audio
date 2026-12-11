@@ -35,12 +35,17 @@ export async function ensureAccount(db, subject, now) {
   return getAccount(db, subject);
 }
 
-export function increment(db, account, now) {
+export function increment(db, account, now, count = 1) {
   const { cycle } = usageCycle(account.created_at, now);
   return db.prepare(`
-    UPDATE accounts SET used = CASE WHEN cycle < ?1 THEN 1 ELSE used + 1 END, cycle = ?1
+    UPDATE accounts SET used = CASE WHEN cycle < ?1 THEN ?5 ELSE used + ?5 END, cycle = ?1
     WHERE subject = ?2 AND cycle <= ?1
-      AND (cycle < ?1 OR used < CASE plan WHEN 'Pro' THEN ?3 ELSE ?4 END)
+      AND (CASE WHEN cycle < ?1 THEN 0 ELSE used END) + ?5 <= CASE plan WHEN 'Pro' THEN ?3 ELSE ?4 END
     RETURNING *
-  `).bind(cycle, account.subject, limits.Pro, limits.Free).first();
+  `).bind(cycle, account.subject, limits.Pro, limits.Free, count).first();
+}
+
+export function refund(db, { subject, cycle }, count) {
+  return db.prepare("UPDATE accounts SET used = MAX(0, used - ?) WHERE subject = ? AND cycle = ?")
+    .bind(count, subject, cycle).run();
 }

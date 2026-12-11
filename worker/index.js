@@ -2,6 +2,9 @@ import { authenticate } from "./auth.js";
 import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
 import { planEdits, plannerInput } from "./planner.js";
 import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
+import { manageKey } from "./mcp-keys.js";
+import { handleMcp } from "./mcp.js";
+import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 
 const routes = {
   "/api/usage": "GET",
@@ -10,6 +13,7 @@ const routes = {
   "/api/billing/checkout": "POST",
   "/api/billing/portal": "POST",
   "/api/stripe/webhook": "POST",
+  "/api/mcp/key": "GET, POST, DELETE",
 };
 
 const json = (body, status = 200, headers) => Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
@@ -40,12 +44,21 @@ async function readBody(request, maxBytes) {
 }
 
 export default {
+  queue: consumeVoiceJobs,
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/mcp" || path.startsWith("/api/voice/download/")) {
+      try {
+        return await (path === "/mcp" ? handleMcp(request, env, url.origin) :
+          downloadVoice(request, env, path.slice("/api/voice/download/".length)));
+      } catch {
+        return fail("Voice service unavailable", 503);
+      }
+    }
     const method = Object.hasOwn(routes, path) && routes[path];
     if (!method) return fail("Not found", 404);
-    if (request.method !== method) return fail("Method not allowed", 405, { Allow: method });
+    if (!method.split(", ").includes(request.method)) return fail("Method not allowed", 405, { Allow: method });
     const enabled = billingEnabled(env);
     try {
       if (path === "/api/stripe/webhook") {
@@ -75,6 +88,7 @@ export default {
       if (billing && !enabled) return fail("Billing not configured", 503);
       const now = new Date();
       const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
+      if (path === "/api/mcp/key") return json(await manageKey(env.DB, user.sub, request.method));
       const usage = row => describeUsage(row, now, enabled);
       if (path === "/api/usage") return json(usage(account));
       if (path === "/api/usage/increment" || path === "/api/plan") {
