@@ -20,11 +20,12 @@ pub struct Transport {
 
 pub struct Scrub {
     pub position: f64,
+    pub word: usize,
     end: f64,
 }
 
 impl Transport {
-    pub fn scrub_word(&mut self, audio: &Audio, caret: f64, word: Option<Cut>) {
+    pub fn scrub_word(&mut self, audio: &Audio, caret: f64, word: Option<(usize, Cut)>) {
         self.playing = false;
         let caret = audio.at(caret);
         self.position = if self.decoded.is_none() {
@@ -33,14 +34,15 @@ impl Transport {
             caret
         } as f64;
         self.stop = None;
-        self.scrub = word.and_then(|word| {
-            let mut start = audio.at(word.start);
+        self.scrub = word.and_then(|(word, span)| {
+            let mut start = audio.at(span.start);
             if self.decoded.is_none() {
                 start = self.plan.after_blend(start);
             }
-            let end = audio.at(word.end);
+            let end = audio.at(span.end);
             (start < end).then_some(Scrub {
                 position: start as f64,
+                word,
                 end: end as f64,
             })
         });
@@ -184,10 +186,11 @@ mod tests {
             start: 0.2,
             end: 0.3,
         };
-        t.scrub_word(&audio, first.end, Some(first));
+        t.scrub_word(&audio, first.end, Some((0, first)));
         assert_eq!(t.next_frame(&audio, 1.0), [0.25; 2]);
         for caret in [second.start, second.end] {
-            t.scrub_word(&audio, caret, Some(second));
+            t.scrub_word(&audio, caret, Some((1, second)));
+            assert_eq!(t.scrub.as_ref().unwrap().word, 1);
             for _ in 0..100 {
                 assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
             }
@@ -195,13 +198,13 @@ mod tests {
             assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
             assert_eq!(t.position, audio.at(caret) as f64);
         }
-        t.scrub_word(&audio, first.start, Some(first));
+        t.scrub_word(&audio, first.start, Some((0, first)));
         t.scrub_word(&audio, second.start, None);
         assert_eq!(t.next_frame(&audio, 1.0), [0.0; 2]);
         assert_eq!(t.position, 200.0);
 
         t.plan = Plan::build(&audio, &[first], &[]);
-        t.scrub_word(&audio, second.end, Some(second));
+        t.scrub_word(&audio, second.end, Some((1, second)));
         assert_eq!(t.next_frame(&audio, 1.0), [0.75; 2]);
         assert_eq!(t.scrub.as_ref().unwrap().position, 209.0);
     }
