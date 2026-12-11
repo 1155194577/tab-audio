@@ -264,7 +264,7 @@ function App({ engine, startupError }) {
       }
       if (!targets.includes(event.target) || action === "controls") return;
       if (!previewing && ["move", "play", "copy", "selectAll"].includes(action)) return;
-      if (["cut", "delete", "backspace", "undo", "redo"].includes(action)) {
+      if (["cut", "delete", "backspace"].includes(action)) {
         event.preventDefault();
         return;
       }
