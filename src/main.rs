@@ -38,9 +38,7 @@ fn demo() -> AnyResult<(Audio, Vec<Word>, String)> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn main() {
-    web::start();
-}
+fn main() {}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {

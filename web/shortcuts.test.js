@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { editorShortcut } from "./shortcuts.js";
+
+test("review shortcuts apply, skip and go back without taking Tab after review", () => {
+  assert.equal(editorShortcut({ key: "Tab" }, true, false), "apply");
+  assert.equal(editorShortcut({ key: "Tab", shiftKey: true }, true, false), "previous");
+  assert.equal(editorShortcut({ key: "Escape" }, true, false), "skip");
+  assert.equal(editorShortcut({ key: "Tab" }, false, false), null);
+  assert.equal(editorShortcut({ key: "Tab", repeat: true }, true, false), null);
+});
+
+test("editor shortcuts respect the platform modifier and suppress repeated playback", () => {
+  assert.equal(editorShortcut({ key: "i", ctrlKey: true }, true, false), "agent");
+  assert.equal(editorShortcut({ key: "i", metaKey: true }, true, true), "agent");
+  assert.equal(editorShortcut({ key: "i", ctrlKey: true }, true, true), null);
+  assert.equal(editorShortcut({ key: "Z", shiftKey: true, metaKey: true }, true, true), "redo");
+  assert.equal(editorShortcut({ key: " ", repeat: true }, true, false), null);
+  assert.equal(editorShortcut({ key: " ", ctrlKey: true }, true, false), null);
+  assert.equal(editorShortcut({ key: " " }, false, false), "play");
+  assert.equal(editorShortcut({ key: "ArrowRight", repeat: true }, false, false), "move");
+});
