@@ -205,7 +205,7 @@ function App({ engine, startupError }) {
             width: 36, height: 36, borderRadius: 2, display: "grid", placeItems: "center",
             bgcolor: "primary.main", color: "primary.contrastText",
           }}><GraphicEqRoundedIcon /></Box>
-          <Typography variant="h3" component="div" sx={{ fontWeight: 700 }}>Tab Audio</Typography>
+          <Typography variant="h3" component="div" sx={{ fontWeight: 700, whiteSpace: "nowrap" }}>Tab Audio</Typography>
           <Typography variant="caption" color="text.secondary" sx={{ display: { xs: "none", sm: "block" }, ml: 1 }}>
             Local audio studio
           </Typography>
@@ -226,10 +226,12 @@ function App({ engine, startupError }) {
               <ListItemIcon><TableChartOutlinedIcon fontSize="small" /></ListItemIcon>Export edit dataset
             </MenuItem>
           </Menu>
+          <AccountPanel account={account} open={accountOpen} setOpen={setAccountOpen} />
         </Toolbar>
       </AppBar>
       <Container maxWidth={false} component="main" tabIndex={-1} ref={workspace} aria-label="Editing workspace"
-        sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, pt: { xs: 3, md: 4 }, pb: 11, outline: "none" }}>
+        sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 3, md: 4 }, outline: "none" }}>
+        {!account.user && account.error && <Alert severity="warning" sx={{ mb: 2 }}>{account.error}</Alert>}
         {startupError && <Alert severity="error">Could not start Tab Audio: {startupError}</Alert>}
         {!startupError && !session && <Stack role="status" direction="row" spacing={2} sx={{ alignItems: "center" }}>
           <CircularProgress size={20} /><Typography>Loading Tab Audio…</Typography>
@@ -288,7 +290,6 @@ function App({ engine, startupError }) {
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>
-      <AccountPanel account={account} open={accountOpen} setOpen={setAccountOpen} />
       <Dialog open={prompting} onClose={() => { if (!planning) setGoal(null); }} aria-labelledby="agent-title" fullWidth maxWidth="sm">
         <Box component="form" onSubmit={async (event) => {
           event.preventDefault();

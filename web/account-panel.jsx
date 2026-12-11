@@ -1,6 +1,6 @@
 import { Alert, Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, LinearProgress, ListItemIcon, Menu, MenuItem, Stack, Typography } from "@mui/material";
 import CreditCardOutlinedIcon from "@mui/icons-material/CreditCardOutlined";
-import KeyboardArrowUpRoundedIcon from "@mui/icons-material/KeyboardArrowUpRounded";
+import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownRounded";
 import LoginRoundedIcon from "@mui/icons-material/LoginRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
 import { useState } from "react";
@@ -30,28 +30,24 @@ export function AccountPanel({ account, open, setOpen }) {
   const avatar = <Avatar variant="rounded" sx={{ width: 32, height: 32, bgcolor: "primary.main", color: "primary.contrastText", fontSize: 13 }}>{initials}</Avatar>;
   const close = () => setOpen(null);
 
-  return <Box component="aside" aria-label="Account" data-account-controls sx={{
-    position: "fixed", left: { xs: 12, sm: 24 }, bottom: { xs: 12, sm: 20 }, zIndex: "appBar",
-    maxWidth: "calc(100vw - 24px)",
-  }}>
-    {!user ? <>
-      {error && <Alert severity="warning" sx={{ mb: 1 }}>{error}</Alert>}
-      <Button variant="contained" disabled={!ready || busy} startIcon={<LoginRoundedIcon />} onClick={account.signIn}>Sign in</Button>
-    </> : <Button variant="outlined" color="inherit" ref={setAnchor}
+  return <Box role="group" aria-label="Account" data-account-controls sx={{ minWidth: 0 }}>
+    {!user ? <Button variant="contained" disabled={!ready || busy} startIcon={<LoginRoundedIcon />}
+      onClick={account.signIn} sx={{ whiteSpace: "nowrap" }}>Sign in</Button>
+    : <Button variant="outlined" color="inherit" ref={setAnchor}
       aria-label="Account menu" aria-haspopup="menu" aria-expanded={menu}
       aria-controls={menu ? "account-menu" : undefined}
-      startIcon={avatar} endIcon={<KeyboardArrowUpRoundedIcon />} onClick={() => {
+      startIcon={avatar} endIcon={<KeyboardArrowDownRoundedIcon />} onClick={() => {
         if (!usage) void account.refreshUsage();
         setOpen(menu ? null : "menu");
-      }} sx={{ bgcolor: "background.paper", textAlign: "left", boxShadow: 1, gap: 0.5 }}>
-      <Box sx={{ minWidth: 0, maxWidth: 180 }}>
+      }} sx={{ textAlign: "left", gap: 0.5, minWidth: 0 }}>
+      <Box sx={{ display: { xs: "none", sm: "block" }, minWidth: 0, maxWidth: 180 }}>
         <Typography noWrap variant="body2" fontWeight={700}>{name}</Typography>
         {usage && <Typography component="span" variant="caption" color="text.secondary">{usage.plan}</Typography>}
       </Box>
     </Button>}
     <Menu id="account-menu" anchorEl={anchor} open={menu} onClose={close}
-      anchorOrigin={{ vertical: "top", horizontal: "left" }} transformOrigin={{ vertical: "bottom", horizontal: "left" }}
-      slotProps={{ paper: { sx: { width: 304, maxWidth: "calc(100vw - 24px)", mb: 1 } } }}>
+      anchorOrigin={{ vertical: "bottom", horizontal: "right" }} transformOrigin={{ vertical: "top", horizontal: "right" }}
+      slotProps={{ paper: { sx: { width: 304, maxWidth: "calc(100vw - 24px)", mt: 1 } } }}>
       <Box sx={{ px: 1.5, py: 1 }}>
         <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", mb: 1.5 }}>
           {avatar}
