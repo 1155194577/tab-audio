@@ -470,7 +470,7 @@ function App({ engine, startupError }) {
                 refresh();
               }} />
               <Transcript session={session} transport={playback} root={transcript}
-                alignment={session.source === "idle" && <Alignment key={session.sourceRevision}
+                alignment={<Alignment key={session.sourceRevision}
                   engine={engine} session={session} onAligned={() => refresh(true)} />}
                 onDragState={(dragging) => engine.set_dragging(dragging)}
                 onPlaceWord={(...args) => {

@@ -44,6 +44,17 @@ test("locates a pending cut in moved text without deleting line breaks or matchi
   ]);
 });
 
+test("keeps aligned punctuation with its spoken word when other text is edited", () => {
+  const words = [
+    { text: "Go 😊", paragraph: 0, source: 0 },
+    { text: "---\nnow\n...", paragraph: 1, source: 1 },
+  ];
+  assert.deepEqual(transcriptParts(words, transcriptText(words) + "\nAgain"), [
+    { text: "Go 😊", source: 0 }, { newline: true },
+    { text: "---\nnow\n...", source: 1 }, { newline: true }, { text: "Again", source: undefined },
+  ]);
+});
+
 test("keeps the audio of the second take after applying a suggested retake cut", () => {
   const words = ["I", "started", "I", "started", "again"].map((text, source) => ({
     text, source, start: source, end: source + 0.5, paragraph: 0,

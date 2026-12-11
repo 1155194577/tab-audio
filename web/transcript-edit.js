@@ -16,12 +16,35 @@ const wordKey = (text) => {
 };
 
 export function alignTranscript(words, text, reference = words) {
+  const grouped = new Map();
+  for (const { text } of [...words, ...reference]) {
+    if (!/\s/.test(text)) continue;
+    const first = text.match(/^\S+/)?.[0];
+    if (first) grouped.set(first, (grouped.get(first) ?? new Set()).add(text));
+  }
   const tokens = [...text.matchAll(/\r\n?|\n|\S+/g)].map((match) => {
     const [text] = match;
     const start = match.index;
     const span = { start, end: start + text.length };
     return /^[\r\n]/.test(text) ? { ...span, newline: true } : { ...span, text };
   });
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const candidates = grouped.get(token.text);
+    if (!candidates) continue;
+    let longest;
+    for (const candidate of candidates) {
+      const end = token.start + candidate.length;
+      if ((!longest || candidate.length > longest.length) && text.startsWith(candidate, token.start) &&
+          (end === text.length || /\s/.test(text[end]))) longest = candidate;
+    }
+    if (!longest) continue;
+    token.text = longest;
+    token.end = token.start + longest.length;
+    let next = i + 1;
+    while (tokens[next]?.start < token.end) next++;
+    tokens.splice(i + 1, next - i - 1);
+  }
   const target = tokens.filter((token) => !token.newline);
   const available = new Set(words.map((word) => word.source));
   const sourceKeys = reference.map((word) => wordKey(word.text));

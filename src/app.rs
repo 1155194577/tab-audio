@@ -607,11 +607,10 @@ impl Editor {
         #[cfg(target_arch = "wasm32")]
         let checkpoint = if restore {
             let key = save::browser_key(&audio);
-            let checkpoint = save::load(&key).and_then(|saved| match saved {
+            save::load(&key).and_then(|saved| match saved {
                 Some(saved) => Ok(Some(saved)),
-                None => save::load(&save::key(&audio)),
-            });
-            checkpoint
+                None => save::load(&save_key),
+            })
         } else {
             Ok(None)
         };
@@ -1177,13 +1176,14 @@ impl Editor {
 
     fn finish_save(&mut self) {
         if matches!(self.save.state, save::State::Saving(_)) {
-            self.save.finish(&self.checkpoint(), |pending| {
-                #[cfg(target_arch = "wasm32")]
-                let key = save::browser_key(&self.audio);
-                #[cfg(not(target_arch = "wasm32"))]
-                let key = &self.save_key;
-                save::store(key.as_ref(), pending)
-            });
+            #[cfg(target_arch = "wasm32")]
+            let aligned_key = self.aligned.then(|| save::browser_key(&self.audio));
+            #[cfg(target_arch = "wasm32")]
+            let key = aligned_key.as_deref().unwrap_or(&self.save_key);
+            #[cfg(not(target_arch = "wasm32"))]
+            let key = &self.save_key;
+            self.save
+                .finish(&self.checkpoint(), |pending| save::store(key, pending));
         }
     }
 

@@ -215,6 +215,7 @@ pub fn key(audio: &Audio) -> String {
     audio_key(audio, "v2", f32::to_le_bytes)
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
 pub fn browser_key(audio: &Audio) -> String {
     audio_key(audio, "pcm16", |sample| {
         crate::audio::pcm16(sample).to_le_bytes()
