@@ -641,6 +641,11 @@ impl Editor {
         let at = proposal.at;
         self.reveal_caret = true;
         self.update_plan(None);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.clear_stale_agent_reviews() {
+            self.session.clear_redo();
+            self.feedback.clear_redo();
+        }
         let time = self
             .timeline
             .as_ref()
@@ -952,7 +957,7 @@ impl Editor {
     #[cfg(not(target_arch = "wasm32"))]
     fn clear_stale_agent_reviews(&mut self) -> bool {
         clear_stale_agent_edits(
-            self.codec,
+            self.effective_codec(),
             &self.suggestions,
             &mut self.session,
             &mut self.agent_edits,
@@ -991,6 +996,22 @@ impl Editor {
         self.timeline.is_some()
             || self.codec == Codec::Crossfade
             || self.transport.lock().unwrap().decoded.is_some()
+    }
+
+    fn effective_codec(&self) -> Codec {
+        if self.timeline.is_some() {
+            Codec::Crossfade
+        } else {
+            self.codec
+        }
+    }
+
+    fn effective_track(&self) -> Option<&Arc<TokenTrack>> {
+        if self.effective_codec() == Codec::Crossfade {
+            None
+        } else {
+            self.codec_track.as_ref()
+        }
     }
 
     fn seek(&self, time: f64) {
@@ -1096,7 +1117,7 @@ impl Editor {
             seam_warning: agent.map(|(_, warning)| warning),
             requested_cut: cut,
             effective_cut,
-            codec: self.codec,
+            codec: self.effective_codec(),
             context: feedback::Context {
                 recording_duration: self.audio.duration(),
                 playhead: self
@@ -1104,7 +1125,7 @@ impl Editor {
                     .time(self.transport.lock().unwrap().position as usize),
                 prior_cuts: self.cuts().len(),
                 transcript: feedback::TranscriptContext::new(&self.words, effective_cut),
-                token_frames: self.codec_track.as_ref().map(|track| track.range(cut)),
+                token_frames: self.effective_track().map(|track| track.range(cut)),
             },
         }
     }
@@ -1159,7 +1180,7 @@ impl Editor {
             self.status = format!(
                 "Applied {} • {}",
                 label.to_lowercase(),
-                if self.codec == Codec::Crossfade {
+                if self.effective_codec() == Codec::Crossfade {
                     "previewing the join"
                 } else {
                     "decoding token splice…"
@@ -1205,6 +1226,9 @@ impl Editor {
             }
             self.feedback.undo();
         }
+        self.token_selection = None;
+        self.token_anchor = None;
+        self.update_plan(None);
         #[cfg(not(target_arch = "wasm32"))]
         let cleared = self.clear_stale_agent_reviews();
         #[cfg(target_arch = "wasm32")]
@@ -1213,9 +1237,6 @@ impl Editor {
             self.session.clear_redo();
             self.feedback.clear_redo();
         }
-        self.token_selection = None;
-        self.token_anchor = None;
-        self.update_plan(None);
         self.transport.lock().unwrap().playing = false;
         if let Some(i) = self.session.focus {
             self.seek(self.source_to_timeline(self.suggestions[i].cut.start));
@@ -1547,11 +1568,6 @@ impl Editor {
         scope: std::ops::Range<usize>,
         selection: bool,
     ) -> agent::Request {
-        let (codec, track) = if self.timeline.is_some() {
-            (Codec::Crossfade, None)
-        } else {
-            (self.codec, self.codec_track.clone())
-        };
         agent::Request {
             goal,
             audio: self.audio.clone(),
@@ -1560,8 +1576,8 @@ impl Editor {
             selection,
             suggestions: self.suggestions.clone(),
             applied: self.cuts(),
-            codec,
-            track,
+            codec: self.effective_codec(),
+            track: self.effective_track().cloned(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
             whisper_model: self.whisper_model.clone(),
         }
@@ -1597,14 +1613,19 @@ impl Editor {
         let count = review.edits.len();
         let warnings = review.edits.iter().filter(|e| e.warning.is_some()).count();
         let mut first = None;
+        let track = if review.codec == Codec::Crossfade {
+            None
+        } else {
+            review.track.as_deref()
+        };
         for edit in review.edits {
-            let target = self.display_cut(edit.cut);
+            let target = Self::cut_for_track(track, edit.cut);
             let index = self
                 .suggestions
                 .iter()
                 .enumerate()
                 .find_map(|(i, suggestion)| {
-                    let cut = self.display_cut(suggestion.cut);
+                    let cut = Self::cut_for_track(track, suggestion.cut);
                     (self.session.decisions[i] == Decision::Pending
                         && cut.start == target.start
                         && cut.end == target.end)
@@ -1630,7 +1651,7 @@ impl Editor {
                 index,
                 ReviewedEdit {
                     #[cfg(not(target_arch = "wasm32"))]
-                    codec: self.codec,
+                    codec: review.codec,
                     edit,
                     planner: review.source,
                     proposal_id,
@@ -1705,7 +1726,11 @@ impl Editor {
     }
 
     fn display_cut(&self, cut: Cut) -> Cut {
-        self.codec_track.as_ref().map_or(cut, |track| {
+        Self::cut_for_track(self.effective_track().map(Arc::as_ref), cut)
+    }
+
+    fn cut_for_track(track: Option<&TokenTrack>, cut: Cut) -> Cut {
+        track.map_or(cut, |track| {
             let range = track.range(cut);
             Cut {
                 start: track.time(range.start),
@@ -2667,6 +2692,64 @@ mod tests {
         assert_eq!(editor.timeline_to_source(0.75), 0.25);
         editor.history(false);
         assert_eq!(editor.peaks, original);
+    }
+
+    #[test]
+    fn crossfade_agent_review_keeps_exact_cut_and_survives_fallback_codec_switch() {
+        let mut editor = editor_with_wrapped_transcript();
+        let wider = Cut {
+            start: 0.25,
+            end: 0.8,
+        };
+        let proposed = Cut {
+            start: 0.3,
+            end: 0.77,
+        };
+        editor.suggestions.push(Suggestion {
+            kind: Kind::Filler,
+            cut: wider,
+        });
+        editor.session = Session::new(1);
+        editor.begin_typing("novel".into());
+        editor.decide_typing(Decision::Accepted);
+        editor.choose_codec(Codec::Mimi);
+        let track = Arc::new(
+            TokenTrack::new(
+                crate::codec::Spec {
+                    sample_rate: 1000,
+                    hop: 500,
+                    codebooks: 1,
+                    vocabulary: 2,
+                },
+                3000,
+                vec![vec![0]; 6],
+            )
+            .unwrap(),
+        );
+        assert_eq!(track.range(wider), track.range(proposed));
+        editor.codec_track = Some(track);
+        let request = editor.agent_request("remove filler".into(), 0..3, false);
+        editor.apply_review(Ok(agent::Review {
+            codec: request.codec,
+            track: request.track,
+            source: "Offline planner",
+            edits: vec![agent::Edit {
+                cut: proposed,
+                reason: "test".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        assert_eq!(editor.session.focus, Some(1));
+        assert_eq!(editor.agent_edits[&1].codec, Codec::Crossfade);
+        editor.choose_codec(Codec::SpeechTokenizer);
+        assert!(editor.agent_edits.contains_key(&1));
+        editor.session.focus = Some(1);
+        editor.decide_suggestion(Decision::Accepted);
+        let [cut] = editor.cuts()[..] else {
+            panic!("expected one accepted cut")
+        };
+        assert_eq!((cut.start, cut.end), (proposed.start, proposed.end));
     }
 
     #[test]
