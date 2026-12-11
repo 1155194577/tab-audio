@@ -551,6 +551,7 @@ function App({ engine, initial, initialTransport, startupError }) {
             <DialogContentText sx={{ mb: 2 }}>
               Describe the edits you want. The {desktop ? "agent" : "offline agent"} reviews {session?.selection ? "the selected words" : "the entire take"};
               you decide which suggestions to apply.
+              {desktop ? " If an online planner API key is configured, your editing goal and scoped transcript are sent to that planner; otherwise planning runs locally." : ""}
             </DialogContentText>
             <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"
               error={!!planError} helperText={planError}
