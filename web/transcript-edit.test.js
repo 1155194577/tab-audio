@@ -102,6 +102,13 @@ test("same-line punctuation cannot be grouped across a recorded paragraph gap", 
   ]);
 });
 
+test("matching neighbors identify the surviving take even when its spelling changes", () => {
+  const words = ["Go", "first", "second", "go —", "now"].map((text, source) => ({ text, source }));
+  assert.deepEqual(transcriptParts(words, "Go now"), [
+    { text: "Go", source: 3 }, { text: "now", source: 4 },
+  ]);
+});
+
 test("keeps the audio of the second take after applying a suggested retake cut", () => {
   const words = ["I", "started", "I", "started", "again"].map((text, source) => ({
     text, source, start: source, end: source + 0.5, paragraph: 0,

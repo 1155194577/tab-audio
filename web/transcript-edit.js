@@ -65,24 +65,37 @@ export function alignTranscript(words, text, reference = words) {
   const sourceForms = new Map();
   const targetCounts = new Map();
   sourceKeys.forEach((key, i) => {
-    if (!sourceForms.has(key)) sourceForms.set(key, { count: 0, texts: new Set() });
+    if (!sourceForms.has(key)) sourceForms.set(key, { indices: [], texts: new Set() });
     const forms = sourceForms.get(key);
-    forms.count++;
+    forms.indices.push(i);
     forms.texts.add(reference[i].text);
   });
   for (const key of targetKeys) targetCounts.set(key, (targetCounts.get(key) ?? 0) + 1);
+  const contextualSources = new Map();
+  targetKeys.forEach((key, i) => {
+    const candidates = sourceForms.get(key)?.indices;
+    if (targetCounts.get(key) !== 1 || !candidates || candidates.length < 2) return;
+    const score = (j) => [-1, 1].filter(step => {
+      const neighbor = targetKeys[i + step];
+      return neighbor !== undefined && neighbor !== key && sourceKeys[j + step] === neighbor;
+    }).length;
+    const ranked = candidates.map(j => [j, score(j)]).sort((a, b) => b[1] - a[1]);
+    if (ranked[0][1] > ranked[1][1]) contextualSources.set(key, ranked[0][0]);
+  });
   const used = new Set();
   const matched = new Set();
   let sourceIndex = 0;
   let targetIndex = 0;
   // Bound the diff cost for large replacements; unmatched tokens still reuse source clips.
-  const changes = diffArrays(reference.map(({ text }, i) => ({ text, key: sourceKeys[i] })),
+  const changes = diffArrays(reference.map(({ text }, i) => ({ text, key: sourceKeys[i], index: i })),
     target.map(({ text }, i) => ({ text, key: targetKeys[i] })), {
       maxEditLength: 1024,
       comparator: (source, target) => {
         if (source.key !== target.key) return false;
+        const contextual = contextualSources.get(source.key);
+        if (contextual !== undefined) return source.index === contextual;
         const forms = sourceForms.get(source.key);
-        return source.text === target.text || forms.count <= targetCounts.get(target.key) || !forms.texts.has(target.text);
+        return source.text === target.text || forms.indices.length <= targetCounts.get(target.key) || !forms.texts.has(target.text);
       },
     }) ?? [];
   for (const { count, added, removed } of changes) {
