@@ -8,6 +8,7 @@ mod feedback;
 mod ml;
 mod playback;
 mod session;
+mod transcript;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

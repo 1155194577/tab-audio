@@ -8,7 +8,7 @@ Each line is a standalone JSON object. Desktop appends to `tab-audio-feedback.js
 | --- | --- |
 | `schema` | Version number. Old desktop logs may also contain schema 1 rows; new rows don't replace them. |
 | `session_id`, `event_id`, `timestamp_ms` | Editor instance ID, increasing event number within that instance, and Unix milliseconds. |
-| `action` | `suggest` when a detector or agent edit enters the review queue, `accept` for Tab/Apply, `skip` for Esc/Skip, `manual` when Delete cuts selected words or token frames, or `undo` for a reverted action. |
+| `action` | `suggest` when a detector or agent edit enters the review queue, `accept` for Tab/Apply, `skip` for Esc/Skip, `manual` for a word or token cut, or `undo` for a reverted action. Redo re-records the original action and context with a new event ID. |
 | `proposal_id` | Event ID of the `suggest` row within the same session, or null for manual cuts. An agent proposal that reuses a detector slot gets its own ID. |
 | `undoes_event_id` | For Undo, event ID of the particular accept, skip, or manual action it reverses in the same session. Null otherwise. Undo copies that action's edit and context, rather than sampling new context. |
 | `source`, `kind` | Source is `detector`, `agent`, `manual_transcript`, or `manual_token`. Kind is `filler`, `pause`, `breath`, `retake`, `agent`, or null for manual cuts. |

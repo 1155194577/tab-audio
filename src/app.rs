@@ -8,11 +8,14 @@ use crate::{
     feedback::{self, Action, Dataset, Source},
     playback::{self, Transport},
     session::{Decision, Session},
+    transcript::{self, Cursor},
 };
 use eframe::egui::{
     self, Align, Color32, Context, Frame, Key, Layout, Margin, Modifiers, RichText, Sense, Stroke,
     Ui, pos2, vec2,
 };
+#[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
+use std::io::Write;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -70,13 +73,24 @@ enum Shortcut {
     Accept,
     Skip,
     Undo,
+    Redo,
     Play,
     Delete,
+    Backspace,
+    SelectAll,
+    Copy,
+    Cut,
+    Move(Key, bool, bool),
     Agent,
 }
 
 impl Shortcut {
     fn from_event(event: &egui::Event) -> Option<(Self, bool)> {
+        match event {
+            egui::Event::Copy => return Some((Self::Copy, false)),
+            egui::Event::Cut => return Some((Self::Cut, false)),
+            _ => {}
+        }
         let egui::Event::Key {
             key,
             modifiers,
@@ -91,10 +105,28 @@ impl Shortcut {
             Key::Tab if modifiers.matches_exact(Modifiers::SHIFT) => Self::Previous,
             Key::Tab if modifiers.is_none() => Self::Accept,
             Key::Escape if modifiers.is_none() => Self::Skip,
+            Key::Z if modifiers.matches_exact(Modifiers::COMMAND.plus(Modifiers::SHIFT)) => {
+                Self::Redo
+            }
             Key::Z if modifiers.matches_exact(Modifiers::COMMAND) => Self::Undo,
+            Key::Y if modifiers.matches_exact(Modifiers::COMMAND) => Self::Redo,
+            Key::A if modifiers.matches_exact(Modifiers::COMMAND) => Self::SelectAll,
+            #[cfg(target_arch = "wasm32")]
+            Key::X if modifiers.matches_exact(Modifiers::COMMAND) => Self::Cut,
             Key::I if modifiers.matches_exact(Modifiers::COMMAND) => Self::Agent,
             Key::Space if modifiers.is_none() => Self::Play,
             Key::Delete if modifiers.is_none() => Self::Delete,
+            Key::Backspace if modifiers.is_none() => Self::Backspace,
+            Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::Home
+            | Key::End
+                if !modifiers.alt =>
+            {
+                Self::Move(*key, modifiers.shift, modifiers.command || modifiers.ctrl)
+            }
             _ => return None,
         };
         Some((action, *repeat))
@@ -104,7 +136,7 @@ impl Shortcut {
         let mut actions = Vec::new();
         events.retain(|event| {
             if let Some((action, repeat)) = Self::from_event(event) {
-                if !repeat {
+                if !repeat || matches!(action, Self::Move(..) | Self::Delete | Self::Backspace) {
                     actions.push(action);
                 }
                 false
@@ -127,7 +159,9 @@ pub struct Editor {
     transport: Arc<Mutex<Transport>>,
     stream: Option<cpal::Stream>,
     status: String,
-    selection: Option<(usize, usize)>,
+    cursor: Cursor,
+    drag_selecting: bool,
+    word_rects: Vec<(usize, egui::Rect)>,
     peaks: Vec<f32>,
     cache: Vec<Arc<Join>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -236,7 +270,9 @@ impl Editor {
             transport,
             stream,
             status,
-            selection: None,
+            cursor: Cursor::default(),
+            drag_selecting: false,
+            word_rects: Vec::new(),
             peaks,
             cache: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -365,6 +401,8 @@ impl Editor {
             format!("Preparing {codec} token frames and preview…")
         };
         if self.clear_stale_agent_reviews() {
+            self.session.clear_redo();
+            self.feedback.clear_redo();
             self.status
                 .push_str(" • Pending agent reviews cleared; reopen the agent to replan.");
         }
@@ -540,19 +578,34 @@ impl Editor {
         } else {
             self.status = format!("Skipped {}", label.to_lowercase());
         }
-        self.selection = None;
+        if self.cursor.active {
+            self.cursor.place(self.cursor.caret, false);
+        }
         self.token_selection = None;
         self.token_anchor = None;
         self.queue();
     }
 
-    fn undo(&mut self) {
-        self.session.undo();
-        self.feedback.undo();
+    fn history(&mut self, redo: bool) {
+        if redo {
+            if !self.session.redo() {
+                return;
+            }
+            self.feedback.redo();
+        } else {
+            if !self.session.undo() {
+                return;
+            }
+            self.feedback.undo();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let cleared = self.clear_stale_agent_reviews();
         #[cfg(target_arch = "wasm32")]
         let cleared = false;
+        if cleared {
+            self.session.clear_redo();
+            self.feedback.clear_redo();
+        }
         self.token_selection = None;
         self.token_anchor = None;
         self.update_plan(None);
@@ -563,12 +616,14 @@ impl Editor {
         self.queue();
         self.status = if cleared {
             "Undo • Previous-engine agent review cleared; reopen the agent to replan.".to_owned()
+        } else if redo {
+            "Redo • edit queue updated".to_owned()
         } else {
             "Undo • edit queue updated".to_owned()
         };
     }
 
-    fn manual(&mut self) {
+    fn manual(&mut self, backward: bool, selection_only: bool) {
         if let Some((a, b)) = self.token_selection.take()
             && let Some(track) = &self.codec_track
         {
@@ -583,14 +638,97 @@ impl Editor {
             self.manual_cut(cut, Source::ManualToken);
             return;
         }
-        if let Some((a, b)) = self.selection.take() {
-            let cut = Cut {
-                start: self.words[a.min(b)].start,
-                end: self.words[a.max(b)].end,
-            };
-            self.status = format!("Manually cut {} selected word(s)", a.abs_diff(b) + 1);
+        if !self.cursor.active {
+            return;
+        }
+        let cuts = self.cuts();
+        let selection = self.cursor.selection().or_else(|| {
+            (!selection_only)
+                .then(|| self.cursor.adjacent(&self.words, &cuts, backward))
+                .flatten()
+                .map(|i| i..i + 1)
+        });
+        if let Some(range) = selection
+            && self.words[range.clone()]
+                .iter()
+                .any(|word| !transcript::is_cut(word, &cuts))
+            && let Some(cut) = transcript::selection_cut(&self.words, range.clone())
+        {
+            self.cursor.place(range.start, false);
+            self.status = format!("Manually cut {} word(s)", range.len());
             self.manual_cut(cut, Source::ManualTranscript);
         }
+    }
+
+    fn copy_selection(&self, ctx: &Context) {
+        if let Some(range) = self.cursor.selection() {
+            let text = transcript::selection_text(&self.words, range, &self.cuts());
+            if !text.is_empty() {
+                ctx.copy_text(text);
+            }
+        }
+    }
+
+    fn move_caret(&mut self, key: Key, extend: bool, jump: bool) {
+        self.token_selection = None;
+        let caret = self.cursor.caret;
+        let len = self.words.len();
+        let rect = self
+            .word_rects
+            .iter()
+            .find(|(i, _)| *i == caret)
+            .or_else(|| self.word_rects.last());
+        let on_row = |a: egui::Rect, b: egui::Rect| (a.center().y - b.center().y).abs() < 4.0;
+        let next = match key {
+            Key::ArrowLeft | Key::ArrowRight => {
+                let backward = key == Key::ArrowLeft;
+                if let Some(range) = self.cursor.selection().filter(|_| !extend) {
+                    if backward { range.start } else { range.end }
+                } else if let Some(i) = self.cursor.adjacent(&self.words, &self.cuts(), backward) {
+                    i + usize::from(!backward)
+                } else if backward {
+                    0
+                } else {
+                    len
+                }
+            }
+            Key::Home | Key::End if !jump => rect.map_or(caret, |(_, row)| {
+                let mut words = self.word_rects.iter().filter(|(_, r)| on_row(*r, *row));
+                if key == Key::Home {
+                    words.next().map_or(caret, |(i, _)| *i)
+                } else {
+                    words.next_back().map_or(caret, |(i, _)| *i + 1)
+                }
+            }),
+            Key::Home => 0,
+            Key::End => len,
+            Key::ArrowUp | Key::ArrowDown => rect.map_or(caret, |(i, current)| {
+                let x = if caret > *i {
+                    current.right()
+                } else {
+                    current.left()
+                };
+                let direction = if key == Key::ArrowUp { -1.0 } else { 1.0 };
+                self.word_rects
+                    .iter()
+                    .filter(|(_, r)| (r.center().y - current.center().y) * direction >= 4.0)
+                    .min_by(|(_, a), (_, b)| {
+                        (a.center().y - current.center().y)
+                            .abs()
+                            .total_cmp(&(b.center().y - current.center().y).abs())
+                            .then_with(|| {
+                                (a.center().x - x)
+                                    .abs()
+                                    .total_cmp(&(b.center().x - x).abs())
+                            })
+                    })
+                    .map_or(if direction < 0.0 { 0 } else { len }, |(i, r)| {
+                        *i + usize::from(x > r.center().x)
+                    })
+            }),
+            _ => return,
+        };
+        self.cursor.place(next, extend);
     }
 
     fn manual_cut(&mut self, cut: Cut, source: Source) {
@@ -687,9 +825,23 @@ impl Editor {
                     self.queue();
                 }
                 Shortcut::Skip => self.decide(Decision::Skipped),
-                Shortcut::Undo => self.undo(),
+                Shortcut::Undo => self.history(false),
+                Shortcut::Redo => self.history(true),
                 Shortcut::Play => self.toggle(),
-                Shortcut::Delete => self.manual(),
+                Shortcut::Delete => self.manual(false, false),
+                Shortcut::Backspace => self.manual(true, false),
+                Shortcut::SelectAll => {
+                    self.token_selection = None;
+                    self.cursor.select_all(self.words.len());
+                }
+                Shortcut::Copy => self.copy_selection(ctx),
+                Shortcut::Cut => {
+                    self.copy_selection(ctx);
+                    if self.cursor.selection().is_some() {
+                        self.manual(false, true);
+                    }
+                }
+                Shortcut::Move(key, extend, jump) => self.move_caret(key, extend, jump),
                 Shortcut::Agent => {
                     if !self.agent_busy() {
                         self.prompt = Some(String::new());
@@ -711,10 +863,9 @@ impl Editor {
     fn submit_agent(&mut self, #[cfg(not(target_arch = "wasm32"))] ctx: &Context) {
         let goal = self.prompt.take().unwrap_or_default();
         let (scope, selection) = self
-            .selection
-            .map_or((0..self.words.len(), false), |(a, b)| {
-                (a.min(b)..a.max(b) + 1, true)
-            });
+            .cursor
+            .selection()
+            .map_or((0..self.words.len(), false), |range| (range, true));
         let request = agent::Request {
             goal,
             audio: self.audio.clone(),
@@ -816,7 +967,9 @@ impl Editor {
         }
         if let Some(first) = first {
             self.session.focus = Some(first);
-            self.selection = None;
+            if self.cursor.active {
+                self.cursor.place(self.cursor.caret, false);
+            }
             self.token_selection = None;
             self.token_anchor = None;
             self.seek(self.suggestions[first].cut.start);
@@ -837,7 +990,7 @@ impl Editor {
             ui.add_space(12.0);
         } else if let Some(goal) = &mut self.prompt {
             ui.label(caption(
-                if self.selection.is_some() {
+                if self.cursor.selection().is_some() {
                     "AGENT / SELECTED WORDS"
                 } else {
                     "AGENT / WHOLE CLIP"
@@ -1056,7 +1209,7 @@ impl Editor {
                     },
                     i,
                 ));
-                self.selection = None;
+                self.cursor = Cursor::default();
                 self.seek(track.time(i));
             }
         }
@@ -1137,6 +1290,7 @@ impl Editor {
             let time = f64::from((at.x - rect.left()) / rect.width()) * duration;
             self.token_anchor = Some(time);
             self.token_selection = None;
+            self.cursor = Cursor::default();
             self.seek(time);
         }
     }
@@ -1145,11 +1299,18 @@ impl Editor {
         let cuts = self.cuts();
         let mut last = None;
         let mut click = None;
+        let mut drag_start = None;
         let mut focus = None;
+        let mut word_rects = Vec::with_capacity(self.words.len());
+        let selection = self.cursor.selection();
         egui::ScrollArea::vertical()
             .id_salt("transcript")
             .max_height(height)
             .auto_shrink([false; 2])
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: false,
+                ..Default::default()
+            })
             .show(ui, |ui| {
                 for (i, w) in self.words.iter().enumerate() {
                     if last == Some(w.paragraph) {
@@ -1166,7 +1327,7 @@ impl Editor {
                                 start: w.start,
                                 end: w.end,
                             };
-                            let accepted = cuts.iter().any(|c| c.overlaps(span));
+                            let accepted = transcript::is_cut(w, &cuts);
                             let ghost = self
                                 .suggestions
                                 .iter()
@@ -1177,9 +1338,8 @@ impl Editor {
                                 })
                                 .map(|(j, _)| j);
                             let focused = ghost.is_some() && ghost == self.session.focus;
-                            let selected = self
-                                .selection
-                                .is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&i));
+                            let selected =
+                                selection.as_ref().is_some_and(|range| range.contains(&i));
                             let color = if accepted {
                                 MINT
                             } else if ghost.is_some() || selected {
@@ -1197,9 +1357,39 @@ impl Editor {
                             if w.start <= position && position < w.end {
                                 label = label.underline();
                             }
-                            let response = ui.add(egui::Label::new(label).sense(Sense::click()));
-                            if response.clicked() {
-                                click = Some(i);
+                            let response = ui
+                                .add(egui::Label::new(label).sense(Sense::click_and_drag()))
+                                .on_hover_cursor(egui::CursorIcon::Text);
+                            word_rects.push((i, response.rect));
+                            if self.cursor.active && selection.is_none() {
+                                let caret_x = if self.cursor.caret == i {
+                                    Some(response.rect.left() - 1.0)
+                                } else if self.cursor.caret == i + 1 && i + 1 == self.words.len() {
+                                    Some(response.rect.right() + 1.0)
+                                } else {
+                                    None
+                                };
+                                if let Some(x) = caret_x {
+                                    ui.painter().line_segment(
+                                        [
+                                            pos2(x, response.rect.top()),
+                                            pos2(x, response.rect.bottom()),
+                                        ],
+                                        Stroke::new(1.5_f32, VIOLET),
+                                    );
+                                }
+                            }
+                            if response.clicked_by(egui::PointerButton::Primary) {
+                                let after = response
+                                    .interact_pointer_pos()
+                                    .is_some_and(|p| p.x > response.rect.center().x);
+                                click = Some((i, after));
+                            }
+                            if response.drag_started_by(egui::PointerButton::Primary) {
+                                let after = ui
+                                    .input(|input| input.pointer.press_origin())
+                                    .is_some_and(|p| p.x > response.rect.center().x);
+                                drag_start = Some(i + usize::from(after));
                             }
                             for (j, s) in self.suggestions.iter().enumerate() {
                                 if matches!(s.kind, Kind::Pause | Kind::Breath | Kind::Agent)
@@ -1244,21 +1434,40 @@ impl Editor {
                     ui.add_space(18.0);
                 }
             });
+        self.word_rects = word_rects;
         if let Some(j) = focus {
             self.session.focus = Some(j);
             self.token_anchor = None;
             self.token_selection = None;
             self.queue();
         }
-        if let Some(i) = click {
+        let shift = ui.input(|input| input.modifiers.shift);
+        if let Some(start) = drag_start {
+            self.cursor.place(start, shift);
+            self.drag_selecting = true;
+            self.token_selection = None;
+            self.token_anchor = None;
+        }
+        if self.drag_selecting {
+            if let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
+                && let Some((i, rect)) = self.word_rects.iter().min_by(|(_, a), (_, b)| {
+                    a.distance_sq_to_pos(pointer)
+                        .total_cmp(&b.distance_sq_to_pos(pointer))
+                })
+            {
+                self.cursor
+                    .place(i + usize::from(pointer.x > rect.center().x), true);
+            }
+            self.drag_selecting = ui.input(|input| input.pointer.primary_down());
+            ui.ctx().request_repaint();
+        } else if let Some((i, after)) = click {
             self.token_anchor = Some(self.words[i].start);
             self.token_selection = None;
-            if ui.input(|input| input.modifiers.shift) {
-                self.selection = Some((self.selection.map_or(i, |(start, _)| start), i));
-            } else {
-                self.selection = Some((i, i));
+            self.cursor.place(i + usize::from(after), shift);
+            if !shift {
                 self.seek(self.words[i].start);
             }
+            ui.ctx().request_repaint();
         }
     }
 
@@ -1380,8 +1589,9 @@ impl Editor {
                     },
                     "Open agent",
                 ),
-                ("Shift + Click", "Select word range"),
-                ("Delete", "Cut selected words"),
+                ("Shift + Arrow / Drag", "Select words"),
+                ("Ctrl + A", "Select all"),
+                ("Delete / Backspace", "Cut words"),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(key).monospace().color(VIOLET));

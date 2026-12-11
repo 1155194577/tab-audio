@@ -1,0 +1,101 @@
+use crate::edit::{Cut, Word};
+use std::ops::Range;
+
+#[derive(Default)]
+pub struct Cursor {
+    pub caret: usize,
+    anchor: Option<usize>,
+    pub active: bool,
+}
+
+impl Cursor {
+    pub fn place(&mut self, caret: usize, extend: bool) {
+        self.anchor = extend.then_some(self.anchor.unwrap_or(self.caret));
+        self.caret = caret;
+        self.active = true;
+    }
+
+    pub fn select_all(&mut self, len: usize) {
+        self.place(0, false);
+        self.place(len, true);
+    }
+
+    pub fn selection(&self) -> Option<Range<usize>> {
+        let anchor = self.anchor?;
+        (anchor != self.caret).then_some(anchor.min(self.caret)..anchor.max(self.caret))
+    }
+
+    pub fn adjacent(&self, words: &[Word], cuts: &[Cut], backward: bool) -> Option<usize> {
+        let available = |&i: &usize| !is_cut(&words[i], cuts);
+        if backward {
+            (0..self.caret).rev().find(available)
+        } else {
+            (self.caret..words.len()).find(available)
+        }
+    }
+}
+
+pub fn is_cut(word: &Word, cuts: &[Cut]) -> bool {
+    cuts.iter().any(|cut| {
+        cut.overlaps(Cut {
+            start: word.start,
+            end: word.end,
+        })
+    })
+}
+
+pub fn selection_cut(words: &[Word], range: Range<usize>) -> Option<Cut> {
+    let selected = words.get(range)?;
+    Some(Cut {
+        start: selected.first()?.start,
+        end: selected.last()?.end,
+    })
+}
+
+pub fn selection_text(words: &[Word], range: Range<usize>, cuts: &[Cut]) -> String {
+    let mut last = None;
+    let mut text = String::new();
+    for word in words[range].iter().filter(|word| !is_cut(word, cuts)) {
+        if let Some(paragraph) = last {
+            text.push(if paragraph == word.paragraph {
+                ' '
+            } else {
+                '\n'
+            });
+        }
+        text.push_str(&word.text);
+        last = Some(word.paragraph);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reversed_selection_and_select_all_snap_to_word_times() {
+        let words: Vec<_> = (0..3)
+            .map(|i| Word {
+                text: i.to_string(),
+                start: i as f64 + 0.25,
+                end: i as f64 + 0.75,
+                paragraph: i / 2,
+            })
+            .collect();
+        let mut cursor = Cursor::default();
+        cursor.place(3, false);
+        cursor.place(1, true);
+        let range = cursor.selection().unwrap();
+        let cut = selection_cut(&words, range.clone()).unwrap();
+        assert_eq!((cut.start, cut.end), (1.25, 2.75));
+        assert_eq!(selection_text(&words, range, &[]), "1\n2");
+        assert_eq!(cursor.adjacent(&words, &[cut], false), None);
+        cursor.select_all(words.len());
+        let cut = selection_cut(&words, cursor.selection().unwrap()).unwrap();
+        assert_eq!((cut.start, cut.end), (0.25, 2.75));
+        cursor.place(2, false);
+        assert!(cursor.selection().is_none());
+        assert!(selection_cut(&words, 2..2).is_none());
+    }
+}
