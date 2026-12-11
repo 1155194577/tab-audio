@@ -36,7 +36,7 @@ pub enum Source {
     ManualToken,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct TranscriptContext {
     overlapping_words: usize,
     words_before: Vec<Cut>,
@@ -62,7 +62,7 @@ impl TranscriptContext {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Context {
     pub recording_duration: f64,
     pub playhead: f64,
@@ -71,7 +71,7 @@ pub struct Context {
     pub token_frames: Option<Range<usize>>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Edit {
     pub source: Source,
     pub kind: Option<Kind>,
@@ -100,6 +100,7 @@ pub struct Dataset {
     session_id: String,
     next_event_id: u64,
     history: Vec<Event>,
+    future: Vec<Event>,
     pub error: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     path: PathBuf,
@@ -115,6 +116,7 @@ impl Dataset {
             session_id: format!("{}-{nonce:x}", now_ms()),
             next_event_id: 1,
             history: Vec::new(),
+            future: Vec::new(),
             error: None,
             #[cfg(not(target_arch = "wasm32"))]
             path: std::env::var_os("TAB_AUDIO_FEEDBACK")
@@ -154,6 +156,11 @@ impl Dataset {
     }
 
     pub fn record(&mut self, action: Action, proposal_id: Option<u64>, edit: Edit) {
+        self.clear_redo();
+        self.record_change(action, proposal_id, edit);
+    }
+
+    fn record_change(&mut self, action: Action, proposal_id: Option<u64>, edit: Edit) {
         let event = self.event(action, proposal_id, edit);
         self.write(&event);
         self.history.push(event);
@@ -161,8 +168,9 @@ impl Dataset {
 
     fn undo_event(&mut self) -> Option<Event> {
         let previous = self.history.pop()?;
-        let mut event = self.event(Action::Undo, previous.proposal_id, previous.edit);
+        let mut event = self.event(Action::Undo, previous.proposal_id, previous.edit.clone());
         event.undoes_event_id = Some(previous.event_id);
+        self.future.push(previous);
         Some(event)
     }
 
@@ -170,6 +178,16 @@ impl Dataset {
         if let Some(event) = self.undo_event() {
             self.write(&event);
         }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(previous) = self.future.pop() {
+            self.record_change(previous.action, previous.proposal_id, previous.edit);
+        }
+    }
+
+    pub fn clear_redo(&mut self) {
+        self.future.clear();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

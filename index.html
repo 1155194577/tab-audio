@@ -15,8 +15,11 @@
     <canvas id="tab-audio" tabindex="0" aria-label="Tab Audio editor"></canvas>
     <script>
       window.addEventListener("keydown", (event) => {
-        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
-            event.key.toLowerCase() === "i") {
+        const key = event.key.toLowerCase();
+        const canvasFocused = event.target === document.getElementById("tab-audio");
+        if ((event.ctrlKey || event.metaKey) && !event.altKey &&
+            ((!event.shiftKey && key === "i") ||
+             (canvasFocused && (key === "z" || (!event.shiftKey && ["a", "x", "y"].includes(key)))))) {
           event.preventDefault();
         }
       }, { capture: true });

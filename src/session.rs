@@ -7,8 +7,9 @@ pub enum Decision {
     Skipped,
 }
 
-enum Undo {
-    Decision(usize),
+#[derive(Clone, Copy)]
+pub enum Change {
+    Decision(usize, Decision),
     Manual(Cut),
 }
 
@@ -16,7 +17,8 @@ pub struct Session {
     pub decisions: Vec<Decision>,
     pub focus: Option<usize>,
     pub manual: Vec<Cut>,
-    history: Vec<Undo>,
+    history: Vec<Change>,
+    future: Vec<Change>,
 }
 
 impl Session {
@@ -26,13 +28,15 @@ impl Session {
             focus: (count > 0).then_some(0),
             manual: Vec::new(),
             history: Vec::new(),
+            future: Vec::new(),
         }
     }
 
     pub fn decide(&mut self, decision: Decision) -> Option<usize> {
         let i = self.focus?;
         self.decisions[i] = decision;
-        self.history.push(Undo::Decision(i));
+        self.history.push(Change::Decision(i, decision));
+        self.clear_redo();
         let next = self.pending_from(i).next();
         self.focus = next;
         Some(i)
@@ -55,21 +59,43 @@ impl Session {
 
     pub fn add_manual(&mut self, cut: Cut) {
         self.manual.push(cut);
-        self.history.push(Undo::Manual(cut));
+        self.history.push(Change::Manual(cut));
+        self.clear_redo();
     }
 
-    pub fn undo(&mut self) -> Option<Cut> {
-        match self.history.pop()? {
-            Undo::Decision(i) => {
+    pub fn undo(&mut self) -> bool {
+        let Some(change) = self.history.pop() else {
+            return false;
+        };
+        match change {
+            Change::Decision(i, _) => {
                 self.decisions[i] = Decision::Pending;
                 self.focus = Some(i);
-                None
             }
-            Undo::Manual(cut) => {
+            Change::Manual(_) => {
                 self.manual.pop();
-                Some(cut)
             }
         }
+        self.future.push(change);
+        true
+    }
+
+    pub fn redo(&mut self) -> Option<Change> {
+        let change = self.future.pop()?;
+        match change {
+            Change::Decision(i, decision) => {
+                self.decisions[i] = decision;
+                let next = self.pending_from(i).next();
+                self.focus = next;
+            }
+            Change::Manual(cut) => self.manual.push(cut),
+        }
+        self.history.push(change);
+        Some(change)
+    }
+
+    pub fn clear_redo(&mut self) {
+        self.future.clear();
     }
 }
 
@@ -97,5 +123,29 @@ mod tests {
                 Decision::Pending
             ]
         );
+    }
+
+    #[test]
+    fn redo_replays_manual_and_review_changes_until_a_new_edit() {
+        let mut s = Session::new(2);
+        s.decide(Decision::Skipped);
+        let cut = Cut {
+            start: 1.0,
+            end: 2.0,
+        };
+        s.add_manual(cut);
+        assert!(s.undo());
+        assert!(s.undo());
+        assert!(matches!(
+            s.redo(),
+            Some(Change::Decision(0, Decision::Skipped))
+        ));
+        assert_eq!(s.decisions[0], Decision::Skipped);
+        assert!(matches!(s.redo(), Some(Change::Manual(_))));
+        assert_eq!(s.manual[0].start, cut.start);
+        assert!(s.undo());
+        s.decide(Decision::Accepted);
+        assert!(s.redo().is_none());
+        assert!(s.manual.is_empty());
     }
 }

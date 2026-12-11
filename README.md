@@ -20,13 +20,20 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 | Tab / Esc | Apply / skip the current suggestion |
 | Shift + Tab | Return to the previous pending suggestion |
 | Space | Play/pause the edited audio |
-| Click a word or the waveform | Seek in source time |
-| Click, then Shift + click another word or token frame | Select a range |
-| Delete | Cut the selected words or frames |
+| Click a word | Place the word caret and seek |
+| Click the waveform | Seek in source time |
+| Drag, Shift + click, or Shift + arrows | Select words (Shift + click also selects token frames on desktop) |
+| Arrows / Home / End | Move the caret by word or row; Ctrl/Cmd + Home / End goes to the start / end of the transcript |
+| Ctrl/Cmd + A | Select the entire transcript |
+| Delete / Backspace | Cut selected words or token frames, or the next / previous word beside the caret |
+| Ctrl/Cmd + C / X | Copy the selected words / copy and cut them |
 | Ctrl + Z (Cmd + Z on macOS) | Undo the last apply, skip, or manual cut |
+| Ctrl/Cmd + Shift + Z or Ctrl + Y | Redo the last undone edit |
 | Ctrl + I (Cmd + I on macOS) | Open the inline agent prompt |
 
 **Export WAV** writes a new 16-bit PCM file in the working directory (`tab-audio-edited.wav` for Crossfade, `tab-audio-mimi.wav` or `tab-audio-speechtokenizer.wav` for the codecs). Set `TAB_AUDIO_EXPORT` to choose another path. Exports refuse to overwrite existing files.
+
+The transcript editor cuts recorded words; typing does not insert or synthesize audio.
 
 ## Browser edition
 
