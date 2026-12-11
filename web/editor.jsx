@@ -4,6 +4,7 @@ import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import { alpha } from "@mui/material/styles";
 import { useEffect, useRef } from "react";
+import { wordHit } from "./transcript-pointer.js";
 import { waveformSeekHandlers } from "./waveform.js";
 
 export const clock = (time) => {
@@ -97,14 +98,17 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     groups.get(word.paragraph).push([word, index]);
   });
 
-  const atWord = (target, x) => {
+  const hitWord = (el, x, y) => {
+    const hit = wordHit(el.getClientRects(), x, y);
+    return hit && { ...hit, index: Number(el.dataset.word) };
+  };
+  const atWord = (target, x, y) => {
     const el = target?.closest("[data-word]");
     if (!el || !root.current?.contains(el)) return null;
-    const rect = el.getBoundingClientRect();
-    return { index: Number(el.dataset.word), after: x > (rect.left + rect.right) / 2 };
+    return hitWord(el, x, y);
   };
   const pointerDown = (event) => {
-    const word = atWord(event.target, event.clientX);
+    const word = atWord(event.target, event.clientX, event.clientY);
     if (!word || event.button !== 0 || pointer.current) return;
     const touch = event.pointerType === "touch";
     pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey, touch };
@@ -123,20 +127,12 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
       return;
     }
     const { clientX, clientY } = event;
-    let word = atWord(document.elementFromPoint(clientX, clientY), clientX);
+    let word = atWord(document.elementFromPoint(clientX, clientY), clientX, clientY);
     if (!word) {
-      let closest;
-      let distance = Infinity;
       for (const el of root.current.querySelectorAll("[data-word]")) {
-        const rect = el.getBoundingClientRect();
-        const d = Math.hypot(Math.max(rect.left - clientX, 0, clientX - rect.right),
-          Math.max(rect.top - clientY, 0, clientY - rect.bottom));
-        if (d < distance) {
-          closest = el;
-          distance = d;
-        }
+        const hit = hitWord(el, clientX, clientY);
+        if (hit && (!word || hit.distance < word.distance)) word = hit;
       }
-      word = atWord(closest, clientX);
     }
     if (!word) return;
     if (!start.moved) onPlaceWord(start.index, start.after, start.extend, false);
