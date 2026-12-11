@@ -675,12 +675,10 @@ impl Editor {
         self.token_selection = None;
         let caret = self.cursor.caret;
         let len = self.words.len();
-        let rect = self
-            .word_rects
-            .iter()
-            .find(|(i, _)| *i == caret)
-            .or_else(|| self.word_rects.last());
+        let boundary_word = self.cursor.boundary_word(len);
+        let rect = self.word_rects.get(boundary_word);
         let on_row = |a: egui::Rect, b: egui::Rect| (a.center().y - b.center().y).abs() < 4.0;
+        let mut trailing = false;
         let next = match key {
             Key::ArrowLeft | Key::ArrowRight => {
                 let backward = key == Key::ArrowLeft;
@@ -699,6 +697,7 @@ impl Editor {
                 if key == Key::Home {
                     words.next().map_or(caret, |(i, _)| *i)
                 } else {
+                    trailing = true;
                     words.next_back().map_or(caret, |(i, _)| *i + 1)
                 }
             }),
@@ -725,12 +724,13 @@ impl Editor {
                             })
                     })
                     .map_or(if direction < 0.0 { 0 } else { len }, |(i, r)| {
-                        *i + usize::from(x > r.center().x)
+                        trailing = x > r.center().x;
+                        *i + usize::from(trailing)
                     })
             }),
             _ => return,
         };
-        self.cursor.place(next, extend);
+        self.cursor.place_with_affinity(next, extend, trailing);
         self.reveal_caret = true;
     }
 
@@ -1306,6 +1306,7 @@ impl Editor {
         let mut focus = None;
         let mut word_rects = Vec::with_capacity(self.words.len());
         let selection = self.cursor.selection();
+        let caret_word = self.cursor.display_word(self.words.len());
         let reveal_caret = std::mem::take(&mut self.reveal_caret);
         egui::ScrollArea::vertical()
             .id_salt("transcript")
@@ -1365,23 +1366,19 @@ impl Editor {
                                 .add(egui::Label::new(label).sense(Sense::click_and_drag()))
                                 .on_hover_cursor(egui::CursorIcon::Text);
                             word_rects.push((i, response.rect));
-                            if self.cursor.active && selection.is_none() {
-                                let caret_x = if self.cursor.caret == i {
-                                    Some(response.rect.left() - 1.0)
-                                } else if self.cursor.caret == i + 1 && i + 1 == self.words.len() {
-                                    Some(response.rect.right() + 1.0)
+                            if caret_word == Some(i) && selection.is_none() {
+                                let x = if self.cursor.caret > i {
+                                    response.rect.right() + 1.0
                                 } else {
-                                    None
+                                    response.rect.left() - 1.0
                                 };
-                                if let Some(x) = caret_x {
-                                    ui.painter().line_segment(
-                                        [
-                                            pos2(x, response.rect.top()),
-                                            pos2(x, response.rect.bottom()),
-                                        ],
-                                        Stroke::new(1.5_f32, VIOLET),
-                                    );
-                                }
+                                ui.painter().line_segment(
+                                    [
+                                        pos2(x, response.rect.top()),
+                                        pos2(x, response.rect.bottom()),
+                                    ],
+                                    Stroke::new(1.5_f32, VIOLET),
+                                );
                             }
                             if response.clicked_by(egui::PointerButton::Primary) {
                                 let after = response
@@ -1437,11 +1434,7 @@ impl Editor {
                     });
                     ui.add_space(18.0);
                 }
-                if reveal_caret
-                    && let Some((_, rect)) = self
-                        .cursor
-                        .display_word(self.words.len())
-                        .and_then(|i| word_rects.get(i))
+                if reveal_caret && let Some((_, rect)) = caret_word.and_then(|i| word_rects.get(i))
                 {
                     ui.scroll_to_rect(*rect, None);
                 }
@@ -1467,15 +1460,17 @@ impl Editor {
                         .total_cmp(&b.distance_sq_to_pos(pointer))
                 })
             {
+                let after = pointer.x > rect.center().x;
                 self.cursor
-                    .place(i + usize::from(pointer.x > rect.center().x), true);
+                    .place_with_affinity(i + usize::from(after), true, after);
             }
             self.drag_selecting = ui.input(|input| input.pointer.primary_down());
             ui.ctx().request_repaint();
         } else if let Some((i, after)) = click {
             self.token_anchor = Some(self.words[i].start);
             self.token_selection = None;
-            self.cursor.place(i + usize::from(after), shift);
+            self.cursor
+                .place_with_affinity(i + usize::from(after), shift, after);
             if !shift {
                 self.seek(self.words[i].start);
             }

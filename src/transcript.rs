@@ -6,13 +6,19 @@ pub struct Cursor {
     pub caret: usize,
     anchor: Option<usize>,
     pub active: bool,
+    trailing: bool,
 }
 
 impl Cursor {
     pub fn place(&mut self, caret: usize, extend: bool) {
+        self.place_with_affinity(caret, extend, false);
+    }
+
+    pub fn place_with_affinity(&mut self, caret: usize, extend: bool, trailing: bool) {
         self.anchor = extend.then_some(self.anchor.unwrap_or(self.caret));
         self.caret = caret;
         self.active = true;
+        self.trailing = trailing;
     }
 
     pub fn select_all(&mut self, len: usize) {
@@ -26,7 +32,13 @@ impl Cursor {
     }
 
     pub fn display_word(&self, len: usize) -> Option<usize> {
-        (self.active && len > 0).then(|| self.caret.min(len - 1))
+        (self.active && len > 0).then(|| self.boundary_word(len))
+    }
+
+    pub fn boundary_word(&self, len: usize) -> usize {
+        self.caret
+            .saturating_sub(usize::from(self.trailing))
+            .min(len.saturating_sub(1))
     }
 
     pub fn adjacent(&self, words: &[Word], cuts: &[Cut], backward: bool) -> Option<usize> {
@@ -76,6 +88,18 @@ pub fn selection_text(words: &[Word], range: Range<usize>, cuts: &[Cut]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_boundary_renders_on_previous_word_without_changing_selection() {
+        let mut cursor = Cursor::default();
+        cursor.place(1, false);
+        cursor.place_with_affinity(2, true, true);
+        assert_eq!(cursor.display_word(4), Some(1));
+        assert_eq!(cursor.selection(), Some(1..2));
+        cursor.place(2, true);
+        assert_eq!(cursor.display_word(4), Some(2));
+        assert_eq!(cursor.selection(), Some(1..2));
+    }
 
     #[test]
     fn reversed_selection_and_select_all_snap_to_word_times() {
