@@ -263,6 +263,7 @@ impl Editor {
             plan: Plan(vec![]),
             decoded: None,
             position: 0.0,
+            last_played: None,
             playing: false,
             stop: None,
             scrub: None,
@@ -586,8 +587,23 @@ impl Editor {
     fn seek(&self, time: f64) {
         let mut t = self.transport.lock().unwrap();
         t.position = self.audio.at(time) as f64;
+        t.last_played = None;
         t.stop = None;
         t.scrub = None;
+    }
+
+    fn follow_playback(&mut self) -> Option<usize> {
+        let time = {
+            let mut t = self.transport.lock().unwrap();
+            if t.playing {
+                t.last_played
+            } else {
+                t.last_played.take()
+            }
+        }? / f64::from(self.audio.rate);
+        let target = transcript::playback_word(&self.words, &self.cuts(), time)?;
+        self.reveal_caret |= self.cursor.follow(target, self.words.len());
+        (!target.after).then_some(target.index)
     }
 
     fn playback_available(&self) -> bool {
@@ -629,6 +645,7 @@ impl Editor {
         let playing = self.ensure_playback();
         let mut t = self.transport.lock().unwrap();
         t.position = self.audio.at((cut.start - 1.0).max(0.0)) as f64;
+        t.last_played = None;
         t.stop = Some(self.audio.at(cut.end + 0.65) as f64);
         t.scrub = None;
         t.playing = playing;
@@ -1408,10 +1425,19 @@ impl Editor {
             self.token_selection = None;
             self.cursor = Cursor::default();
             self.seek(time);
+            if let Some(target) = transcript::seek_word(&self.words, &self.cuts(), time) {
+                self.reveal_caret = self.cursor.follow(target, self.words.len());
+            }
         }
     }
 
-    fn transcript(&mut self, ui: &mut Ui, position: f64, preview_word: Option<usize>, height: f32) {
+    fn transcript(
+        &mut self,
+        ui: &mut Ui,
+        audition_position: Option<f64>,
+        playing_word: Option<usize>,
+        height: f32,
+    ) {
         let cuts = self.cuts();
         let mut last = None;
         let mut click = None;
@@ -1469,12 +1495,13 @@ impl Editor {
                             if accepted || ghost.is_some() {
                                 label = label.strikethrough();
                             }
-                            if preview_word == Some(i) {
+                            if playing_word == Some(i) {
                                 label = label.color(BG).background_color(MINT);
                             } else if focused || selected {
                                 label = label.background_color(GHOST);
                             }
-                            if preview_word.is_none() && w.start <= position && position < w.end {
+                            if audition_position.is_some_and(|time| w.start <= time && time < w.end)
+                            {
                                 label = label.underline();
                             }
                             let response = ui
@@ -1555,9 +1582,11 @@ impl Editor {
                     });
                     ui.add_space(18.0);
                 }
-                if reveal_caret
-                    && let Some((_, rect)) =
-                        caret_word.and_then(|target| word_rects.get(target.index))
+                if let Some((_, rect)) = playing_word
+                    .or_else(|| caret_word.map(|target| target.index))
+                    .and_then(|index| word_rects.get(index))
+                    && (reveal_caret
+                        || (playing_word.is_some() && !ui.clip_rect().contains_rect(*rect)))
                 {
                     ui.scroll_to_rect(*rect, None);
                 }
@@ -1756,14 +1785,16 @@ impl eframe::App for Editor {
             };
             self.fish = None;
         }
+        let playback_word = self.follow_playback();
         self.shortcuts(ctx);
-        let (position, playing, preview_word) = {
+        let (position, playing, preview_word, auditioning) = {
             let t = self.transport.lock().unwrap();
             let position = t.scrub.as_ref().map_or(t.position, |scrub| scrub.position);
             (
                 self.audio.time(position as usize),
                 t.playing,
                 t.scrub.as_ref().map(|scrub| scrub.word),
+                t.stop.is_some(),
             )
         };
         if playing || preview_word.is_some() {
@@ -1879,8 +1910,9 @@ impl eframe::App for Editor {
                                 } else {
                                     self.transcript(
                                         ui,
-                                        position,
-                                        preview_word,
+                                        auditioning.then_some(position),
+                                        preview_word
+                                            .or(playback_word.filter(|_| playing && !auditioning)),
                                         (bottom - 65.0).max(70.0),
                                     );
                                 }

@@ -13,6 +13,7 @@ pub struct Transport {
     pub plan: Plan,
     pub decoded: Option<Arc<DecodedTake>>,
     pub position: f64,
+    pub last_played: Option<f64>,
     pub playing: bool,
     pub stop: Option<f64>,
     pub scrub: Option<Scrub>,
@@ -27,6 +28,7 @@ pub struct Scrub {
 impl Transport {
     pub fn scrub_word(&mut self, audio: &Audio, caret: f64, word: Option<(usize, Cut)>) {
         self.playing = false;
+        self.last_played = None;
         let caret = audio.at(caret);
         self.position = if self.decoded.is_none() {
             self.plan.after_blend(caret)
@@ -88,6 +90,9 @@ impl Transport {
                 && self.stop.is_none_or(|stop| position < stop)
             {
                 self.position = position + step;
+                if self.stop.is_none() {
+                    self.last_played = Some(position);
+                }
                 return frame;
             }
             if self.stop.is_none() {
@@ -174,12 +179,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn last_played_tracks_rendered_source_through_a_cut_and_eof() {
+        let audio = Audio::mono(vec![0.5; 400], 1_000);
+        let cut = Cut {
+            start: 0.1,
+            end: 0.2,
+        };
+        let mut t = Transport {
+            plan: Plan::build(&audio, &[cut], &[]),
+            decoded: None,
+            position: 99.0,
+            last_played: None,
+            playing: true,
+            stop: None,
+            scrub: None,
+        };
+        t.next_frame(&audio, 1.0);
+        assert_eq!(t.last_played, Some(99.0));
+        t.next_frame(&audio, 1.0);
+        assert_eq!(t.last_played, Some(208.0));
+        while t.playing {
+            t.next_frame(&audio, 1.0);
+        }
+        assert_eq!(t.position, 400.0);
+        assert_eq!(t.last_played, Some(399.0));
+        t.scrub_word(&audio, 0.0, Some((0, cut)));
+        assert_eq!(t.last_played, None);
+    }
+
+    #[test]
     fn retained_output_callback_releases_session_and_falls_silent() {
         let audio = Arc::new(Audio::mono(vec![0.5; 8], 48_000));
         let state = Arc::new(Mutex::new(Transport {
             plan: Plan(vec![]),
             decoded: None,
             position: 0.0,
+            last_played: None,
             playing: true,
             stop: None,
             scrub: None,
@@ -215,6 +250,7 @@ mod tests {
             plan: Plan::build(&audio, &[], &[]),
             decoded: None,
             position: 42.0,
+            last_played: None,
             playing: true,
             stop: None,
             scrub: None,
@@ -266,6 +302,7 @@ mod tests {
             plan: Plan::build(&audio, &[cut], &[]),
             decoded: None,
             position: 0.0,
+            last_played: None,
             playing: false,
             stop: None,
             scrub: None,
