@@ -78,15 +78,12 @@ impl Cursor {
             Key::ArrowRight if extend => {
                 let next_word = self.adjacent(words, cuts, false);
                 let end = next_word.map_or(len, |i| i + 1);
-                if let Some(anchor) = self
+                let anchor = self
                     .anchor
-                    .filter(|&anchor| caret < anchor && anchor <= end)
-                {
-                    anchor
-                } else {
-                    trailing = next_word.is_some() && previous.is_some_and(|word| word.after);
-                    end
-                }
+                    .filter(|&anchor| caret < anchor && anchor <= end);
+                trailing =
+                    (next_word.is_some() || anchor.is_some()) && previous.is_some_and(|w| w.after);
+                anchor.unwrap_or(end)
             }
             Key::ArrowLeft | Key::ArrowRight => {
                 let backward = key == Key::ArrowLeft;
@@ -375,6 +372,45 @@ mod tests {
         cursor.place_with_affinity(1, false, true);
         assert!(cursor.navigate(Key::ArrowRight, true, false, &words, &cuts, &[]));
         assert_eq!(cursor.selection(), Some(1..4));
+        assert_eq!(
+            cursor.target(words.len()),
+            Some(CaretWord {
+                index: 3,
+                after: true
+            })
+        );
+    }
+
+    #[test]
+    fn shift_right_to_a_wrapped_row_end_keeps_the_trailing_word() {
+        let words: Vec<_> = (0..6)
+            .map(|i| Word {
+                text: i.to_string(),
+                start: i as f64,
+                end: i as f64 + 0.5,
+                paragraph: 0,
+            })
+            .collect();
+        let rects: Vec<_> = (0..words.len())
+            .map(|i| {
+                let (x, y) = ((i % 2) as f32 * 24.0, (i / 2) as f32 * 20.0);
+                (
+                    i,
+                    Rect::from_min_size(egui::pos2(x, y), egui::vec2(20.0, 12.0)),
+                )
+            })
+            .collect();
+        let cuts = [Cut {
+            start: 2.0,
+            end: 2.5,
+        }];
+        let mut cursor = Cursor::default();
+        cursor.place(2, false);
+        assert!(cursor.navigate(Key::End, false, false, &words, &cuts, &rects));
+        assert!(cursor.navigate(Key::ArrowUp, true, false, &words, &cuts, &rects));
+        assert_eq!(cursor.selection(), Some(2..4));
+        assert!(cursor.navigate(Key::ArrowRight, true, false, &words, &cuts, &rects));
+        assert_eq!(cursor.selection(), None);
         assert_eq!(
             cursor.target(words.len()),
             Some(CaretWord {
