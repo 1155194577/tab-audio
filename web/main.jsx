@@ -373,9 +373,6 @@ function App({ engine, startupError }) {
             <Box>
               <Typography variant="overline" color="primary.main">Editing session</Typography>
               <Typography variant="h1" sx={{ mt: 0.5, overflowWrap: "anywhere" }}>{session.title}</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                Review suggested cuts and listen to the joins without changing the original audio.
-              </Typography>
             </Box>
             <Stack direction="row" useFlexGap sx={{ alignItems: "center", flexWrap: "wrap", flexShrink: 0 }} spacing={1}>
               {session.source === "recording" ? <>
