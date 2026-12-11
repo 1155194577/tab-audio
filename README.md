@@ -21,7 +21,7 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 | Shift + Tab | Return to the previous pending suggestion |
 | Space | Play/pause the edited audio. The transcript follows and highlights the playing word without clearing a selection. |
 | Click a word | Place the word caret and play just that word |
-| Click the waveform | Seek in source time |
+| Click or drag on the waveform | Seek in source time |
 | Drag, Shift + click, or Shift + arrows | Select words (Shift + click also selects token frames on desktop) |
 | Arrows | Move the caret by word or row. The landing word is highlighted while it plays; arrows skip cut words. The playhead stays at the caret for Space to resume. |
 | Home / End | Move to the start / end of the row; Ctrl/Cmd + Home / End goes to the start / end of the transcript |
@@ -51,6 +51,20 @@ trunk serve --locked
 ```
 
 The **Deploy web editor** GitHub Actions workflow publishes the release build to the `tab-audio` Cloudflare Worker using static assets. Configure a GitHub Actions secret named `CLOUDFLARE_API_TOKEN` with Workers deploy access to the account in `wrangler.jsonc`, then run the workflow from `main`. Wrangler prints the public `workers.dev` URL; no DNS changes are needed.
+
+### Accounts and billing
+
+Google sign-in uses the Authgear SPA client. Enable the Google provider with alias `google` and register the exact production sign-in URI `https://tab-audio.1155194577.workers.dev` (no trailing slash) and logout URI `https://tab-audio.1155194577.workers.dev/`. For local testing, register the equivalent local URLs. The editor and offline planner still work signed out. Signed-in planner submissions use the account's monthly allowance: Free includes 50 runs and Pro includes 1,000. The allowance resets on the monthly anniversary of account creation (or the last day in shorter months). Audio and transcripts are not sent to the account API.
+
+To run the Worker with a local D1 database, use:
+
+```sh
+trunk build --release --locked
+npx --yes wrangler@4.173.1 d1 migrations apply DB --local
+npx --yes wrangler@4.173.1 dev
+```
+
+Before the first account-enabled deployment, apply the migration with `npx --yes wrangler@4.173.1 d1 migrations apply DB --remote`. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and `STRIPE_PRICE_ID` as Worker secrets (use a recurring Pro price). Enable the Stripe Billing Portal and configure the endpoint `https://tab-audio.1155194577.workers.dev/api/stripe/webhook` for `checkout.session.completed`, `customer.subscription.updated`, and `customer.subscription.deleted`. Until the secrets are set, accounts use Free and billing actions are unavailable.
 
 ## Save edits
 
