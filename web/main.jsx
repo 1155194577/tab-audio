@@ -76,9 +76,7 @@ function App({ engine, startupError }) {
       }
       if (prompting || menu) return;
       const targets = [document.body, transcript.current, workspace.current];
-      const recordingTab = recording && event.key === "Tab" && !event.shiftKey &&
-        !event.ctrlKey && !event.metaKey && !event.altKey && targets.includes(event.target);
-      if ((action === "controls" || recordingTab) && sourceButton.current && !sourceButton.current.disabled) {
+      if (action === "controls" && sourceButton.current && !sourceButton.current.disabled) {
         event.preventDefault();
         sourceButton.current.focus();
         return;
@@ -107,7 +105,7 @@ function App({ engine, startupError }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, recording, reviewing, prompting, menu, command, refresh]);
+  }, [engine, reviewing, prompting, menu, command, refresh]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
