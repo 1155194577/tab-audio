@@ -232,6 +232,7 @@ impl Editor {
             position: 0.0,
             playing: false,
             stop: None,
+            scrub: None,
         }));
         #[cfg(not(target_arch = "wasm32"))]
         let (stream, status) = match playback::start(audio.clone(), transport.clone()) {
@@ -365,6 +366,7 @@ impl Editor {
         if self.codec != Codec::Crossfade {
             let mut t = self.transport.lock().unwrap();
             t.playing = false;
+            t.scrub = None;
             t.decoded = None;
             drop(t);
             self.pending_audition = audition;
@@ -376,6 +378,7 @@ impl Editor {
         let mut t = self.transport.lock().unwrap();
         t.plan = plan;
         t.decoded = None;
+        t.scrub = None;
         drop(t);
         if let Some(cut) = audition {
             self.audition(cut);
@@ -471,6 +474,7 @@ impl Editor {
         let mut t = self.transport.lock().unwrap();
         t.position = self.audio.at(time) as f64;
         t.stop = None;
+        t.scrub = None;
     }
 
     fn playback_available(&self) -> bool {
@@ -497,6 +501,7 @@ impl Editor {
             t.position = 0.0;
         }
         t.stop = None;
+        t.scrub = None;
         t.playing = !t.playing;
     }
 
@@ -505,6 +510,7 @@ impl Editor {
         let mut t = self.transport.lock().unwrap();
         t.position = self.audio.at((cut.start - 1.0).max(0.0)) as f64;
         t.stop = Some(self.audio.at(cut.end + 0.65) as f64);
+        t.scrub = None;
         t.playing = playing;
     }
 
@@ -693,6 +699,7 @@ impl Editor {
         let rect = self.word_rects.get(boundary_word);
         let on_row = |a: egui::Rect, b: egui::Rect| (a.center().y - b.center().y).abs() < 4.0;
         let mut trailing = false;
+        let mut column = None;
         let next = match key {
             Key::ArrowLeft | Key::ArrowRight => {
                 let backward = key == Key::ArrowLeft;
@@ -718,12 +725,16 @@ impl Editor {
             Key::Home => 0,
             Key::End => len,
             Key::ArrowUp | Key::ArrowDown => rect.map_or(caret, |(i, current)| {
-                let x = if caret > *i {
-                    current.right()
-                } else {
-                    current.left()
-                };
+                let x = self.cursor.column.unwrap_or_else(|| {
+                    if caret > *i {
+                        current.right()
+                    } else {
+                        current.left()
+                    }
+                });
+                column = Some(x);
                 let direction = if key == Key::ArrowUp { -1.0 } else { 1.0 };
+                let distance = |r: egui::Rect| (r.left() - x).abs().min((r.right() - x).abs());
                 self.word_rects
                     .iter()
                     .filter(|(_, r)| (r.center().y - current.center().y) * direction >= 4.0)
@@ -731,11 +742,7 @@ impl Editor {
                         (a.center().y - current.center().y)
                             .abs()
                             .total_cmp(&(b.center().y - current.center().y).abs())
-                            .then_with(|| {
-                                (a.center().x - x)
-                                    .abs()
-                                    .total_cmp(&(b.center().x - x).abs())
-                            })
+                            .then_with(|| distance(*a).total_cmp(&distance(*b)))
                     })
                     .map_or(if direction < 0.0 { 0 } else { len }, |(i, r)| {
                         trailing = x > r.center().x;
@@ -745,7 +752,19 @@ impl Editor {
             _ => return,
         };
         self.cursor.place_with_affinity(next, extend, trailing);
+        self.cursor.column = column;
         self.reveal_caret = true;
+        if matches!(
+            key,
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+        ) && let Some(i) = self.cursor.display_word(len)
+            && self.can_preview()
+            && self.ensure_playback()
+        {
+            let word = &self.words[i];
+            let time = if next > i { word.end } else { word.start };
+            self.transport.lock().unwrap().scrub_at(&self.audio, time);
+        }
     }
 
     fn manual_cut(&mut self, cut: Cut, source: Source) {
@@ -1644,11 +1663,16 @@ impl eframe::App for Editor {
             self.fish = None;
         }
         self.shortcuts(ctx);
-        let (position, playing) = {
+        let (position, playing, scrubbing) = {
             let t = self.transport.lock().unwrap();
-            (self.audio.time(t.position as usize), t.playing)
+            let position = t.scrub.as_ref().map_or(t.position, |scrub| scrub.position);
+            (
+                self.audio.time(position as usize),
+                t.playing,
+                t.scrub.is_some(),
+            )
         };
-        if playing {
+        if playing || scrubbing {
             ctx.request_repaint_after(Duration::from_millis(24));
         }
         egui::CentralPanel::default()
@@ -1710,6 +1734,9 @@ impl eframe::App for Editor {
                             .monospace()
                             .color(MUTED),
                         );
+                        if scrubbing {
+                            ui.label(caption("ARROW PREVIEW", VIOLET));
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let cuts = self.cuts().len();
                             ui.label(caption(

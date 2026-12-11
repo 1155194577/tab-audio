@@ -23,7 +23,8 @@ The desktop window opens an embedded 28-second synthesized audio diary. No netwo
 | Click a word | Place the word caret and seek |
 | Click the waveform | Seek in source time |
 | Drag, Shift + click, or Shift + arrows | Select words (Shift + click also selects token frames on desktop) |
-| Arrows / Home / End | Move the caret by word or row; Ctrl/Cmd + Home / End goes to the start / end of the transcript |
+| Arrows | Move the caret by word or row and briefly hear the edited audio at the new location (while full playback is paused) |
+| Home / End | Move to the start / end of the row; Ctrl/Cmd + Home / End goes to the start / end of the transcript |
 | Ctrl/Cmd + A | Select the entire transcript |
 | Delete / Backspace | Cut selected words or token frames, or the next / previous word beside the caret |
 | Ctrl/Cmd + C / X | Copy the selected words / copy and cut them |

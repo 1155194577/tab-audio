@@ -7,6 +7,7 @@ pub struct Cursor {
     anchor: Option<usize>,
     pub active: bool,
     trailing: bool,
+    pub column: Option<f32>,
 }
 
 impl Cursor {
@@ -19,6 +20,7 @@ impl Cursor {
         self.caret = caret;
         self.active = true;
         self.trailing = trailing;
+        self.column = None;
     }
 
     pub fn select_all(&mut self, len: usize) {
