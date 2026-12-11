@@ -1,5 +1,6 @@
 use crate::{
     audio::Audio,
+    codec::Codec,
     edit::{Cut, Suggestion},
     session::{Decision, Session},
 };
@@ -9,6 +10,14 @@ use serde::{Deserialize, Serialize};
 pub struct Checkpoint {
     reviews: Vec<Review>,
     manual: Vec<Cut>,
+    #[serde(default, deserialize_with = "decode_codec")]
+    pub codec: Codec,
+}
+
+fn decode_codec<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Codec, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    let value = serde::de::value::StrDeserializer::<D::Error>::new(&name);
+    Ok(Codec::deserialize(value).unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -18,7 +27,12 @@ struct Review {
 }
 
 impl Checkpoint {
-    pub fn capture(session: &Session, suggestions: &[Suggestion], detector_count: usize) -> Self {
+    pub fn capture(
+        session: &Session,
+        suggestions: &[Suggestion],
+        detector_count: usize,
+        codec: Codec,
+    ) -> Self {
         let (detector, agent) = session.decisions.split_at(detector_count);
         Self {
             reviews: suggestions[..detector_count]
@@ -42,6 +56,7 @@ impl Checkpoint {
                         .map(|(_, suggestion)| suggestion.cut),
                 )
                 .collect(),
+            codec,
         }
     }
 
@@ -234,6 +249,7 @@ mod tests {
                 start: 2.0,
                 end: 3.0,
             }],
+            codec: Codec::Crossfade,
         }
     }
 
@@ -296,7 +312,7 @@ mod tests {
         let mut session = Session::new(suggestions.len());
         session.decide(Decision::Skipped);
         session.decide(Decision::Accepted);
-        let snapshot = Checkpoint::capture(&session, &suggestions, 1);
+        let snapshot = Checkpoint::capture(&session, &suggestions, 1, Codec::Crossfade);
         let json = serde_json::to_string(&snapshot).unwrap();
         let snapshot: Checkpoint = serde_json::from_str(&json).unwrap();
         let mut reopened = Session::new(1);
@@ -334,11 +350,34 @@ mod tests {
         session.decide(Decision::Accepted);
         session.decide(Decision::Skipped);
         session.add_manual(other_cut);
-        let snapshot = Checkpoint::capture(&session, &suggestions, suggestions.len());
+        let snapshot =
+            Checkpoint::capture(&session, &suggestions, suggestions.len(), Codec::Crossfade);
         let audio = Audio::demo().unwrap();
         let mut reopened = Session::new(0);
         snapshot.restore(&mut reopened, &audio, &[]).unwrap();
         assert_eq!(reopened.manual, [other_cut, cut]);
         assert!(reopened.decisions.is_empty());
+    }
+
+    #[test]
+    fn checkpoints_preserve_supported_engines_and_decode_unknown_engines_as_crossfade() {
+        let json = |codec| format!(r#"{{"reviews":[],"manual":[],"codec":"{codec}"}}"#);
+        let read = |codec| {
+            serde_json::from_str::<Checkpoint>(&json(codec))
+                .unwrap()
+                .codec
+        };
+        assert_eq!(read("unknown"), Codec::Crossfade);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let checkpoint = Checkpoint::capture(&Session::new(0), &[], 0, Codec::SpeechTokenizer);
+            assert_eq!(
+                serde_json::to_string(&checkpoint).unwrap(),
+                json("speechtokenizer")
+            );
+            assert_eq!(read("speechtokenizer"), Codec::SpeechTokenizer);
+        }
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(read("speechtokenizer"), Codec::Crossfade);
     }
 }

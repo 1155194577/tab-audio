@@ -316,10 +316,21 @@ impl Editor {
         let restored = save::load(&save_key).and_then(|checkpoint| match checkpoint {
             Some(checkpoint) => checkpoint
                 .restore(&mut session, &audio, &suggestions)
-                .map(|()| true),
-            None => Ok(false),
+                .map(|()| Some(checkpoint.codec)),
+            None => Ok(None),
         });
-        let save = Save::new(Checkpoint::capture(&session, &suggestions, detector_count));
+        let codec = restored
+            .as_ref()
+            .ok()
+            .and_then(|codec| *codec)
+            .filter(|codec| codec.available())
+            .unwrap_or_default();
+        let save = Save::new(Checkpoint::capture(
+            &session,
+            &suggestions,
+            detector_count,
+            codec,
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         let codec_worker = codec::Worker::start(audio.clone(), bundled, ctx.clone());
         let mut editor = Self {
@@ -347,7 +358,7 @@ impl Editor {
             prepare,
             #[cfg(not(target_arch = "wasm32"))]
             prepared,
-            codec: Codec::Crossfade,
+            codec,
             #[cfg(not(target_arch = "wasm32"))]
             codec_worker,
             codec_track: None,
@@ -382,8 +393,14 @@ impl Editor {
                 .push(editor.feedback.suggest(edit));
         }
         match restored {
-            Ok(true) => editor.update_plan(None),
-            Ok(false) => {}
+            Ok(Some(saved_codec)) => {
+                if saved_codec != codec {
+                    editor.status =
+                        format!("Saved engine {saved_codec} unavailable; using {codec}");
+                }
+                editor.update_plan(None);
+            }
+            Ok(None) => {}
             Err(error) => editor.status = format!("Could not restore saved edits: {error}"),
         }
         editor.queue();
@@ -496,6 +513,7 @@ impl Editor {
             &self.session,
             &self.suggestions,
             self.detector_proposals.len(),
+            self.codec,
         )
     }
 
@@ -608,6 +626,7 @@ impl Editor {
             self.status
                 .push_str(" • Pending agent reviews cleared; reopen the agent to replan.");
         }
+        self.edits_changed();
         self.update_plan(None);
         self.queue();
     }

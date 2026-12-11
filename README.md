@@ -51,7 +51,7 @@ The **Deploy web editor** GitHub Actions workflow publishes the release build to
 
 ## Save edits
 
-When the editor shows **Unsaved changes**, click **Save edits** or press **Ctrl+S** (**Cmd+S** on macOS). The editor shows **Saving…**, then **Saved** or a retryable error. Saving keeps your cut decisions locally and restores them when you reopen the same source. The browser stores edits on this device in this browser; desktop stores them in `~/.tab-audio`.
+When the editor shows **Unsaved changes**, click **Save edits** or press **Ctrl+S** (**Cmd+S** on macOS). The editor shows **Saving…**, then **Saved** or a retryable error. Saving keeps your cuts and preview engine locally and restores them when you reopen the same audio, even without the transcript. If the saved engine isn't available, the editor uses Crossfade. The browser stores edits on this device in this browser; desktop stores them in `~/.tab-audio`.
 
 Saving doesn't copy the original audio or write a new WAV. Use **Export WAV** for a playable copy. Keep the original file if you plan to reimport it, and export a recording before leaving if you don't have another copy.
 
