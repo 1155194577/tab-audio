@@ -14,6 +14,9 @@ import StopCircleOutlinedIcon from "@mui/icons-material/StopCircleOutlined";
 import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { useAccount } from "./account.js";
+import { AccountPanel } from "./account-panel.jsx";
+import { confirmAccountNavigation } from "./account-navigation.js";
 import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
@@ -83,6 +86,8 @@ function App({ engine, startupError }) {
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const [planError, setPlanError] = useState(null);
+  const [planning, setPlanning] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(null);
   const transcript = useRef(null);
   const monacoActions = useRef(null);
   const reference = useRef(initial?.reference);
@@ -268,6 +273,7 @@ function App({ engine, startupError }) {
     if (!engine) return;
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing || (event.target instanceof Node && !event.target.isConnected)) return;
+      if (accountOpen || planning || event.target?.closest?.("[data-account-controls]")) return;
       const action = editorShortcut(event, false, mac);
       if (action === "save") {
         event.preventDefault();
@@ -315,7 +321,7 @@ function App({ engine, startupError }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, editing, previewing, prompting, menu, command, refresh]);
+  }, [engine, editing, previewing, prompting, menu, command, refresh, accountOpen, planning]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
@@ -324,6 +330,7 @@ function App({ engine, startupError }) {
   };
   const saveState = textError ? "failed" : session?.saveState === "saving" ? "saving"
     : needsSave ? "dirty" : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
+  const account = useAccount(() => confirmAccountNavigation(saveState, window.confirm.bind(window)));
 
   return (
     <ThemeProvider theme={theme}>
@@ -335,7 +342,7 @@ function App({ engine, startupError }) {
             width: 36, height: 36, borderRadius: 2, display: "grid", placeItems: "center",
             bgcolor: "primary.main", color: "primary.contrastText",
           }}><GraphicEqRoundedIcon /></Box>
-          <Typography variant="h3" component="div" sx={{ fontWeight: 700 }}>Tab Audio</Typography>
+          <Typography variant="h3" component="div" sx={{ fontWeight: 700, whiteSpace: "nowrap" }}>Tab Audio</Typography>
           <Typography variant="caption" color="text.secondary" sx={{ display: { xs: "none", sm: "block" }, ml: 1 }}>
             Local audio studio
           </Typography>
@@ -356,10 +363,12 @@ function App({ engine, startupError }) {
               <ListItemIcon><TableChartOutlinedIcon fontSize="small" /></ListItemIcon>Export edit dataset
             </MenuItem>
           </Menu>
+          <AccountPanel account={account} open={accountOpen} setOpen={setAccountOpen} />
         </Toolbar>
       </AppBar>
       <Container maxWidth={false} component="main" tabIndex={-1} ref={workspace} aria-label="Editing workspace"
         sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 3, md: 4 }, outline: "none" }}>
+        {!account.user && account.error && <Alert severity="warning" sx={{ mb: 2 }}>{account.error}</Alert>}
         {startupError && <Alert severity="error">Could not start Tab Audio: {startupError}</Alert>}
         {!startupError && !session && <Stack role="status" direction="row" spacing={2} sx={{ alignItems: "center" }}>
           <CircularProgress size={20} /><Typography>Loading Tab Audio…</Typography>
@@ -456,10 +465,19 @@ function App({ engine, startupError }) {
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>
-      <Dialog open={prompting} onClose={() => setGoal(null)} aria-labelledby="agent-title" fullWidth maxWidth="sm">
-        <Box component="form" onSubmit={(event) => {
+      <Dialog open={prompting} onClose={() => { if (!planning) setGoal(null); }} aria-labelledby="agent-title" fullWidth maxWidth="sm">
+        <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
-          if (!goal?.trim()) return;
+          if (!goal?.trim() || planning) return;
+          if (account.user) {
+            setPlanning(true);
+            const error = await account.recordRun();
+            setPlanning(false);
+            if (error) {
+              setPlanError(error);
+              return;
+            }
+          }
           const error = engine.plan(goal);
           setPlanError(error ?? null);
           refresh();
@@ -473,13 +491,13 @@ function App({ engine, startupError }) {
               Describe the edits you want. The offline agent reviews {session?.selection ? "the selected words" : "the entire take"};
               you decide which suggestions to apply.
             </DialogContentText>
-            <TextField fullWidth autoFocus label="Editing goal" placeholder="Remove filler words and tighten long pauses"
+            <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"
               error={!!planError} helperText={planError}
               value={goal ?? ""} onChange={(event) => setGoal(event.target.value)} />
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setGoal(null)}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={!goal?.trim()}>Plan edits</Button>
+            <Button onClick={() => setGoal(null)} disabled={planning}>Cancel</Button>
+            <Button type="submit" variant="contained" disabled={planning || !goal?.trim()}>Plan edits</Button>
           </DialogActions>
         </Box>
       </Dialog>
