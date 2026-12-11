@@ -23,6 +23,7 @@ pub fn arrange(
     audio: &Audio,
     words: &[Word],
     cuts: &[Cut],
+    pending_source: &[bool],
     parts: Vec<Part>,
 ) -> Result<Arrangement, &'static str> {
     let plan = Plan::build(audio, cuts, &[]);
@@ -94,14 +95,18 @@ pub fn arrange(
         }
         breaks = 0;
         let start = frames.len();
-        if let Some((index, order)) = original {
+        let needs_infill =
+            original.is_none_or(|(index, _)| pending_source.get(index) == Some(&true));
+        if let Some((_, order)) = original {
             kept[order] = true;
+        }
+        if needs_infill {
+            silence(&mut frames, infill.max(1), limit)?;
+        } else if let Some((index, _)) = original {
             let word = &words[index];
             append(&mut frames, audio.at(word.start), audio.at(word.end))?;
-        } else {
-            silence(&mut frames, infill.max(1), limit)?;
         }
-        pending.push(original.is_none());
+        pending.push(needs_infill);
         arranged_words.push(Word {
             text,
             start: audio.time(start),
@@ -179,6 +184,7 @@ mod tests {
         let rendered = arrange(
             &audio,
             &words,
+            &[],
             &[],
             vec![
                 word("three", Some(2)),

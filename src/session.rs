@@ -13,12 +13,14 @@ pub enum Decision {
 pub enum Change {
     Decision(usize, Decision),
     Manual(Cut),
+    Typing(usize, Decision),
 }
 
 pub struct Session {
     pub decisions: Vec<Decision>,
     pub focus: Option<usize>,
     pub manual: Vec<Cut>,
+    pub typing: Vec<Decision>,
     history: Vec<Change>,
     future: Vec<Change>,
 }
@@ -29,6 +31,7 @@ impl Session {
             decisions: vec![Decision::Pending; count],
             focus: (count > 0).then_some(0),
             manual: Vec::new(),
+            typing: Vec::new(),
             history: Vec::new(),
             future: Vec::new(),
         }
@@ -65,10 +68,23 @@ impl Session {
         self.clear_redo();
     }
 
+    pub fn decide_typing(&mut self, index: usize, decision: Decision) {
+        if index == self.typing.len() {
+            self.typing.push(decision);
+        } else {
+            self.typing[index] = decision;
+        }
+        self.history.push(Change::Typing(index, decision));
+        self.clear_redo();
+    }
+
+    #[cfg(test)]
     pub fn undo(&mut self) -> bool {
-        let Some(change) = self.history.pop() else {
-            return false;
-        };
+        self.undo_change().is_some()
+    }
+
+    pub fn undo_change(&mut self) -> Option<Change> {
+        let change = self.history.pop()?;
         match change {
             Change::Decision(i, _) => {
                 self.decisions[i] = Decision::Pending;
@@ -77,9 +93,10 @@ impl Session {
             Change::Manual(_) => {
                 self.manual.pop();
             }
+            Change::Typing(index, _) => self.typing[index] = Decision::Pending,
         }
         self.future.push(change);
-        true
+        Some(change)
     }
 
     pub fn redo(&mut self) -> Option<Change> {
@@ -91,6 +108,7 @@ impl Session {
                 self.focus = next;
             }
             Change::Manual(cut) => self.manual.push(cut),
+            Change::Typing(index, decision) => self.typing[index] = decision,
         }
         self.history.push(change);
         Some(change)
@@ -98,6 +116,13 @@ impl Session {
 
     pub fn clear_redo(&mut self) {
         self.future.clear();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn can_redo_decision(&self, index: usize) -> bool {
+        self.future
+            .iter()
+            .any(|change| matches!(change, Change::Decision(i, _) if *i == index))
     }
 }
 

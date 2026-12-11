@@ -1,5 +1,18 @@
 const navigation = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
 
+export function typingShortcut(event, drafting, reviewingTyping) {
+  const { key, shiftKey, ctrlKey, metaKey, altKey } = event;
+  if (shiftKey || ctrlKey || metaKey || altKey || !(drafting || reviewingTyping)) return null;
+  if (key === "Tab") return "applyTyping";
+  if (key === "Escape") return "skipTyping";
+  return null;
+}
+
+export function transcriptText({ key, ctrlKey, metaKey, altKey, isComposing }) {
+  return !ctrlKey && !metaKey && !altKey && !isComposing &&
+    [...key].length === 1 && key.trim() ? key : null;
+}
+
 export function editorShortcut(event, reviewing, mac) {
   const { key, shiftKey, ctrlKey, metaKey, altKey, repeat } = event;
   const command = mac ? metaKey && !ctrlKey : ctrlKey && !metaKey;

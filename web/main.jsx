@@ -18,7 +18,7 @@ import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
-import { alignTranscript, suggestionEdits, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { affectsWord, alignTranscript, suggestionEdits, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -77,6 +77,7 @@ function App({ engine, startupError }) {
   const playback = useMemo(() => transport && JSON.parse(transport), [transport]);
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
+  const [planError, setPlanError] = useState(null);
   const transcript = useRef(null);
   const monacoActions = useRef(null);
   const sourceRevision = useRef(initial?.session.sourceRevision);
@@ -147,8 +148,7 @@ function App({ engine, startupError }) {
   const editing = layout !== "preview";
   const previewing = layout !== "editor";
   const suggestion = session?.suggestions[session.focus];
-  const suggestionHasWords = !!suggestion && session.editWords.some((word) =>
-    word.start < suggestion.cut.end && suggestion.cut.start < word.end);
+  const suggestionHasWords = !!suggestion && session.editWords.some((word) => affectsWord(suggestion, word));
   const suggestionInEditor = useMemo(() =>
     suggestionHasWords && suggestionEdits(session.editWords, draft, [suggestion]).length > 0
   , [draft, session, suggestion, suggestionHasWords]);
@@ -236,9 +236,13 @@ function App({ engine, startupError }) {
 
   const prompting = goal !== null;
   useEffect(() => {
+    if (!prompting) setPlanError(null);
+  }, [prompting]);
+
+  useEffect(() => {
     if (!engine) return;
     const onKey = (event) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || (event.target instanceof Node && !event.target.isConnected)) return;
       const action = editorShortcut(event, false, mac);
       if (action === "save") {
         event.preventDefault();
@@ -428,9 +432,10 @@ function App({ engine, startupError }) {
         <Box component="form" onSubmit={(event) => {
           event.preventDefault();
           if (!goal?.trim()) return;
-          engine.plan(goal);
+          const error = engine.plan(goal);
+          setPlanError(error ?? null);
           refresh();
-          setGoal(null);
+          if (!error) setGoal(null);
         }}>
           <DialogTitle id="agent-title"><Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <AutoAwesomeIcon color="primary" /><span>Plan edits with the agent</span>
@@ -441,6 +446,7 @@ function App({ engine, startupError }) {
               you decide which suggestions to apply.
             </DialogContentText>
             <TextField fullWidth autoFocus label="Editing goal" placeholder="Remove filler words and tighten long pauses"
+              error={!!planError} helperText={planError}
               value={goal ?? ""} onChange={(event) => setGoal(event.target.value)} />
           </DialogContent>
           <DialogActions>

@@ -2,6 +2,7 @@ use crate::{
     audio::{Audio, Frame, Plan},
     codec::DecodedTake,
     edit::Cut,
+    infill::Timeline,
 };
 use cpal::{
     FromSample, SampleFormat, SizedSample,
@@ -10,6 +11,9 @@ use cpal::{
 use std::sync::{Arc, Mutex, TryLockError, Weak};
 
 pub struct Transport {
+    pub timeline: Option<Arc<Timeline>>,
+    #[cfg(target_arch = "wasm32")]
+    pub speech: Option<usize>,
     pub plan: Plan,
     pub decoded: Option<Arc<DecodedTake>>,
     pub position: f64,
@@ -27,6 +31,10 @@ pub struct Scrub {
 
 impl Transport {
     pub fn scrub_word(&mut self, audio: &Audio, caret: f64, word: Option<(usize, Cut)>) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.speech = None;
+        }
         self.playing = false;
         self.last_played = None;
         let caret = audio.at(caret);
@@ -77,6 +85,10 @@ impl Transport {
     }
 
     fn next_frame(&mut self, audio: &Audio, step: f64) -> Frame {
+        #[cfg(target_arch = "wasm32")]
+        if self.speech.is_some() {
+            return [0.0; 2];
+        }
         if let Some(mut scrub) = self.scrub.take() {
             if let Some((position, frame)) = self.sample_at(audio, scrub.position)
                 && position < scrub.end
@@ -89,7 +101,40 @@ impl Transport {
             if let Some((position, frame)) = self.sample_at(audio, self.position)
                 && self.stop.is_none_or(|stop| position < stop)
             {
+                #[cfg(target_arch = "wasm32")]
+                if self.stop.is_none()
+                    && let Some((index, span)) = self.timeline.as_ref().and_then(|timeline| {
+                        let start = timeline
+                            .inserts
+                            .partition_point(|span| span.frames.end as f64 <= self.position);
+                        timeline.inserts[start..]
+                            .iter()
+                            .enumerate()
+                            .take_while(|(_, span)| span.frames.start as f64 <= position)
+                            .find(|(_, span)| span.pending)
+                            .map(|(index, span)| (start + index, span))
+                    })
+                {
+                    self.position = span.frames.end as f64;
+                    self.speech = Some(index);
+                    return [0.0; 2];
+                }
                 self.position = position + step;
+                #[cfg(target_arch = "wasm32")]
+                if self.stop.is_none()
+                    && let Some(timeline) = &self.timeline
+                {
+                    let next = timeline
+                        .inserts
+                        .partition_point(|span| span.frames.start as f64 <= position);
+                    if let Some(span) = timeline.inserts[next..]
+                        .iter()
+                        .take_while(|span| (span.frames.start as f64) < self.position)
+                        .find(|span| span.pending)
+                    {
+                        self.position = span.frames.start as f64;
+                    }
+                }
                 if self.stop.is_none() {
                     self.last_played = Some(position);
                 }
@@ -159,8 +204,12 @@ fn output_callback<T: SizedSample + FromSample<f32>>(
                 return;
             }
         };
+        let timeline = t.timeline.clone();
+        let audio = timeline
+            .as_ref()
+            .map_or(audio.as_ref(), |timeline| &timeline.audio);
         for frame in out.chunks_mut(channels) {
-            let signal = t.next_frame(&audio, step);
+            let signal = t.next_frame(audio, step);
             for (channel, sample) in frame.iter_mut().enumerate() {
                 *sample = T::from_sample(if channels == 1 {
                     (signal[0] + signal[1]) * 0.5
@@ -186,6 +235,7 @@ mod tests {
             end: 0.2,
         };
         let mut t = Transport {
+            timeline: None,
             plan: Plan::build(&audio, &[cut], &[]),
             decoded: None,
             position: 99.0,
@@ -211,6 +261,7 @@ mod tests {
     fn retained_output_callback_releases_session_and_falls_silent() {
         let audio = Arc::new(Audio::mono(vec![0.5; 8], 48_000));
         let state = Arc::new(Mutex::new(Transport {
+            timeline: None,
             plan: Plan(vec![]),
             decoded: None,
             position: 0.0,
@@ -247,6 +298,7 @@ mod tests {
             1_000,
         );
         let mut t = Transport {
+            timeline: None,
             plan: Plan::build(&audio, &[], &[]),
             decoded: None,
             position: 42.0,
@@ -299,6 +351,7 @@ mod tests {
             end: 0.2,
         };
         let mut t = Transport {
+            timeline: None,
             plan: Plan::build(&audio, &[cut], &[]),
             decoded: None,
             position: 0.0,

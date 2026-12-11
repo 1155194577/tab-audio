@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { editorShortcut } from "./shortcuts.js";
+import { editorShortcut, transcriptText, typingShortcut } from "./shortcuts.js";
 
 test("review shortcuts apply, skip and go back without taking Tab after review", () => {
   assert.equal(editorShortcut({ key: "Tab" }, true, false), "apply");
@@ -30,4 +30,17 @@ test("save uses the platform shortcut without extra modifiers", () => {
   assert.equal(editorShortcut({ key: "S", ctrlKey: true, shiftKey: true }, true, false), null);
   assert.equal(editorShortcut({ key: "s", ctrlKey: true, altKey: true }, true, false), null);
   assert.equal(editorShortcut({ key: "s", ctrlKey: true, metaKey: true }, true, false), null);
+});
+
+test("transcript drafts take plain Tab and Escape and accept printable text", () => {
+  assert.equal(typingShortcut({ key: "Tab" }, true, false), "applyTyping");
+  assert.equal(typingShortcut({ key: "Escape" }, false, true), "skipTyping");
+  assert.equal(typingShortcut({ key: "Tab", shiftKey: true }, true, false), null);
+  assert.equal(typingShortcut({ key: "Tab" }, false, false), null);
+  assert.equal(transcriptText({ key: "A", shiftKey: true }), "A");
+  assert.equal(transcriptText({ key: "🙂" }), "🙂");
+  for (const event of [{ key: " " }, { key: "ArrowLeft" }, { key: "a", ctrlKey: true },
+    { key: "a", metaKey: true }, { key: "a", isComposing: true }]) {
+    assert.equal(transcriptText(event), null);
+  }
 });

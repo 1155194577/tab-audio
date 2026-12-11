@@ -79,6 +79,10 @@ impl BrowserEditor {
                     "kind": if agent.is_some() { Kind::Agent } else { s.kind },
                     "label": if agent.is_some() { Kind::Agent.label() } else { s.kind.label() },
                     "cut": e.display_cut(s.cut),
+                    "timelineCuts": e.timeline.as_ref().map_or_else(
+                        || vec![e.display_cut(s.cut)],
+                        |timeline| timeline.cuts(&e.audio, &[s.cut], false),
+                    ),
                     "reason": reason,
                     "warning": agent.and_then(|edit| edit.warning),
                     "decision": match decision {
@@ -89,9 +93,9 @@ impl BrowserEditor {
                 })
             })
             .collect();
-        let source_cuts = e.cuts();
+        let source_cuts = e.timeline_cuts(false);
         let edit_words: Vec<_> = e
-            .words
+            .transcript_words
             .iter()
             .enumerate()
             .filter(|(_, word)| !transcript::is_removed(word, &source_cuts))
@@ -103,34 +107,44 @@ impl BrowserEditor {
             })
             .collect();
         let p = self.preview.as_ref().unwrap_or(e);
-        let cuts = p.cuts();
+        let cuts = p.timeline_cuts(false);
         let removed: Vec<_> = p
-            .words
+            .transcript_words
             .iter()
             .map(|word| transcript::is_removed(word, &cuts))
             .collect();
         let cut_words: Vec<_> = p
-            .words
+            .transcript_words
             .iter()
             .map(|word| transcript::is_cut(word, &cuts))
             .collect();
+        let pending_words = self.preview.as_ref().map_or_else(
+            || {
+                p.transcript_words
+                    .iter()
+                    .map(|word| p.pending_span(word).is_some())
+                    .collect()
+            },
+            |_| self.pending_words.clone(),
+        );
         json!({
-            "title": e.title, "duration": p.audio.duration(), "words": p.words,
+            "title": e.title, "duration": p.timeline_audio().duration(), "words": p.transcript_words,
             "removed": removed, "cutWords": cut_words, "cuts": cuts, "peaks": p.peaks,
-            "pendingWords": self.pending_words, "deletedWords": self.deleted_words,
+            "pendingWords": pending_words, "deletedWords": self.deleted_words,
             "sourceKey": e.save_key, "sourceRevision": self.source_revision,
             "editWords": edit_words, "sourceCuts": source_cuts,
             "suggestions": suggestions, "focus": e.session.focus,
             "selection": p.cursor.selection(), "status": e.status,
             "source": source, "sourceMessage": source_message, "sourceError": e.source_error,
             "saveState": save_state, "canSave": e.save.can_save(), "saveError": save_error,
-            "playbackAvailable": e.playback_available() && !p.audio.frames.is_empty(), "feedbackError": e.feedback.error,
+            "playbackAvailable": e.playback_available() && !p.timeline_audio().frames.is_empty(), "feedbackError": e.feedback.error,
         })
         .to_string()
     }
 
     pub fn transport(&mut self) -> String {
         let dragging = self.dragging;
+        let ctx = self.ctx.clone();
         let e = self.active();
         let playback_word = if dragging {
             e.playback_target()
@@ -138,7 +152,8 @@ impl BrowserEditor {
         } else {
             e.follow_playback()
         };
-        let caret = e.cursor.target(e.words.len()).map(|word| {
+        let speech_word = e.poll_speech(&ctx);
+        let caret = e.cursor.target(e.transcript_words.len()).map(|word| {
             json!({
                 "index": word.index, "after": word.after,
             })
@@ -148,12 +163,13 @@ impl BrowserEditor {
         let preview_word = t.scrub.as_ref().map(|scrub| scrub.word);
         let auditioning = t.stop.is_some();
         json!({
-            "position": e.audio.time(position as usize),
+            "position": e.timeline_audio().time(position as usize),
             "playing": t.playing,
             "auditioning": auditioning,
             "previewWord": preview_word,
-            "playingWord": preview_word.or(playback_word.filter(|_| t.playing && !auditioning)),
+            "playingWord": speech_word.or(preview_word).or(playback_word.filter(|_| t.playing && !auditioning)),
             "caret": caret,
+            "status": e.status,
         })
         .to_string()
     }
@@ -182,23 +198,18 @@ impl BrowserEditor {
             "import" => e.change_source(&self.ctx, AudioAction::Import),
             "record" => e.change_source(&self.ctx, AudioAction::Start),
             "stopRecording" => e.change_source(&self.ctx, AudioAction::Finish),
-            "apply" => e.decide(Decision::Accepted),
-            "skip" => e.decide(Decision::Skipped),
+            "apply" => e.decide_suggestion(Decision::Accepted),
+            "skip" => e.decide_suggestion(Decision::Skipped),
             "previous" => e.previous_suggestion(),
             "undo" => e.history(false),
             "redo" => e.history(true),
-            "delete" => e.manual(false, false),
-            "backspace" => e.manual(true, false),
-            "cut" if e.cursor.selection().is_some() => e.manual(false, true),
             "save" => e.request_save(&self.ctx),
             "exportDataset" => e.export_dataset(),
             _ => {}
         }
-        if matches!(
-            action,
-            "apply" | "undo" | "redo" | "delete" | "backspace" | "cut"
-        ) {
-            e.cursor.align_to_visible_word(&e.words, &e.cuts());
+        if matches!(action, "apply" | "undo" | "redo") {
+            e.cursor
+                .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
         }
     }
 
@@ -219,34 +230,39 @@ impl BrowserEditor {
 
     pub fn jump_word(&mut self, index: usize) {
         let e = self.active();
-        if let Some(word) = e.words.get(index) {
+        if let Some(word) = e.transcript_words.get(index) {
             e.seek_playhead(word.start);
         }
     }
 
     pub fn set_dragging(&mut self, dragging: bool) {
         self.dragging = dragging;
+        self.active().drag_selecting = dragging;
     }
 
     pub fn place_word(&mut self, index: usize, after: bool, extend: bool, seek: bool) {
         let playback_available = self.editor.playback_available();
         let e = self.active();
-        let Some(word) = e.words.get(index) else {
+        let Some(word) = e.transcript_words.get(index) else {
             return;
         };
         let span = Cut {
             start: word.start,
             end: word.end,
         };
-        e.token_anchor = Some(span.start);
+        let pending = e.pending_span(word);
+        e.token_anchor = e.transcript_sources[index].map(|source| e.words[source].start);
         e.token_selection = None;
         e.cursor
             .place_with_affinity(index + usize::from(after), extend, after);
         if seek && !extend && playback_available && e.ensure_playback() {
-            e.transport
-                .lock()
-                .unwrap()
-                .scrub_word(&e.audio, span.start, Some((index, span)));
+            let mut transport = e.transport.lock().unwrap();
+            transport.scrub_word(
+                e.timeline_audio(),
+                span.start,
+                pending.is_none().then_some((index, span)),
+            );
+            transport.speech = pending;
         } else {
             e.transport.lock().unwrap().scrub = None;
         }
@@ -275,11 +291,12 @@ impl BrowserEditor {
         e.move_caret(key, extend, jump);
     }
 
-    pub fn plan(&mut self, goal: String) {
+    pub fn plan(&mut self, goal: String) -> Option<String> {
         if !goal.trim().is_empty() {
             self.editor.prompt = Some(goal);
             self.editor.submit_agent();
         }
+        self.editor.prompt_error.map(str::to_owned)
     }
 
     pub fn pause(&mut self) {
@@ -288,6 +305,12 @@ impl BrowserEditor {
             t.playing = false;
             t.stop = None;
             t.scrub = None;
+            t.speech = None;
+        }
+        for editor in std::iter::once(&mut self.editor).chain(self.preview.as_mut()) {
+            if editor.speech.take().is_some() {
+                crate::web::cancel_speech();
+            }
         }
     }
 
@@ -296,8 +319,19 @@ impl BrowserEditor {
             let e = &self.editor;
             let parts = serde_json::from_str(&parts)
                 .map_err(|error| JsValue::from_str(&error.to_string()))?;
-            let arranged = crate::transcript_edit::arrange(&e.audio, &e.words, &e.cuts(), parts)
-                .map_err(JsValue::from_str)?;
+            let pending: Vec<_> = e
+                .transcript_words
+                .iter()
+                .map(|word| e.pending_span(word).is_some())
+                .collect();
+            let arranged = crate::transcript_edit::arrange(
+                e.timeline_audio(),
+                &e.transcript_words,
+                &e.timeline_cuts(false),
+                &pending,
+                parts,
+            )
+            .map_err(JsValue::from_str)?;
             let preview = Editor::new(
                 &self.ctx,
                 Arc::new(arranged.audio),

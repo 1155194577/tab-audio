@@ -54,6 +54,10 @@ export function transcriptParts(words, text) {
   return alignTranscript(words, text).map(({ newline, text, source }) => newline ? { newline } : { text, source });
 }
 
+export function affectsWord(suggestion, word) {
+  return (suggestion.timelineCuts ?? [suggestion.cut]).some((cut) => word.start < cut.end && cut.start < word.end);
+}
+
 export function suggestionEdits(words, text, suggestions) {
   const positions = alignTranscript(words, text);
   const bySource = new Map(words.map((word) => [word.source, word]));
@@ -62,7 +66,7 @@ export function suggestionEdits(words, text, suggestions) {
     const ranges = [];
     for (const token of positions) {
       const word = bySource.get(token.source);
-      if (!word || word.start >= suggestion.cut.end || word.end <= suggestion.cut.start) continue;
+      if (!word || !affectsWord(suggestion, word)) continue;
       const end = token.end + (text.slice(token.end).match(/^[^\S\r\n]+/)?.[0].length ?? 0);
       const previous = ranges.at(-1);
       if (previous?.end === token.start) previous.end = end;
