@@ -15,6 +15,7 @@ import { createRoot } from "react-dom/client";
 import { useAccount } from "./account.js";
 import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
+import { planSuggestion } from "./agent-plan.js";
 import { Alignment } from "./alignment.jsx";
 import { Suggestions, Transport } from "./editor.jsx";
 import { createTauriEngine, createWasmEngine, isTauri } from "./engine.js";
@@ -214,8 +215,8 @@ function App({ engine, initial, initialTransport, startupError }) {
     return () => clearTimeout(timer);
   }, [autoRender, commit, needsRender, refresh, session?.source]);
 
-  const review = async (index, accept) => {
-    if (!(await engine.reviewSuggestion(index, accept))) return false;
+  const review = async (index, accept, draftOnly) => {
+    if (!(await engine.reviewSuggestion(index, accept, draftOnly))) return false;
     await refresh();
     return true;
   };
@@ -328,6 +329,14 @@ function App({ engine, initial, initialTransport, startupError }) {
 
   useEffect(() => {
     if (!engine) return;
+    const onAgent = (event) => {
+      if (event.defaultPrevented || event.isComposing || !editing || menu || accountOpen || planning ||
+          event.target?.closest?.("[data-account-controls]") ||
+          editorShortcut(event, false, mac) !== "agent") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setGoal((previous) => previous === null ? "" : null);
+    };
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing || (event.target instanceof Node && !event.target.isConnected)) return;
       if (accountOpen || planning || event.target?.closest?.("[data-account-controls]")) return;
@@ -335,12 +344,6 @@ function App({ engine, initial, initialTransport, startupError }) {
       if (action === "save") {
         event.preventDefault();
         if (!event.repeat) void command(action);
-        return;
-      }
-      if (action === "agent" && !menu) {
-        if (!editing) return;
-        event.preventDefault();
-        setGoal((previous) => previous === null ? "" : null);
         return;
       }
       if (prompting || menu) return;
@@ -357,8 +360,12 @@ function App({ engine, initial, initialTransport, startupError }) {
         void command(action);
       }
     };
+    window.addEventListener("keydown", onAgent, true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onAgent, true);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [engine, editing, previewing, prompting, menu, command, accountOpen, planning]);
 
   const toggleMode = () => {
@@ -530,16 +537,22 @@ function App({ engine, initial, initialTransport, startupError }) {
         <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
           if (!goal?.trim() || planning) return;
-          if (!desktop && account.user) {
-            setPlanning(true);
-            const error = await account.recordRun();
-            setPlanning(false);
-            if (error) {
-              setPlanError(error);
-              return;
+          setPlanning(true);
+          let error;
+          try {
+            if (desktop) {
+              error = await engine.plan(goal);
+            } else {
+              let scope;
+              const indexes = await planSuggestion(engine, goal, account.user ? account.requestPlan : null,
+                () => (scope = monacoActions.current?.planningScope()));
+              monacoActions.current?.trackPlan(indexes, scope?.span);
             }
+          } catch (reason) {
+            error = String(reason);
+          } finally {
+            setPlanning(false);
           }
-          const error = await engine.plan(goal);
           setPlanError(error ?? null);
           await refresh();
           if (!error) setGoal(null);
@@ -549,9 +562,12 @@ function App({ engine, initial, initialTransport, startupError }) {
           </Stack></DialogTitle>
           <DialogContent>
             <DialogContentText sx={{ mb: 2 }}>
-              Describe the edits you want. The {desktop ? "agent" : "offline agent"} reviews {session?.selection ? "the selected words" : "the entire take"};
-              you decide which suggestions to apply.
-              {desktop ? " If an online planner API key is configured, your editing goal and scoped transcript are sent to that planner; otherwise planning runs locally." : ""}
+              Describe the edits you want. {desktop
+                ? "If an online planner API key is configured, your editing goal and scoped transcript are sent to that planner; otherwise planning runs locally."
+                : account.user
+                ? "Workers AI receives your goal and the transcript in scope (not audio). If AI is unavailable, the agent plans offline."
+                : "The offline agent reviews the selection, or the whole transcript if nothing is selected. Sign in to use Workers AI."}
+              {" "}You decide which suggestions to apply.
             </DialogContentText>
             <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"
               error={!!planError} helperText={planError}
@@ -559,7 +575,7 @@ function App({ engine, initial, initialTransport, startupError }) {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setGoal(null)} disabled={planning}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={planning || !goal?.trim()}>Plan edits</Button>
+            <Button type="submit" variant="contained" loading={planning} disabled={!goal?.trim()}>Plan edits</Button>
           </DialogActions>
         </Box>
       </Dialog>

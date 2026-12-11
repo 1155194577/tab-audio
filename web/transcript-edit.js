@@ -184,32 +184,41 @@ export function affectsWord(suggestion, word) {
   return (suggestion.timelineCuts ?? [suggestion.cut]).some((cut) => word.start < cut.end && cut.start < word.end);
 }
 
-export function suggestionEdits(words, text, suggestions, reference) {
+export function suggestionEdits(words, text, suggestions, reference, scopeFor) {
   const positions = alignTranscript(words, text, reference);
   const bySource = new Map(words.map((word) => [word.source, word]));
   return suggestions.flatMap((suggestion, index) => {
     if (suggestion.decision !== "pending") return [];
+    const span = scopeFor?.(index);
     const ranges = [];
+    let draftOnly = false;
     for (const token of positions) {
       const word = bySource.get(token.source);
       if (!word || !affectsWord(suggestion, word)) continue;
+      if (span && !(token.start < span.end && span.start < token.end && span.start < span.end)) {
+        draftOnly = true;
+        continue;
+      }
       const end = token.end + (text.slice(token.end).match(/^[^\S\r\n]+/)?.[0].length ?? 0);
       const previous = ranges.at(-1);
       if (previous?.end === token.start) previous.end = end;
       else ranges.push({ start: token.start, end });
     }
-    return ranges.length ? [{ index, title: suggestion.reason, ranges }] : [];
+    return ranges.length ? [{ index, title: suggestion.reason, ranges, ...(draftOnly && { draftOnly }) }] : [];
   });
 }
 
-export function inlineReviews(words, text, suggestions, reference) {
-  const removals = new Map(suggestionEdits(words, text, suggestions, reference).map((edit) => [edit.index, edit.ranges]));
+export function inlineReviews(words, text, suggestions, reference, scopeFor) {
+  const removals = new Map(suggestionEdits(words, text, suggestions, reference, scopeFor).map((edit) => [edit.index, edit]));
   const positions = alignTranscript(words, text, reference);
   const bySource = new Map(words.map((word) => [word.source, word]));
   return suggestions.flatMap((suggestion, index) => {
     if (suggestion.decision !== "pending") return [];
-    const ranges = removals.get(index);
-    if (ranges) return [{ index, start: ranges[0].start, ranges }];
+    const removal = removals.get(index);
+    if (removal) {
+      const { ranges, draftOnly } = removal;
+      return [{ index, start: ranges[0].start, ranges, ...(draftOnly && { draftOnly }) }];
+    }
     if (words.some((word) => affectsWord(suggestion, word))) return [];
     const time = (suggestion.timelineCuts?.[0] ?? suggestion.cut).start;
     const tokens = positions.filter((token) => bySource.has(token.source));
@@ -231,6 +240,16 @@ export function rewriteSelection(words, text, reference, { start, end }) {
     .filter((part) => !part.newline && part.start < end && start < part.end)
     .map((part) => part.source).filter((source) => source !== undefined);
   return { text: text.slice(start, end), sources };
+}
+
+export function plannerScope(words, text, reference, span) {
+  const parts = alignTranscript(words, text, reference).filter((part) => part.source !== undefined);
+  const sources = (items) => [...new Set(items.map((part) => part.source))];
+  return {
+    visible: sources(parts),
+    selected: span ? sources(parts.filter((part) => part.start < span.end && span.start < part.end)) : null,
+    ...(span && { span }),
+  };
 }
 
 export function sameRewriteScope(a, b) {

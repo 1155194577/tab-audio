@@ -54,7 +54,7 @@ Typed words that match the source transcript reuse audio from the nearest matchi
 
 ## Browser edition
 
-The browser edition opens the bundled diary and supports the same Tab/Esc review, manual word cuts, Crossfade playback, and Ctrl+I (Cmd+I on macOS) offline agent. Use **Export WAV** to download your edit. Audio processing stays in your browser; model codecs and online planning are desktop-only.
+The browser edition opens the bundled diary and supports the same Tab/Esc review, manual word cuts, Crossfade playback, and Ctrl+I (Cmd+I on macOS) editing agent. Use **Export WAV** to download your edit. Audio processing stays in your browser; model codecs are desktop-only.
 
 The web interface uses Material UI for React and shares the Rust editor and audio engine with the desktop app. To run it locally, install Node.js 22+ and [Trunk](https://trunkrs.dev/) 0.21.14, then run:
 
@@ -68,7 +68,9 @@ The **Deploy web editor** GitHub Actions workflow publishes the release build to
 
 ### Accounts and billing
 
-Google sign-in uses the Authgear SPA client. Enable the Google provider with alias `google` and register the exact production sign-in URI `https://tab-audio.1155194577.workers.dev` (no trailing slash) and logout URI `https://tab-audio.1155194577.workers.dev/`. For local testing, register the equivalent local URLs. The editor and offline planner still work signed out. Free includes 50 credits and Pro includes 1,000; signed-in planner submissions cost one credit each. The allowance resets on the monthly anniversary of account creation (or the last day in shorter months). Audio and transcripts are not sent to the account API.
+Google sign-in uses the Authgear SPA client. Enable the Google provider with alias `google` and register the exact production sign-in URI `https://tab-audio.1155194577.workers.dev` (no trailing slash) and logout URI `https://tab-audio.1155194577.workers.dev/`. For local testing, register the equivalent local URLs.
+
+When signed in, the browser agent sends the editing goal and scoped transcript words with timestamps (not audio) to Cloudflare Workers AI via `/api/plan`. Each request admitted for inference costs one credit from the same monthly allowance used by the MCP voice service: Free includes 50 credits and Pro includes 1,000. The allowance resets on the monthly anniversary of account creation (or the last day in shorter months). The browser uses the offline planner when signed out, out of credits, or when an AI plan is unavailable or invalid. Review and seam checks stay in the browser.
 
 To run the Worker with a local D1 database, use:
 
@@ -156,7 +158,7 @@ Press **Ctrl+I** (**Cmd+I** on macOS), describe the edit, and press **Enter**. W
 
 No credentials are needed for the offline planner. Try `remove all fillers but keep the birds line`, `tighten to 20s`, `remove pauses and retakes`, or `cut "little project"`. The offline planner uses detected cuts for duration targets and tells you if those cuts are insufficient.
 
-To use an OpenAI-compatible planner, set `OPENAI_API_KEY`, optionally `OPENAI_BASE_URL` (defaults to `https://api.openai.com/v1`), and `OPENAI_MODEL` (defaults to `gpt-4o-mini`). The endpoint must support `/chat/completions` and JSON-object responses. Submitting an online goal sends the goal, scoped transcript with timestamps, and edit metadata to that API, not the WAV. Seam checks run locally, with optional Whisper verification when a model is configured.
+On desktop, to use an OpenAI-compatible planner, set `OPENAI_API_KEY`, optionally `OPENAI_BASE_URL` (defaults to `https://api.openai.com/v1`), and `OPENAI_MODEL` (defaults to `gpt-4o-mini`). The endpoint must support `/chat/completions` and JSON-object responses. Submitting an online goal sends the goal, scoped transcript with timestamps, and edit metadata to that API, not the WAV. Seam checks run locally, with optional Whisper verification when a model is configured.
 
 [Inline prompt](docs/screenshots/06-agent-prompt.png) · [Agent edit in the Tab queue](docs/screenshots/07-agent-review.png)
 

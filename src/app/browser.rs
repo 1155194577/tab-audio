@@ -43,8 +43,8 @@ impl BrowserEditor {
         self.0.finish_save();
     }
 
-    pub fn review_suggestion(&mut self, index: usize, accept: bool) -> bool {
-        self.0.review_suggestion(index, accept)
+    pub fn review_suggestion(&mut self, index: usize, accept: bool, draft_only: bool) -> bool {
+        self.0.review_suggestion_in_scope(index, accept, draft_only)
     }
 
     pub fn seek(&mut self, time: f64) {
@@ -55,8 +55,18 @@ impl BrowserEditor {
         self.0.jump_word(index);
     }
 
-    pub fn plan(&mut self, goal: String) -> Option<String> {
-        self.0.plan(goal)
+    pub fn plan_input(&self, goal: String, scope: Option<String>) -> Result<String, String> {
+        self.0.plan_input(goal, scope.as_deref())
+    }
+
+    pub fn plan(
+        &mut self,
+        goal: String,
+        proposals: Option<String>,
+        scope: Option<String>,
+    ) -> Result<Vec<u32>, String> {
+        self.0
+            .plan_in_scope(goal, proposals.as_deref(), scope.as_deref())
     }
 
     pub fn completion(&self, text: &str) -> Option<String> {

@@ -51,10 +51,11 @@ test("createWasmEngine adapts synchronous BrowserEditor methods", async () => {
     alignment_audio: () => new Float32Array([0.5]),
     apply_alignment: () => {},
     finish_save: () => {},
-    review_suggestion: () => true,
+    review_suggestion: (...args) => { calls.push(["review_suggestion", ...args]); return true; },
     seek: () => {},
     jump_word: () => {},
-    plan: () => undefined,
+    plan_input: (...args) => { calls.push(["plan_input", ...args]); return "input"; },
+    plan: (...args) => { calls.push(["plan", ...args]); return Uint32Array.of(2); },
     completion: () => " world",
     rewrite: () => undefined,
     open_feedback: () => true,
@@ -70,10 +71,15 @@ test("createWasmEngine adapts synchronous BrowserEditor methods", async () => {
   assert.deepEqual(await engine.transport(), { playing: true });
   await engine.command("play");
   await engine.setCodec("crossfade");
-  assert.equal(await engine.plan("trim"), null);
+  assert.equal(engine.planInput("trim", "scope"), "input");
+  assert.deepEqual(await engine.plan("trim", "edits", "scope"), Uint32Array.of(2));
+  assert.equal(await engine.reviewSuggestion(2, true, true), true);
   assert.equal(await engine.completion("hello"), " world");
   assert.deepEqual(calls, [
     ["command", "play"],
     ["set_codec", "crossfade"],
+    ["plan_input", "trim", "scope"],
+    ["plan", "trim", "edits", "scope"],
+    ["review_suggestion", 2, true, true],
   ]);
 });

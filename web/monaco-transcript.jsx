@@ -3,7 +3,7 @@ import * as monaco from "monaco-editor/editor/editor.main.js";
 import { useEffect, useRef } from "react";
 import { installInlineReview } from "./monaco-review.js";
 import { installRewrite } from "./monaco-rewrite.js";
-import { inlineReviews, keptAfterCut } from "./transcript-edit.js";
+import { inlineReviews, keptAfterCut, plannerScope } from "./transcript-edit.js";
 
 globalThis.MonacoEnvironment = {
   getWorker: () => new Worker(new URL("./monaco-worker.js", import.meta.url), { type: "module" }),
@@ -39,14 +39,26 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
     let version = model.getAlternativeVersionId();
     let textBefore = model.getValue();
     const reviews = new Map();
+    const plannerSelections = new Map();
     let typedVersion;
-    const proposed = () => inlineReviews(current.current.words, model.getValue(), current.current.suggestions, reference);
+    const scopeFor = (index) => {
+      const id = plannerSelections.get(index);
+      if (!id) return;
+      const range = model.getDecorationRange(id);
+      return range ? {
+        start: model.getOffsetAt(range.getStartPosition()),
+        end: model.getOffsetAt(range.getEndPosition()),
+      } : { start: 0, end: 0 };
+    };
+    const proposed = () => inlineReviews(current.current.words, model.getValue(), current.current.suggestions, reference, scopeFor);
     const review = async (index, accept) => {
-      const ranges = accept ? proposed().find((item) => item.index === index)?.ranges : undefined;
+      const proposal = accept ? proposed().find((item) => item.index === index) : undefined;
+      if (accept && plannerSelections.has(index) && !proposal) return;
+      const ranges = proposal?.ranges;
       const before = version;
       const beforeReference = reference;
       const afterReference = ranges?.length ? keptAfterCut(current.current.words, model.getValue(), ranges, reference) : reference;
-      if (!(await current.current.onReview(index, accept))) return;
+      if (!(await current.current.onReview(index, accept, Boolean(proposal?.draftOnly)))) return;
       inline.hide();
       instance.pushUndoStop();
       if (ranges?.length) {
@@ -111,6 +123,25 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       inline.watchCaret();
     });
     actions.current = {
+      trackPlan(indexes, span) {
+        for (const index of indexes) {
+          const old = plannerSelections.get(index);
+          const [id] = model.deltaDecorations(old ? [old] : [], span ? [{
+            range: rangeAt(model, span),
+            options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+          }] : []);
+          if (id) plannerSelections.set(index, id);
+          else plannerSelections.delete(index);
+        }
+      },
+      planningScope() {
+        const selection = instance.getSelection();
+        const span = selection && !selection.isEmpty() ? {
+          start: model.getOffsetAt(selection.getStartPosition()),
+          end: model.getOffsetAt(selection.getEndPosition()),
+        } : null;
+        return plannerScope(current.current.words, model.getValue(), reference, span);
+      },
       offset() {
         return model.getOffsetAt(instance.getPosition());
       },

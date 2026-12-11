@@ -1,5 +1,6 @@
 import { authenticate } from "./auth.js";
 import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
+import { planEdits, plannerInput } from "./planner.js";
 import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
 import { manageKey } from "./mcp-keys.js";
 import { handleMcp } from "./mcp.js";
@@ -8,6 +9,7 @@ import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 const routes = {
   "/api/usage": "GET",
   "/api/usage/increment": "POST",
+  "/api/plan": "POST",
   "/api/billing/checkout": "POST",
   "/api/billing/portal": "POST",
   "/api/stripe/webhook": "POST",
@@ -17,18 +19,19 @@ const routes = {
 const json = (body, status = 200, headers) => Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
 const fail = (error, status, headers) => json({ error }, status, headers);
 const maxWebhookBytes = 64 * 1024;
+const maxPlannerBytes = 128 * 1024;
 
-async function readWebhook(request) {
-  if (Number(request.headers.get("Content-Length")) > maxWebhookBytes) return null;
+async function readBody(request, maxBytes) {
+  if (Number(request.headers.get("Content-Length")) > maxBytes) return null;
   if (!request.body) return new Uint8Array();
   const reader = request.body.getReader();
-  const buffer = new Uint8Array(maxWebhookBytes);
+  const buffer = new Uint8Array(maxBytes);
   let size = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) return buffer.subarray(0, size);
-      if (value.byteLength > maxWebhookBytes - size) {
+      if (value.byteLength > maxBytes - size) {
         void reader.cancel().catch(() => {});
         return null;
       }
@@ -60,7 +63,7 @@ export default {
     try {
       if (path === "/api/stripe/webhook") {
         if (!enabled) return fail("Billing not configured", 503);
-        const raw = await readWebhook(request);
+        const raw = await readBody(request, maxWebhookBytes);
         if (!raw) return fail("Stripe webhook body exceeds 64 KB", 413);
         if (!await verifySignature(raw, request.headers.get("Stripe-Signature"), env.STRIPE_WEBHOOK_SECRET)) {
           return fail("Invalid Stripe signature", 400);
@@ -73,6 +76,14 @@ export default {
 
       const user = await authenticate(request);
       if (!user) return fail("Sign in required", 401);
+      let input;
+      if (path === "/api/plan") {
+        if (!env.AI) return fail("AI planner unavailable", 503);
+        const raw = await readBody(request, maxPlannerBytes);
+        if (!raw) return fail("Planner request exceeds 128 KB", 413);
+        try { input = plannerInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
+        if (!input) return fail("Invalid planner request", 400);
+      }
       const billing = path.startsWith("/api/billing/");
       if (billing && !enabled) return fail("Billing not configured", 503);
       const now = new Date();
@@ -80,12 +91,18 @@ export default {
       if (path === "/api/mcp/key") return json(await manageKey(env.DB, user.sub, request.method));
       const usage = row => describeUsage(row, now, enabled);
       if (path === "/api/usage") return json(usage(account));
-      if (path === "/api/usage/increment") {
+      if (path === "/api/usage/increment" || path === "/api/plan") {
         const updated = await increment(env.DB, account, now);
         if (!updated) {
           return json({ ...usage(await getAccount(env.DB, user.sub)), error: "Monthly planner limit reached" }, 429);
         }
-        return json(usage(updated));
+        const allowance = usage(updated);
+        if (path === "/api/usage/increment") return json(allowance);
+        try {
+          return json({ edits: await planEdits(env.AI, input), usage: allowance });
+        } catch {
+          return json({ error: "AI planner could not return a valid plan", usage: allowance }, 502);
+        }
       }
 
       const returnURL = `${url.origin}/`;

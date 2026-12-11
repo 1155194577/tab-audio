@@ -1,6 +1,13 @@
 use super::*;
 use serde_json::json;
 
+#[cfg(target_arch = "wasm32")]
+#[derive(serde::Deserialize)]
+struct PlannerScope {
+    visible: Vec<usize>,
+    selected: Option<Vec<usize>>,
+}
+
 pub struct UiEditor {
     editor: Editor,
     preview: Option<Editor>,
@@ -166,7 +173,7 @@ impl UiEditor {
                     "decision": match decision {
                         Decision::Pending if pending[i] => "pending",
                         Decision::Pending => "suppressed",
-                        Decision::Accepted => "accepted",
+                        Decision::Accepted | Decision::AcceptedDraft => "accepted",
                         Decision::Skipped => "skipped",
                     },
                 })
@@ -423,6 +430,15 @@ impl UiEditor {
     }
 
     pub fn review_suggestion(&mut self, index: usize, accept: bool) -> bool {
+        self.review_suggestion_in_scope(index, accept, false)
+    }
+
+    pub(super) fn review_suggestion_in_scope(
+        &mut self,
+        index: usize,
+        accept: bool,
+        draft_only: bool,
+    ) -> bool {
         let e = &mut self.editor;
         e.refresh_reviews();
         e.advance_suggestion(e.suggestion_time(&self.ctx), &self.ctx);
@@ -433,7 +449,9 @@ impl UiEditor {
             return false;
         }
         e.session.focus = Some(index);
-        let decision = if accept {
+        let decision = if accept && draft_only {
+            Decision::AcceptedDraft
+        } else if accept {
             Decision::Accepted
         } else {
             Decision::Skipped
@@ -469,12 +487,67 @@ impl UiEditor {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn plan(&mut self, goal: String) -> Option<String> {
         if !goal.trim().is_empty() {
             self.editor.prompt = Some(goal);
             self.editor.submit_agent(&self.ctx);
         }
         self.editor.prompt_error.map(str::to_owned)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn plan_request(&self, goal: String, scope: Option<&str>) -> Result<agent::Request, String> {
+        let e = &self.editor;
+        let mut request = e.agent_request(goal, 0..e.words.len(), false);
+        if let Some(scope) = scope {
+            let scope: PlannerScope = serde_json::from_str(scope)
+                .map_err(|_| "Could not read the transcript selection.")?;
+            let original_ids = |indexes: Vec<usize>| {
+                indexes
+                    .into_iter()
+                    .filter_map(|index| e.transcript_sources.get(index).copied().flatten())
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            request.editor_words = Some(original_ids(scope.visible));
+            if let Some(selected) = scope.selected {
+                request.select_words(&original_ids(selected))?;
+            }
+        }
+        Ok(request)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn plan_input(&self, goal: String, scope: Option<&str>) -> Result<String, String> {
+        let request = self.plan_request(goal, scope)?;
+        let words: Vec<_> = request
+            .visible_words()
+            .map(|(id, word)| json!({ "id": id, "text": word.text, "start": word.start, "end": word.end }))
+            .collect();
+        Ok(json!({ "goal": request.goal, "words": words, "source_revision": self.source_revision }).to_string())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn plan_in_scope(
+        &mut self,
+        goal: String,
+        proposals: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<Vec<u32>, String> {
+        if goal.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let request = self.plan_request(goal, scope)?;
+        let review = proposals
+            .and_then(|proposals| agent::review_proposals(&request, proposals).ok())
+            .map_or_else(|| agent::run(request, false), Ok)
+            .map_err(|error| error.to_string());
+        Ok(self
+            .editor
+            .apply_review(review)
+            .into_iter()
+            .map(|index| index as u32)
+            .collect())
     }
 
     pub fn completion(&self, text: &str) -> Option<String> {

@@ -26,8 +26,8 @@ export function createWasmEngine(raw) {
     async finishSave() {
       raw.finish_save();
     },
-    async reviewSuggestion(index, accept) {
-      return Boolean(raw.review_suggestion(index, accept));
+    async reviewSuggestion(index, accept, draftOnly = false) {
+      return Boolean(raw.review_suggestion(index, accept, draftOnly));
     },
     async seek(time) {
       raw.seek(time);
@@ -35,8 +35,11 @@ export function createWasmEngine(raw) {
     async jumpWord(index) {
       raw.jump_word(index);
     },
-    async plan(goal) {
-      return raw.plan(goal) ?? null;
+    planInput(goal, scope) {
+      return raw.plan_input(goal, scope);
+    },
+    async plan(goal, proposals, scope) {
+      return raw.plan(goal, proposals, scope);
     },
     async completion(text) {
       return raw.completion(text) ?? null;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import { checkout, updateSubscription, verifySignature } from "../worker/billing.js";
+import { clientID, issuer } from "../worker/auth.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
 
@@ -38,13 +39,76 @@ test("Stripe signature requires the raw body, a matching v1 digest and a fresh t
 });
 
 test("account and billing routes reject unauthenticated requests; unconfigured webhook returns 503", async () => {
-  for (const [path, method] of [["/api/usage", "GET"], ["/api/usage/increment", "POST"], ["/api/billing/checkout", "POST"], ["/api/billing/portal", "POST"]]) {
+  for (const [path, method] of [["/api/usage", "GET"], ["/api/usage/increment", "POST"], ["/api/plan", "POST"], ["/api/billing/checkout", "POST"], ["/api/billing/portal", "POST"]]) {
     const result = await worker.fetch(new Request("https://app.test" + path, { method }), {});
     assert.equal(result.status, 401);
   }
   const result = await worker.fetch(new Request("https://app.test/api/stripe/webhook", { method: "POST" }), {});
   assert.equal(result.status, 503);
   assert.deepEqual(await result.json(), { error: "Billing not configured" });
+});
+
+test("AI planner authenticates, reserves quota before inference, and only returns scoped cuts", async t => {
+  const { privateKey, publicKey } = await crypto.subtle.generateKey({
+    name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256",
+  }, true, ["sign", "verify"]);
+  const jwk = { ...await crypto.subtle.exportKey("jwk", publicKey), kid: "test" };
+  const encode = object => Buffer.from(JSON.stringify(object)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = `${encode({ alg: "RS256", kid: jwk.kid })}.${encode({ iss: issuer, aud: clientID, sub: "user", iat: now, exp: now + 60 })}`;
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, Buffer.from(jwt));
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({ issuer, jwks_uri: `${issuer}/keys` });
+    if (String(url) === `${issuer}/keys`) return Response.json({ keys: [jwk] });
+    assert.equal(url, `${issuer}/oauth2/userinfo`);
+    return Response.json({ sub: "user" });
+  });
+  const input = { goal: "Cut the filler", words: [
+    { id: 12, text: "um", start: 0, end: 0.2 },
+    { id: 13, text: "hello", start: 0.4, end: 0.7 },
+  ] };
+  const edit = { first_word: 12, last_word: 12, reason: "Filler" };
+  let output = JSON.stringify({ edits: [edit] });
+  let calls = 0;
+  const account = { subject: "user", created_at: new Date().toISOString(), cycle: 0, used: 48, plan: "Free" };
+  const env = {
+    AI: { run: async (model, options) => {
+      assert.equal(model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+      assert.deepEqual(JSON.parse(options.messages[1].content), input);
+      assert.equal(options.response_format.type, "json_schema");
+      assert.equal(account.used, 49 + calls++);
+      return { response: output };
+    } },
+    DB: { prepare: sql => ({ bind: (...args) => ({
+      first: async () => {
+        if (sql.startsWith("SELECT")) return { ...account };
+        assert.deepEqual(args, [0, "user", 1000, 50, 1]);
+        if (account.used >= 50) return null;
+        account.used++;
+        return { ...account };
+      },
+    }) }) },
+  };
+  const request = (body = input, padding = 0) => worker.fetch(new Request("https://app.test/api/plan", {
+    method: "POST",
+    headers: { Authorization: "Bearer access-token", "X-Authgear-ID-Token": `${jwt}.${Buffer.from(signature).toString("base64url")}` },
+    body: JSON.stringify(body) + " ".repeat(padding),
+  }), env);
+
+  assert.equal((await request({ ...input, words: [] })).status, 400);
+  assert.equal((await request(input, 128 * 1024)).status, 413);
+  assert.equal(account.used, 48);
+  const success = await request(input, 64 * 1024);
+  assert.equal(success.status, 200);
+  assert.deepEqual(await success.json(), { edits: [edit], usage: describeUsage(account, new Date(), false) });
+  output = { edits: [{ ...edit, first_word: 11 }] };
+  const invalid = await request();
+  assert.equal(invalid.status, 502);
+  assert.equal((await invalid.json()).usage.used, 50);
+  const limited = await request();
+  assert.equal(limited.status, 429);
+  assert.equal((await limited.json()).used, 50);
+  assert.equal(calls, 2);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {
