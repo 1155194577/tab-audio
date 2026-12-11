@@ -18,12 +18,11 @@ import { useAccount } from "./account.js";
 import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
 import { Alignment } from "./alignment.jsx";
-import { Suggestions, Transcript, Transport } from "./editor.jsx";
+import { Suggestions, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
 import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
-import { wordRect } from "./transcript-pointer.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -93,7 +92,7 @@ function App({ engine, startupError }) {
   const [feedbackError, setFeedbackError] = useState(null);
   const [planning, setPlanning] = useState(false);
   const [accountOpen, setAccountOpen] = useState(null);
-  const transcript = useRef(null);
+  const playbackCard = useRef(null);
   const monacoActions = useRef(null);
   const reference = useRef(initial?.reference);
   const sourceRevision = useRef(initial?.session.sourceRevision);
@@ -253,7 +252,7 @@ function App({ engine, startupError }) {
     if (next === "editor") engine.pause();
     setLayout(next);
     if (next === "preview") {
-      requestAnimationFrame(() => transcript.current?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => playbackCard.current?.focus({ preventScroll: true }));
     }
     refresh();
   };
@@ -268,7 +267,7 @@ function App({ engine, startupError }) {
     const visible = next.words.flatMap((_, i) => next.removed[i] ? [] : [i]);
     engine.jump_word(visible[Math.max(0, index)]);
     refresh();
-    transcript.current.focus({ preventScroll: true });
+    playbackCard.current?.focus({ preventScroll: true });
   };
 
   const jumpToEditor = () => {
@@ -301,43 +300,22 @@ function App({ engine, startupError }) {
         return;
       }
       if (prompting || menu) return;
-      const targets = [document.body, transcript.current, workspace.current];
+      const targets = [document.body, playbackCard.current, workspace.current];
       if (action === "controls" && sourceButton.current && !sourceButton.current.disabled) {
         event.preventDefault();
         sourceButton.current.focus();
         return;
       }
-      if (!targets.includes(event.target) || action === "controls") return;
-      if (!previewing && ["move", "play", "copy", "selectAll"].includes(action)) return;
-      if (["cut", "delete", "backspace"].includes(action)) {
+      if (!targets.includes(event.target)) return;
+      if (previewing && event.repeat && event.key === " ") event.preventDefault();
+      if ((previewing && action === "play") || action === "undo" || action === "redo") {
         event.preventDefault();
-        return;
-      }
-      if (event.repeat && event.key === " ") {
-        event.preventDefault();
-      }
-      if (!action) return;
-      event.preventDefault();
-      if (action === "move") {
-        const elements = Array.from(transcript.current?.querySelectorAll("[data-word]") ?? []);
-        const rects = new Float32Array(elements.flatMap((word) => {
-          const rect = wordRect(word);
-          if (!rect) return [];
-          const { left, top, right, bottom } = rect;
-          return [Number(word.dataset.word), left, top, right, bottom];
-        }));
-        engine.move_caret(event.key, event.shiftKey, event.ctrlKey || event.metaKey, rects);
-        refresh();
-      } else if (action === "copy") {
-        const text = engine.selection_text();
-        if (text) navigator.clipboard?.writeText(text).catch(() => {});
-      } else {
         command(action);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, editing, previewing, prompting, menu, command, refresh, accountOpen, planning]);
+  }, [engine, editing, previewing, prompting, menu, command, accountOpen, planning]);
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
@@ -395,9 +373,6 @@ function App({ engine, startupError }) {
             <Box>
               <Typography variant="overline" color="primary.main">Editing session</Typography>
               <Typography variant="h1" sx={{ mt: 0.5, overflowWrap: "anywhere" }}>{session.title}</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                Review suggested cuts and listen to the joins without changing the original audio.
-              </Typography>
             </Box>
             <Stack direction="row" useFlexGap sx={{ alignItems: "center", flexWrap: "wrap", flexShrink: 0 }} spacing={1}>
               {session.source === "recording" ? <>
@@ -465,23 +440,18 @@ function App({ engine, startupError }) {
               </Tooltip>
             </Stack>}
             {previewing && <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-              <Transport session={session} transport={playback} onCommand={command} onSeek={(time) => {
+              <Transport session={session} transport={playback} root={playbackCard} onCommand={command} onSeek={(time) => {
                 engine.seek(time);
                 refresh();
               }} />
-              <Transcript session={session} transport={playback} root={transcript}
-                alignment={<Alignment key={session.sourceRevision}
-                  engine={engine} session={session} onAligned={() => refresh(true)} />}
-                onDragState={(dragging) => engine.set_dragging(dragging)}
-                onPlaceWord={(...args) => {
-                  engine.place_word(...args);
-                  refresh();
-                }} />
+              <Alignment key={session.sourceRevision} engine={engine} session={session} onAligned={() => refresh(true)} />
             </Stack>}
           </Box>
           {editing && <Suggestions session={session} focus={proposal} onCommand={command} mac={mac}
             alreadyRemoved={suggestionHasWords && !suggestionInEditor} />}
-          <Typography variant="body2" color="text.secondary" role="status">{session.status}</Typography>
+          <Typography variant="body2" color="text.secondary" role="status" sx={{ "&:empty": { position: "absolute" } }}>
+            {session.status}
+          </Typography>
           {session.feedbackError && <Alert severity="warning">Some edit feedback could not be saved: {session.feedbackError}</Alert>}
         </Stack>}
       </Container>

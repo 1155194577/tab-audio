@@ -3,9 +3,7 @@ import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
 import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import { alpha } from "@mui/material/styles";
-import { useEffect, useRef } from "react";
-import { spokenLineIndex } from "./alignment.js";
-import { wordHit, wordRect } from "./transcript-pointer.js";
+import { useRef } from "react";
 import { waveformSeekHandlers } from "./waveform.js";
 
 export const clock = (time) => {
@@ -17,7 +15,7 @@ export const clock = (time) => {
 
 const includesTime = (cut, time) => cut && cut.start <= time && time < cut.end;
 
-export function Transport({ session, transport, onSeek, onCommand }) {
+export function Transport({ session, transport, onSeek, onCommand, root }) {
   const { duration, peaks, cuts, cutCount, playbackAvailable } = session;
   const { position, playing, previewWord } = transport;
   const theme = useTheme();
@@ -34,7 +32,7 @@ export function Transport({ session, transport, onSeek, onCommand }) {
       stroke={color} strokeWidth="2.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />;
   });
   return (
-    <Card component="section" aria-label="Playback">
+    <Card component="section" aria-label="Playback" ref={root} tabIndex={0}>
       <CardContent sx={{ px: { xs: 2, sm: 3 }, py: 2, "&:last-child": { pb: 2 } }}>
         <Stack direction="row" spacing={1.5} sx={{ mb: 1.5, alignItems: "center", flexWrap: "wrap" }}>
           <Tooltip title={playing ? "Pause (Space)" : "Play (Space)"}>
@@ -74,158 +72,6 @@ export function Transport({ session, transport, onSeek, onCommand }) {
             "& .MuiSlider-thumb": { transitionProperty: "box-shadow" },
             "& .MuiSlider-track": { transition: "none" },
           }} />
-      </CardContent>
-    </Card>
-  );
-}
-
-export function Transcript({ session, transport, root, onPlaceWord, onDragState, alignment }) {
-  const { words, removed, cutWords, selection, pendingWords } = session;
-  const { caret, playingWord } = transport;
-  const pointer = useRef(null);
-  const visible = words.flatMap((_, index) => removed[index] ? [] : [index]);
-  const caretIndex = caret && (visible.find((i) => i >= caret.index) ?? visible.at(-1));
-  const caretAfter = caretIndex === caret?.index ? caret?.after : caretIndex < caret?.index;
-  const revealIndex = playingWord ?? caretIndex;
-  useEffect(() => {
-    if (revealIndex == null || pointer.current) return;
-    const region = root.current;
-    const word = region?.querySelector(`[data-word="${revealIndex}"]`);
-    if (!word) return;
-    const view = region.getBoundingClientRect();
-    const rect = wordRect(word);
-    if (!rect) return;
-    if (rect.top < view.top) region.scrollTop -= view.top - rect.top;
-    else if (rect.bottom > view.bottom) region.scrollTop += rect.bottom - view.bottom;
-  }, [revealIndex, root]);
-
-  const groups = new Map();
-  words.forEach((word, index) => {
-    if (removed[index]) return;
-    if (!groups.has(word.paragraph)) groups.set(word.paragraph, []);
-    groups.get(word.paragraph).push([word, index]);
-  });
-
-  const hitWord = (el, x, y) => {
-    const hit = wordHit(wordRect(el), x, y);
-    return hit && { ...hit, index: Number(el.dataset.word) };
-  };
-  const atWord = (target, x, y) => {
-    const el = target?.closest("[data-word]");
-    if (!el || !root.current?.contains(el)) return null;
-    return hitWord(el, x, y);
-  };
-  const pointerDown = (event) => {
-    const word = atWord(event.target, event.clientX, event.clientY);
-    if (!word || event.button !== 0 || pointer.current) return;
-    const touch = event.pointerType === "touch";
-    pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey, touch };
-    if (touch) return;
-    event.preventDefault();
-    root.current.focus({ preventScroll: true });
-    root.current.setPointerCapture(event.pointerId);
-    onDragState(true);
-  };
-  const pointerMove = (event) => {
-    const start = pointer.current;
-    if (!start || start.id !== event.pointerId) return;
-    if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < (start.touch ? 8 : 4)) return;
-    if (start.touch) {
-      start.moved = true;
-      return;
-    }
-    const { clientX, clientY } = event;
-    let word = atWord(document.elementFromPoint(clientX, clientY), clientX, clientY);
-    if (!word) {
-      for (const el of root.current.querySelectorAll("[data-word]")) {
-        const hit = hitWord(el, clientX, clientY);
-        if (hit && (!word || hit.distance < word.distance)) word = hit;
-      }
-    }
-    if (!word) return;
-    if (!start.moved) onPlaceWord(start.index, start.after, start.extend, false);
-    start.moved = true;
-    if (word.index !== start.lastIndex || word.after !== start.lastAfter) {
-      onPlaceWord(word.index, word.after, true, false);
-      start.lastIndex = word.index;
-      start.lastAfter = word.after;
-    }
-  };
-  const endPointer = (event, click = false) => {
-    const start = pointer.current;
-    if (!start || start.id !== event.pointerId) return;
-    pointer.current = null;
-    if (!start.touch) onDragState(false);
-    if (click && !start.moved) {
-      if (start.touch) root.current.focus({ preventScroll: true });
-      onPlaceWord(start.index, start.after, start.extend, true);
-    }
-  };
-
-  return (
-    <Card component="section" aria-labelledby="transcript-title" sx={{ minWidth: 0 }}>
-      <CardContent sx={{ px: { xs: 2, sm: 3 }, pt: 2.5 }}>
-        <Typography id="transcript-title" variant="h2">Transcript</Typography>
-        {alignment}
-        {visible.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
-          Press Space to play, or click a word or use the arrow keys to hear it.
-        </Typography>}
-        {pendingWords.some(Boolean) && <Typography variant="body2" color="warning.main" sx={{ mb: 1 }}>
-          Underlined words are pending audio infill and play as silence.
-        </Typography>}
-        <Divider sx={{ mt: visible.length === 0 ? 2 : 0 }} />
-        <Box ref={root} tabIndex={0} aria-label="Transcript preview" role="group"
-          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(event) => endPointer(event, true)}
-          onPointerCancel={endPointer} onLostPointerCapture={endPointer}
-          sx={{
-            minHeight: { xs: 120, sm: 220 }, maxHeight: { xs: 420, lg: 430 }, overflow: "auto",
-            py: 1.5, px: 0.5, userSelect: "none", borderRadius: 1,
-            "&:focus": { outline: "none" },
-            "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
-          }}>
-          {words.length === 0 && (session.hasTranscript || session.source !== "idle" || !alignment) && <Typography color="text.secondary">
-            {session.hasTranscript ? "All transcript words have been cut." : "No transcript for this audio."}
-          </Typography>}
-          {words.length > 0 && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}
-          {[...groups].map(([paragraph, entries]) => (
-            <Typography key={paragraph} component="p" sx={{ fontSize: { xs: 17, sm: 20 }, lineHeight: 1.9, my: 1 }}>
-              {entries.map(([word, index]) => {
-                const selected = selection && selection.start <= index && index < selection.end;
-                const marker = !selection && caretIndex === index;
-                const spoken = playingWord === index;
-                const pending = pendingWords[index];
-                const cut = cutWords[index];
-                const lines = word.text.split("\n");
-                const multiline = lines.length > 1;
-                const line = multiline ? spokenLineIndex(lines) : 0;
-                return (
-                  <Box component="span" key={index} sx={{ whiteSpace: "normal" }}>
-                    <Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
-                      title={pending ? "Pending audio infill" : undefined}
-                      data-caret={marker ? (caretAfter ? "after" : "before") : undefined} sx={(theme) => ({
-                      position: "relative", display: multiline ? "inline" : "inline-block",
-                      whiteSpace: "pre-line", cursor: "text", px: 0.2,
-                      borderRadius: 0.25,
-                      color: spoken ? "success.contrastText" : pending ? "warning.main" : cut ? "text.secondary" : "text.primary",
-                      bgcolor: spoken ? "success.main" : selected ? alpha(theme.palette.primary.main, 0.28) : "transparent",
-                      opacity: cut && !spoken ? 0.62 : 1,
-                      textDecoration: pending ? "underline dotted" : cut ? "line-through" : "none",
-                      "&:hover": { bgcolor: spoken ? "success.main" : alpha(theme.palette.primary.main, 0.18) },
-                      ...(marker && { [multiline ? "& [data-word-line]::after" : "&::after"]: {
-                        content: '""', position: "absolute", top: "18%", bottom: "18%",
-                        [caretAfter ? "right" : "left"]: -1, width: "2px", bgcolor: "primary.main",
-                      } }),
-                    })}>{multiline ? <>
-                      {line > 0 && lines.slice(0, line).join("\n") + "\n"}
-                      <span data-word-line="" style={{ position: "relative" }}>{lines[line]}</span>
-                      {line + 1 < lines.length && "\n" + lines.slice(line + 1).join("\n")}
-                    </> : word.text}</Box>{" "}
-                  </Box>
-                );
-              })}
-            </Typography>
-          ))}
-        </Box>
       </CardContent>
     </Card>
   );

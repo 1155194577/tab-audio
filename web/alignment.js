@@ -5,10 +5,6 @@ const ids = Object.fromEntries([...alphabet].map((char, i) => [char, i + 4]));
 const vocabSize = 32;
 export const unspokenToken = /^[\p{P}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]+$/u;
 
-export function spokenLineIndex(lines) {
-  return Math.max(0, lines.findIndex(line => line.match(/\S+/g)?.some(token => !unspokenToken.test(token))));
-}
-
 export function transcriptWords(text) {
   const words = [];
   let leading = "";
