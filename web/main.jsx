@@ -91,7 +91,7 @@ function App({ engine, startupError }) {
         const elements = Array.from(transcript.current.querySelectorAll("[data-word]"));
         const rects = new Float32Array(elements.flatMap((word) => {
           const { left, top, right, bottom } = word.getBoundingClientRect();
-          return [left, top, right, bottom];
+          return [Number(word.dataset.word), left, top, right, bottom];
         }));
         engine.move_caret(event.key, event.shiftKey, event.ctrlKey || event.metaKey, rects);
         refresh();
