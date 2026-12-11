@@ -58,6 +58,14 @@ struct Proposals {
 }
 
 impl Request {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn visible_words(&self) -> impl Iterator<Item = (usize, &Word)> {
+        self.scope
+            .clone()
+            .map(|id| (id, &self.words[id]))
+            .filter(|(_, word)| !crate::transcript::is_removed(word, &self.applied))
+    }
+
     fn bounds(&self) -> Cut {
         if self.selection {
             self.word_cut(self.scope.start, self.scope.end - 1).unwrap()
@@ -659,6 +667,31 @@ mod tests {
             #[cfg(feature = "whisper")]
             whisper_model: None,
         }
+    }
+
+    #[test]
+    fn visible_planner_words_keep_source_ids_and_omit_removed_words() {
+        let mut request = demo("");
+        request.scope = 1..4;
+        let removed = &request.words[2];
+        let middle = (removed.start + removed.end) / 2.0;
+        request.applied = vec![
+            Cut {
+                start: removed.start,
+                end: middle,
+            },
+            Cut {
+                start: middle,
+                end: removed.end,
+            },
+        ];
+        assert_eq!(
+            request
+                .visible_words()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
     }
 
     #[test]

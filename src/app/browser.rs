@@ -400,12 +400,17 @@ impl BrowserEditor {
         let request = self
             .plan_request(goal)
             .map_err(|error| JsValue::from_str(&error))?;
+        let preview_ids = self.preview.as_ref().map(|_| {
+            self.preview_sources
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+        });
         let words: Vec<_> = request
-            .scope
-            .map(|id| {
-                let word = &request.words[id];
-                json!({ "id": id, "text": word.text, "start": word.start, "end": word.end })
-            })
+            .visible_words()
+            .filter(|(id, _)| preview_ids.as_ref().is_none_or(|ids| ids.contains(id)))
+            .map(|(id, word)| json!({ "id": id, "text": word.text, "start": word.start, "end": word.end }))
             .collect();
         Ok(json!({ "goal": request.goal, "words": words, "source_revision": self.source_revision }).to_string())
     }
