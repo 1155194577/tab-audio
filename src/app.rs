@@ -1449,6 +1449,7 @@ impl Editor {
                                 end: w.end,
                             };
                             let accepted = transcript::is_cut(w, &cuts);
+                            let removed = transcript::is_removed(w, &cuts);
                             let ghost = self
                                 .suggestions
                                 .iter()
@@ -1461,14 +1462,16 @@ impl Editor {
                             let focused = ghost.is_some() && ghost == self.session.focus;
                             let selected =
                                 selection.as_ref().is_some_and(|range| range.contains(&i));
-                            let color = if ghost.is_some() || selected {
+                            let color = if accepted {
+                                MINT
+                            } else if ghost.is_some() || selected {
                                 VIOLET
                             } else {
                                 TEXT
                             };
-                            if !accepted {
+                            if !removed {
                                 let mut label = RichText::new(&w.text).size(19.0).color(color);
-                                if ghost.is_some() {
+                                if accepted || ghost.is_some() {
                                     label = label.strikethrough();
                                 }
                                 if preview_word == Some(i) {
