@@ -11,7 +11,7 @@ const wordKey = (text) => {
   return normalized.replace(/^[\p{P}]+|[\p{P}]+$/gu, "") || normalized;
 };
 
-export function alignTranscript(words, text) {
+export function alignTranscript(words, text, reference = words) {
   const tokens = [...text.matchAll(/\r\n?|\n|\S+/g)].map((match) => {
     const [text] = match;
     const start = match.index;
@@ -19,9 +19,11 @@ export function alignTranscript(words, text) {
     return /^[\r\n]/.test(text) ? { ...span, newline: true } : { ...span, text };
   });
   const target = tokens.filter((token) => !token.newline);
-  const sourceKeys = words.map((word) => wordKey(word.text));
+  const available = new Set(words.map((word) => word.source));
+  const sourceKeys = reference.map((word) => wordKey(word.text));
   const targetKeys = target.map((token) => wordKey(token.text));
   const used = new Set();
+  const matched = new Set();
   let sourceIndex = 0;
   let targetIndex = 0;
   // Bound the diff cost for large replacements; unmatched tokens still reuse source clips.
@@ -30,36 +32,42 @@ export function alignTranscript(words, text) {
     if (added) targetIndex += count;
     else if (removed) sourceIndex += count;
     else for (let i = 0; i < count; i++) {
-      used.add(sourceIndex);
-      target[targetIndex++].source = words[sourceIndex++].source;
+      const source = reference[sourceIndex++].source;
+      if (available.has(source) || source === undefined) {
+        used.add(source);
+        matched.add(targetIndex);
+        target[targetIndex].source = source;
+      }
+      targetIndex++;
     }
   }
 
   const options = new Map();
-  sourceKeys.forEach((key, index) => {
+  words.forEach(({ text, source }) => {
+    const key = wordKey(text);
     if (!options.has(key)) options.set(key, { all: [], unused: [], next: 0 });
     const group = options.get(key);
-    group.all.push(words[index].source);
-    if (!used.has(index)) group.unused.push(words[index].source);
+    group.all.push(source);
+    if (!used.has(source)) group.unused.push(source);
   });
   target.forEach((token, index) => {
-    if (token.source !== undefined) return;
+    if (matched.has(index)) return;
     const group = options.get(targetKeys[index]);
     if (group) token.source = group.unused[group.next++] ?? group.all[0];
   });
   return tokens;
 }
 
-export function transcriptParts(words, text) {
-  return alignTranscript(words, text).map(({ newline, text, source }) => newline ? { newline } : { text, source });
+export function transcriptParts(words, text, reference) {
+  return alignTranscript(words, text, reference).map(({ newline, text, source }) => newline ? { newline } : { text, source });
 }
 
 export function affectsWord(suggestion, word) {
   return (suggestion.timelineCuts ?? [suggestion.cut]).some((cut) => word.start < cut.end && cut.start < word.end);
 }
 
-export function suggestionEdits(words, text, suggestions) {
-  const positions = alignTranscript(words, text);
+export function suggestionEdits(words, text, suggestions, reference) {
+  const positions = alignTranscript(words, text, reference);
   const bySource = new Map(words.map((word) => [word.source, word]));
   return suggestions.flatMap((suggestion, index) => {
     if (suggestion.decision !== "pending") return [];
@@ -73,5 +81,14 @@ export function suggestionEdits(words, text, suggestions) {
       else ranges.push({ start: token.start, end });
     }
     return ranges.length ? [{ index, title: suggestion.reason, ranges }] : [];
+  });
+}
+
+export function keptAfterCut(words, text, ranges, reference) {
+  let cut = 0;
+  return alignTranscript(words, text, reference).flatMap((token) => {
+    while (ranges[cut]?.end <= token.start) cut++;
+    if (token.newline || ranges[cut]?.start <= token.start) return [];
+    return [{ text: token.text, source: token.source }];
   });
 }

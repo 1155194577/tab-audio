@@ -135,7 +135,7 @@ impl BrowserEditor {
             "removed": removed, "cutWords": cut_words, "cuts": cuts, "peaks": p.peaks,
             "pendingWords": pending_words, "deletedWords": self.deleted_words,
             "sourceKey": e.save_key, "sourceRevision": self.source_revision,
-            "editWords": edit_words, "sourceCuts": source_cuts,
+            "editWords": edit_words, "sourceCuts": source_cuts, "hasTranscript": !e.words.is_empty(),
             "suggestions": suggestions, "focus": e.session.focus,
             "selection": p.cursor.selection(), "status": e.status,
             "source": source, "sourceMessage": source_message, "sourceError": e.source_error,
@@ -201,8 +201,6 @@ impl BrowserEditor {
             "import" => e.change_source(&self.ctx, AudioAction::Import),
             "record" => e.change_source(&self.ctx, AudioAction::Start),
             "stopRecording" => e.change_source(&self.ctx, AudioAction::Finish),
-            "apply" => e.decide_suggestion(Decision::Accepted),
-            "skip" => e.decide_suggestion(Decision::Skipped),
             "previous" => e.previous_suggestion(),
             "undo" => e.history(false),
             "redo" => e.history(true),
@@ -210,7 +208,7 @@ impl BrowserEditor {
             "exportDataset" => e.export_dataset(),
             _ => {}
         }
-        if matches!(action, "apply" | "undo" | "redo") {
+        if matches!(action, "undo" | "redo") {
             e.cursor
                 .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
         }
@@ -218,6 +216,27 @@ impl BrowserEditor {
 
     pub fn finish_save(&mut self) {
         self.editor.finish_save();
+    }
+
+    pub fn review_suggestion(&mut self, index: usize, accept: bool) -> bool {
+        let e = &mut self.editor;
+        if !matches!(e.source_input, AudioInput::Idle)
+            || e.session.decisions.get(index) != Some(&Decision::Pending)
+        {
+            return false;
+        }
+        e.session.focus = Some(index);
+        e.decide_suggestion(if accept {
+            Decision::Accepted
+        } else {
+            Decision::Skipped
+        });
+        if accept {
+            e.cursor
+                .align_to_visible_word(&e.transcript_words, &e.timeline_cuts(false));
+            self.pause();
+        }
+        true
     }
 
     pub fn selection_text(&self) -> String {

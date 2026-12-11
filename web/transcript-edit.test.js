@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { suggestionEdits, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { keptAfterCut, suggestionEdits, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const words = ["Hi,", "I", "am", "I", "Sam."].map((text, index) => ({
   text, source: index + 10, start: index, end: index + 0.5, paragraph: index < 3 ? 0 : 1,
@@ -21,4 +21,17 @@ test("locates a pending cut in moved text without deleting line breaks or matchi
   assert.deepEqual(suggestionEdits(words, "Hi I am\nI\nSam", suggestions), [
     { index: 0, title: "Remove repeat", ranges: [{ start: 8, end: 9 }] },
   ]);
+});
+
+test("keeps the audio of the second take after applying a suggested retake cut", () => {
+  const words = ["I", "started", "I", "started", "again"].map((text, source) => ({
+    text, source, start: source, end: source + 0.5, paragraph: 0,
+  }));
+  const text = transcriptText(words);
+  const [{ ranges }] = suggestionEdits(words, text, [{ decision: "pending", cut: { start: 0, end: 2 } }]);
+  const edited = text.slice(ranges[0].end);
+  const kept = keptAfterCut(words, text, ranges);
+  assert.deepEqual(transcriptParts(words, edited, kept).map((word) => word.source), [2, 3, 4]);
+  assert.deepEqual(transcriptParts(words.slice(2), "I started again\nagain", kept).filter((part) => !part.newline)
+    .map((word) => word.source), [2, 3, 4, 4]);
 });

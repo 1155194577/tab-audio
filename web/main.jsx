@@ -37,21 +37,26 @@ const preferredMode = () => {
 };
 
 const transcriptKey = (session) => `${session.sourceKey}-transcript`;
-const renderTranscript = (engine, session, text) => {
-  const parts = text === transcriptText(session.editWords) ? undefined :
-    JSON.stringify(transcriptParts(session.editWords, text));
-  engine.set_transcript(parts);
+const renderTranscript = (engine, session, text, reference) => {
+  const { editWords } = session;
+  const parts = transcriptParts(editWords, text, reference);
+  const sameSources = parts.filter((part) => !part.newline).every((part, i) => part.source === editWords[i]?.source);
+  engine.set_transcript(text === transcriptText(editWords) && sameSources ? undefined : JSON.stringify(parts));
 };
 
 function openDocument(engine, session = JSON.parse(engine.snapshot())) {
   const initial = transcriptText(session.editWords);
   let draft = initial;
+  let reference;
   let saved = false;
   let error = null;
   try {
-    const stored = session.editWords.length ? localStorage.getItem(transcriptKey(session)) : null;
+    const key = transcriptKey(session);
+    const stored = session.hasTranscript ? localStorage.getItem(key) : null;
     if (stored !== null) {
-      if (stored !== initial) renderTranscript(engine, session, stored);
+      const alignment = JSON.parse(localStorage.getItem(`${key}-alignment`));
+      if (alignment?.text === stored) reference = alignment.reference;
+      if (stored !== initial || reference) renderTranscript(engine, session, stored, reference);
       draft = stored;
       saved = true;
       session = JSON.parse(engine.snapshot());
@@ -59,7 +64,7 @@ function openDocument(engine, session = JSON.parse(engine.snapshot())) {
   } catch (reason) {
     error = String(reason);
   }
-  return { session, draft, savedText: draft, saved, error };
+  return { session, draft, reference, savedText: draft, saved, error };
 }
 
 function App({ engine, startupError }) {
@@ -71,7 +76,7 @@ function App({ engine, startupError }) {
   const [savedText, setSavedText] = useState(initial?.savedText ?? "");
   const [textSaved, setTextSaved] = useState(initial?.saved ?? false);
   const [textError, setTextError] = useState(initial?.error ?? null);
-  const [layout, setLayout] = useState(() => initial?.session.editWords.length ? "split" : "preview");
+  const [layout, setLayout] = useState(() => initial?.session.hasTranscript ? "split" : "preview");
   const [autoRender, setAutoRender] = useState(false);
   const [transport, setTransport] = useState(() => engine?.transport());
   const playback = useMemo(() => transport && JSON.parse(transport), [transport]);
@@ -80,8 +85,10 @@ function App({ engine, startupError }) {
   const [planError, setPlanError] = useState(null);
   const transcript = useRef(null);
   const monacoActions = useRef(null);
+  const reference = useRef(initial?.reference);
   const sourceRevision = useRef(initial?.session.sourceRevision);
-  const applied = useRef({ text: initial?.draft, cuts: JSON.stringify(initial?.session.sourceCuts) });
+  const applied = useRef({ text: initial?.draft, reference: initial?.reference,
+    words: initial?.session.editWords, cuts: JSON.stringify(initial?.session.sourceCuts) });
   const workspace = useRef(null);
   const sourceButton = useRef(null);
   const refresh = useCallback(() => {
@@ -90,8 +97,10 @@ function App({ engine, startupError }) {
       const document = openDocument(engine, next);
       next = document.session;
       sourceRevision.current = next.sourceRevision;
-      applied.current = { text: document.draft, cuts: JSON.stringify(next.sourceCuts) };
-      setLayout(next.editWords.length ? "split" : "preview");
+      reference.current = document.reference;
+      applied.current = { text: document.draft, reference: document.reference,
+        words: next.editWords, cuts: JSON.stringify(next.sourceCuts) };
+      setLayout(next.hasTranscript ? "split" : "preview");
       setDraft(document.draft);
       setSavedText(document.savedText);
       setTextSaved(document.saved);
@@ -134,9 +143,9 @@ function App({ engine, startupError }) {
   const commit = useCallback(() => {
     const cuts = JSON.stringify(session.sourceCuts);
     try {
-      if (draft !== applied.current.text || cuts !== applied.current.cuts) {
-        renderTranscript(engine, session, draft);
-        applied.current = { text: draft, cuts };
+      if (draft !== applied.current.text || reference.current !== applied.current.reference || cuts !== applied.current.cuts) {
+        renderTranscript(engine, session, draft, reference.current);
+        applied.current = { text: draft, reference: reference.current, words: session.editWords, cuts };
       }
       setTextError(null);
       return true;
@@ -150,9 +159,9 @@ function App({ engine, startupError }) {
   const suggestion = session?.suggestions[session.focus];
   const suggestionHasWords = !!suggestion && session.editWords.some((word) => affectsWord(suggestion, word));
   const suggestionInEditor = useMemo(() =>
-    suggestionHasWords && suggestionEdits(session.editWords, draft, [suggestion]).length > 0
+    suggestionHasWords && suggestionEdits(session.editWords, draft, [suggestion], reference.current).length > 0
   , [draft, session, suggestion, suggestionHasWords]);
-  const needsRender = !!session && (draft !== applied.current.text ||
+  const needsRender = !!session && (draft !== applied.current.text || reference.current !== applied.current.reference ||
     JSON.stringify(session.sourceCuts) !== applied.current.cuts);
 
   useEffect(() => {
@@ -163,12 +172,34 @@ function App({ engine, startupError }) {
     return () => clearTimeout(timer);
   }, [autoRender, commit, needsRender, refresh, session?.source]);
 
+  const review = (index, accept) => {
+    if (!engine.review_suggestion(index, accept)) return false;
+    refresh();
+    return true;
+  };
+  const reviewHistory = (action, before, beforeReference, text, alignment) => {
+    engine.command(action);
+    if (applied.current.text === before && applied.current.reference === beforeReference) {
+      const next = JSON.parse(engine.snapshot());
+      try {
+        renderTranscript(engine, next, text, alignment);
+        applied.current = { text, reference: alignment, words: next.editWords, cuts: JSON.stringify(next.sourceCuts) };
+        setTextError(null);
+      } catch (reason) {
+        setTextError(String(reason));
+      }
+    }
+    refresh();
+  };
+
   const command = useCallback((action) => {
     if (action === "save") {
       if (session.source !== "idle" || !commit()) return;
       if (draft !== savedText) {
         try {
-          localStorage.setItem(transcriptKey(session), draft);
+          const key = transcriptKey(session);
+          localStorage.setItem(key, draft);
+          localStorage.setItem(`${key}-alignment`, JSON.stringify({ text: draft, reference: reference.current }));
           setSavedText(draft);
           setTextSaved(true);
         } catch (reason) {
@@ -177,15 +208,16 @@ function App({ engine, startupError }) {
       }
     }
     if (action === "export" && !commit()) return;
-    if (action === "apply") {
-      if (!editing) return;
+    if (action === "apply" || action === "skip") {
+      if (action === "apply" && !editing) return;
       if (!suggestion || session.source !== "idle") return;
-      if (suggestionHasWords) {
-        monacoActions.current?.apply(session.focus);
+      if (monacoActions.current) {
+        monacoActions.current.review(session.focus, action === "apply");
       } else {
-        engine.command(action);
-        engine.pause();
+        engine.review_suggestion(session.focus, action === "apply");
       }
+    } else if ((action === "undo" || action === "redo") && monacoActions.current) {
+      monacoActions.current.history(action === "redo");
     } else {
       engine.command(action);
     }
@@ -194,7 +226,7 @@ function App({ engine, startupError }) {
       workspace.current.focus({ preventScroll: true });
     }
     refresh();
-  }, [commit, draft, editing, engine, refresh, savedText, session, suggestion, suggestionHasWords]);
+  }, [commit, draft, editing, engine, refresh, savedText, session, suggestion]);
 
   const selectLayout = (_, next) => {
     if (!next || (next !== "editor" && !commit())) return;
@@ -209,7 +241,7 @@ function App({ engine, startupError }) {
   const jumpToPreview = () => {
     const offset = monacoActions.current?.offset();
     if (offset == null) return;
-    const words = alignTranscript(session.editWords, draft).filter((part) => !part.newline);
+    const words = alignTranscript(session.editWords, draft, reference.current).filter((part) => !part.newline);
     const index = words.findLastIndex((word) => word.start <= offset);
     if (!words.length || !commit()) return;
     const next = JSON.parse(engine.snapshot());
@@ -223,9 +255,10 @@ function App({ engine, startupError }) {
     const cursor = playback.playingWord ?? playback.caret?.index;
     if (cursor == null) return;
     const index = session.removed.slice(0, cursor).filter((removed) => !removed).length;
-    const played = alignTranscript(session.editWords, applied.current.text).filter((part) => !part.newline)[index];
+    const played = alignTranscript(applied.current.words, applied.current.text, applied.current.reference)
+      .filter((part) => !part.newline)[index];
     if (!played) return;
-    const words = alignTranscript(session.editWords, draft).filter((part) => !part.newline);
+    const words = alignTranscript(session.editWords, draft, reference.current).filter((part) => !part.newline);
     const target = draft === applied.current.text ? words[index] : words.filter((word) =>
       played.source !== undefined ? word.source === played.source : word.text === played.text
     ).reduce((closest, word) =>
@@ -378,8 +411,8 @@ function App({ engine, startupError }) {
           {textError && <Alert severity="warning">{textError}</Alert>}
           <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
             <ToggleButtonGroup exclusive value={layout} onChange={selectLayout} aria-label="Layout" size="small">
-              <ToggleButton value="split" disabled={!session.editWords.length}>Split</ToggleButton>
-              <ToggleButton value="editor" disabled={!session.editWords.length}>Editor</ToggleButton>
+              <ToggleButton value="split" disabled={!session.hasTranscript}>Split</ToggleButton>
+              <ToggleButton value="editor" disabled={!session.hasTranscript}>Editor</ToggleButton>
               <ToggleButton value="preview">Preview</ToggleButton>
             </ToggleButtonGroup>
             {editing && <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />}
@@ -390,13 +423,16 @@ function App({ engine, startupError }) {
             gridTemplateColumns: layout === "split" ? { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) auto minmax(0, 1fr)" }
               : "minmax(0, 1fr)",
           }}>
-            {!!session.editWords.length && <Card component="section" aria-label="Transcript editor"
+            {session.hasTranscript && <Card component="section" aria-label="Transcript editor"
               sx={{ display: editing ? "block" : "none", minWidth: 0 }}>
               <CardContent>
                 <Typography variant="h2">Editor</Typography>
                 <MonacoTranscript key={session.sourceRevision} visible={editing} text={draft} theme={mode === "dark" ? "vs-dark" : "vs"}
                   readOnly={session.source !== "idle"}
-                  onChange={setDraft} onSave={() => command("save")} words={session.editWords}
+                  reference={reference.current} onChange={(text, alignment) => {
+                    reference.current = alignment;
+                    setDraft(text);
+                  }} onSave={() => command("save")} onReview={review} onReviewHistory={reviewHistory} words={session.editWords}
                   suggestions={session.suggestions} actions={monacoActions} />
               </CardContent>
             </Card>}
