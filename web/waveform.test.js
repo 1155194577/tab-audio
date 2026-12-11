@@ -47,3 +47,34 @@ test("waveform seeks on a tap but ignores secondary pointers and buttons", () =>
   onPointerUp(pointer(200));
   assert.deepEqual(seeks, [10]);
 });
+
+test("vertical touch scrolling does not seek, including moves before cancellation", () => {
+  const { onPointerDown, onPointerMove, onPointerCancel, onPointerUp, seeks, pointer } = setup();
+  const touch = (x, y) => pointer(x, { pointerType: "touch", clientY: y });
+  onPointerDown(touch(110, 50));
+  onPointerMove(touch(113, 54));
+  onPointerMove(touch(114, 72));
+  onPointerCancel(touch(114, 72));
+  assert.deepEqual(seeks, []);
+
+  onPointerDown(touch(110, 50));
+  onPointerMove(touch(114, 72));
+  onPointerUp(touch(115, 74));
+  assert.deepEqual(seeks, []);
+});
+
+test("touch taps seek and horizontal drags seek once their intent is clear", () => {
+  const { onPointerDown, onPointerMove, onPointerUp, seeks, pointer } = setup();
+  const touch = (x, y) => pointer(x, { pointerType: "touch", clientY: y });
+  onPointerDown(touch(150, 50));
+  onPointerUp(touch(150, 50));
+  assert.deepEqual(seeks, [5]);
+
+  onPointerDown(touch(150, 50));
+  onPointerMove(touch(153, 51));
+  assert.deepEqual(seeks, [5]);
+  onPointerMove(touch(200, 52));
+  assert.deepEqual(seeks, [5, 10]);
+  onPointerUp(touch(250, 53));
+  assert.deepEqual(seeks, [5, 10, 15]);
+});
