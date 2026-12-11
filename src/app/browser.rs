@@ -65,6 +65,10 @@ impl BrowserEditor {
         let draft = e.typing.as_ref().map(|typing| {
             json!({ "range": typing.visible, "trailing": typing.trailing, "text": typing.text })
         });
+        let mut pending = vec![false; e.suggestions.len()];
+        for &index in &e.pending_reviews {
+            pending[index] = true;
+        }
         let suggestions: Vec<_> = e
             .suggestions
             .iter()
@@ -87,7 +91,8 @@ impl BrowserEditor {
                     "gapAfter": e.transcript_sources.iter().position(|source|
                         source.is_some_and(|i| gap_tag_after(&e.words, i, s))),
                     "decision": match decision {
-                        Decision::Pending => "pending",
+                        Decision::Pending if pending[i] => "pending",
+                        Decision::Pending => "suppressed",
                         Decision::Accepted => "accepted",
                         Decision::Skipped => "skipped",
                     },
@@ -241,7 +246,7 @@ impl BrowserEditor {
 
     pub fn focus_suggestion(&mut self, index: usize) {
         let e = &mut self.editor;
-        if e.session.decisions.get(index) == Some(&Decision::Pending) {
+        if e.pending_reviews.contains(&index) {
             e.session.focus = Some(index);
             e.token_anchor = None;
             e.token_selection = None;

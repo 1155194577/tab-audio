@@ -116,7 +116,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
   const gapTags = new Map();
   suggestions.forEach((item, index) => {
     const before = item.gapAfter;
-    if (before != null && item.decision !== "skipped") {
+    if (before != null && (item.decision === "pending" || item.decision === "accepted")) {
       gapTags.set(before, [...(gapTags.get(before) ?? []), [item, index]]);
     }
   });
@@ -248,10 +248,9 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
                 const selected = selection && selection.start <= index && index < selection.end;
                 const marker = !draft && !selection && caretIndex === index;
                 const spoken = playingWord === index;
-                const pending = suggestions.findIndex((item) => item.decision === "pending" &&
-                  item.timelineCuts.some((cut) => overlapsWord(cut, word)));
-                const ghost = pending !== -1;
-                const focused = ghost && pending === focus;
+                const overlaps = (item) => item.timelineCuts.some((cut) => overlapsWord(cut, word));
+                const focused = focus != null && overlaps(suggestions[focus]);
+                const ghost = focused || suggestions.some((item) => item.decision === "pending" && overlaps(item));
                 const cut = cutWords[index];
                 const infill = pendingWords[index];
                 const replacing = draft && draft.range.start <= index && index < draft.range.end;

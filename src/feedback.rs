@@ -38,7 +38,7 @@ pub enum Source {
 
 #[derive(Clone, Serialize)]
 pub struct TranscriptContext {
-    overlapping_words: usize,
+    pub overlapping_words: usize,
     words_before: Vec<Cut>,
     words_after: Vec<Cut>,
 }
