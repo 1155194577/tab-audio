@@ -66,6 +66,21 @@ export function transcriptParts(words, text, reference) {
   return alignTranscript(words, text, reference).map(({ newline, text, source }) => newline ? { newline } : { text, source });
 }
 
+export function playheadEditorOffset(session, applied, draft, reference, cursor) {
+  const { editWords, removed, arrangedPreview } = session;
+  if (removed[cursor]) return;
+  const index = removed.slice(0, cursor).filter((isRemoved) => !isRemoved).length;
+  const preview = arrangedPreview ? applied : { words: editWords, text: transcriptText(editWords) };
+  const played = alignTranscript(preview.words, preview.text, preview.reference).filter((part) => !part.newline)[index];
+  if (!played) return;
+  const words = alignTranscript(editWords, draft, reference).filter((part) => !part.newline);
+  if (!transcriptChanged(preview, draft, reference)) return words[index]?.start;
+  return words.filter((word) => played.source !== undefined ? word.source === played.source : word.text === played.text)
+    .reduce((closest, word) =>
+      !closest || Math.abs(word.start - played.start) < Math.abs(closest.start - played.start) ? word : closest
+    , null)?.start;
+}
+
 export function affectsWord(suggestion, word) {
   return (suggestion.timelineCuts ?? [suggestion.cut]).some((cut) => word.start < cut.end && cut.start < word.end);
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keptAfterCut, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { keptAfterCut, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const words = ["Hi,", "I", "am", "I", "Sam."].map((text, index) => ({
   text, source: index + 10, start: index, end: index + 0.5, paragraph: index < 3 ? 0 : 1,
@@ -43,4 +43,11 @@ test("the same text needs saving when a retyped cut word now has pending audio",
   assert.equal(transcriptChanged({ text, reference: undefined }, text, reference), true);
   assert.equal(transcriptChanged({ text, reference }, text, reference), false);
   assert.equal(transcriptParts(words.slice(1), text, reference)[0].source, undefined);
+});
+
+test("playhead sync in the source preview skips accepted cuts without reading the stale render", () => {
+  const applied = { words, text: transcriptText(words) };
+  const session = { editWords: words.slice(1), removed: [true, false, false, false, false] };
+  const draft = "Sam. I am\nI";
+  assert.equal(playheadEditorOffset(session, applied, draft, session.editWords, 2), draft.indexOf("am\n"));
 });

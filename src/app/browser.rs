@@ -140,7 +140,7 @@ impl BrowserEditor {
         json!({
             "title": e.title, "duration": p.timeline_audio().duration(), "words": p.transcript_words,
             "removed": removed, "cutWords": cut_words, "cuts": cuts, "cutCount": cut_count, "peaks": p.peaks,
-            "pendingWords": pending_words, "deletedWords": self.deleted_words,
+            "pendingWords": pending_words, "deletedWords": self.deleted_words, "arrangedPreview": self.preview.is_some(),
             "sourceKey": e.save_key, "sourceRevision": self.source_revision,
             "editWords": edit_words, "sourceCuts": source_cuts,
             "hasTranscript": !e.words.is_empty() || !e.transcript_words.is_empty(),

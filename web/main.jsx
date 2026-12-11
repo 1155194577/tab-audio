@@ -18,7 +18,7 @@ import { Suggestions, Transcript, Transport } from "./editor.jsx";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { editorTheme } from "./theme.js";
-import { affectsWord, alignTranscript, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
+import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const saveLabels = {
@@ -255,17 +255,8 @@ function App({ engine, startupError }) {
   const jumpToEditor = () => {
     const cursor = playback.playingWord ?? playback.caret?.index;
     if (cursor == null) return;
-    const index = session.removed.slice(0, cursor).filter((removed) => !removed).length;
-    const played = alignTranscript(applied.current.words, applied.current.text, applied.current.reference)
-      .filter((part) => !part.newline)[index];
-    if (!played) return;
-    const words = alignTranscript(session.editWords, draft, reference.current).filter((part) => !part.newline);
-    const target = draft === applied.current.text ? words[index] : words.filter((word) =>
-      played.source !== undefined ? word.source === played.source : word.text === played.text
-    ).reduce((closest, word) =>
-      !closest || Math.abs(word.start - played.start) < Math.abs(closest.start - played.start) ? word : closest
-    , null);
-    if (target) monacoActions.current?.reveal(target.start);
+    const offset = playheadEditorOffset(session, applied.current, draft, reference.current, cursor);
+    if (offset != null) monacoActions.current?.reveal(offset);
   };
 
   const prompting = goal !== null;
