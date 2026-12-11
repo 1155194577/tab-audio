@@ -21,7 +21,7 @@ async function authFetch(request) {
 }
 
 function initialize() {
-  return initialized ??= (async () => {
+  initialized ??= (async () => {
     const callback = new URL(window.location.href);
     const returning = callback.pathname === "/" && (callback.searchParams.has("code") || callback.searchParams.has("error"));
     try {
@@ -40,7 +40,12 @@ function initialize() {
         history.replaceState(history.state, "", callback);
       }
     }
-  })();
+  })().catch(error => {
+    // Don't cache a rejected initialization: the next sign-in attempt must retry.
+    initialized = undefined;
+    throw error;
+  });
+  return initialized;
 }
 
 async function api(path, method = "GET") {
@@ -119,7 +124,8 @@ export function useAccount(confirmNavigation) {
     setError(null);
     try {
       await authgear.logout({ redirectURI: logoutURI });
-      initialized = Promise.resolve(null);
+      // Drop the cache so a later initialize() re-runs configuration and session checks.
+      initialized = undefined;
       requestNumber.current++;
       setUser(null);
       setUsage(null);

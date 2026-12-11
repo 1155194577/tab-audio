@@ -1,4 +1,5 @@
 import { Alert, Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, LinearProgress, ListItemIcon, Menu, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import ContentCopyRoundedIcon from "@mui/icons-material/ContentCopyRounded";
 import CreditCardOutlinedIcon from "@mui/icons-material/CreditCardOutlined";
 import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownRounded";
 import LoginRoundedIcon from "@mui/icons-material/LoginRounded";
@@ -26,7 +27,9 @@ function McpKeyDialog({ close }) {
   const [key, setKey] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const change = async method => {
+  const [copied, setCopied] = useState(false);
+  const change = async (method, confirmation) => {
+    if (!window.confirm(confirmation)) return;
     setBusy(true);
     setError(null);
     try {
@@ -37,19 +40,43 @@ function McpKeyDialog({ close }) {
       setBusy(false);
     }
   };
+  const copy = async () => {
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(key);
+      else {
+        const field = document.createElement("textarea");
+        field.value = key;
+        field.style.position = "fixed";
+        field.style.opacity = "0";
+        document.body.append(field);
+        field.select();
+        document.execCommand("copy");
+        field.remove();
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setError("Could not copy the key. Select it and copy manually.");
+    }
+  };
   return <Dialog open onClose={busy ? undefined : close} aria-labelledby="mcp-key-title" fullWidth maxWidth="xs">
     <DialogTitle id="mcp-key-title">MCP API key</DialogTitle>
     <DialogContent>
       <Stack spacing={2}>
         <Typography variant="body2">Use this key to connect an AI agent to Tab Audio. Generating a key replaces any existing key. Copy the new key before closing; it won’t be shown again.</Typography>
-        {key && <TextField label="New MCP API key" value={key} fullWidth slotProps={{ input: { readOnly: true } }} />}
+        {key && <Stack direction="row" spacing={1}>
+          <TextField label="New MCP API key" value={key} fullWidth sx={{ minWidth: 0 }} slotProps={{ input: { readOnly: true } }} />
+          <Button variant="outlined" disabled={busy} onClick={copy} startIcon={<ContentCopyRoundedIcon />} sx={{ whiteSpace: "nowrap" }}>
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        </Stack>}
         {error && <Alert severity="warning">{error}</Alert>}
       </Stack>
     </DialogContent>
     <DialogActions>
       <Button disabled={busy} onClick={close}>Close</Button>
-      <Button disabled={busy} onClick={() => change("DELETE")}>Revoke key</Button>
-      <Button variant="contained" disabled={busy} onClick={() => change("POST")}>Generate key</Button>
+      <Button disabled={busy} onClick={() => change("DELETE", "Revoke the current MCP API key? Anything using this key will lose access immediately.")}>Revoke key</Button>
+      <Button variant="contained" disabled={busy} onClick={() => change("POST", "Generate a new MCP API key? This replaces and invalidates the existing key immediately.")}>Generate key</Button>
     </DialogActions>
   </Dialog>;
 }

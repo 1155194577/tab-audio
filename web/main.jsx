@@ -85,6 +85,7 @@ function App({ engine, startupError }) {
   const [autoRender, setAutoRender] = useState(false);
   const [transport, setTransport] = useState(() => engine?.transport());
   const playback = useMemo(() => transport && JSON.parse(transport), [transport]);
+  const transportActive = !!playback?.playing || session?.source === "recording" || session?.source === "pending";
   const [menu, setMenu] = useState(null);
   const [goal, setGoal] = useState(null);
   const [planError, setPlanError] = useState(null);
@@ -122,7 +123,8 @@ function App({ engine, startupError }) {
 
   useEffect(() => {
     if (!engine) return;
-    const timer = setInterval(() => setTransport(engine.transport()), 40);
+    setTransport(engine.transport());
+    const timer = transportActive ? setInterval(() => setTransport(engine.transport()), 40) : null;
     const flushSave = () => engine.finish_save();
     const flushWhenHidden = () => {
       if (document.visibilityState === "hidden") flushSave();
@@ -130,11 +132,11 @@ function App({ engine, startupError }) {
     window.addEventListener("pagehide", flushSave);
     document.addEventListener("visibilitychange", flushWhenHidden);
     return () => {
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       window.removeEventListener("pagehide", flushSave);
       document.removeEventListener("visibilitychange", flushWhenHidden);
     };
-  }, [engine]);
+  }, [engine, transportActive]);
   useEffect(() => {
     if (session?.saveState !== "saving") return;
     const timer = setTimeout(() => {
@@ -417,7 +419,7 @@ function App({ engine, startupError }) {
           <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
             <Button variant="contained" startIcon={<SaveOutlinedIcon />}
               disabled={session.source !== "idle" || (!needsRender && !session.canSave && !needsSave)}
-              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Render Audio</Button>
+              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => command("save")}>Save edits</Button>
             <FormControlLabel control={<Switch size="small" checked={autoRender}
               onChange={(event) => setAutoRender(event.target.checked)} />} label="Auto-render" />
             <Tooltip title={textError ?? session.saveError ?? ""}>

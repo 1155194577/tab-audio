@@ -153,6 +153,42 @@ test("failed source storage, queue submission, and download registration do not 
   sqlite.close();
 });
 
+test("a transcription that ultimately fails refunds the uploaded credit, but retries and ready jobs do not", async () => {
+  const { env, sqlite, jobs } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, 10)").run("editor", new Date().toISOString());
+  const own = client(env, (await manageKey(env.DB, "editor", "POST")).key);
+  const call = async (name, args) => result(await own("tools/call", { name, arguments: args }));
+  const used = () => sqlite.prepare("SELECT used FROM accounts WHERE subject = 'editor'").get().used;
+  const status = id => sqlite.prepare("SELECT status FROM voice_audio WHERE id = ?").get(id).status;
+  const upload = async (glossary = []) => (await call("upload_audio_batch", { files: [{ name: "part.wav", wav_base64: base64 }], glossary })).structuredContent;
+  const deliver = (job, attempts, { retry, ack }) => worker.queue({ messages: [{ body: job.body, attempts, retry, ack }] }, env);
+  const transcribe = env.AI.run;
+
+  const { audio: [first] } = await upload();
+  assert.equal(used(), 11);
+  env.AI.run = async () => { throw new Error("transcription unavailable"); };
+  let retries = 0, acks = 0;
+  await deliver(jobs[0], 1, { retry: () => retries++, ack: () => assert.fail("unexpected ack") });
+  assert.equal(retries, 1);
+  assert.equal(used(), 11, "retry does not refund");
+  await deliver(jobs[0], 3, { retry: () => assert.fail("unexpected retry"), ack: () => acks++ });
+  assert.equal(acks, 1);
+  assert.equal(status(first.audio_id), "failed");
+  assert.equal(used(), 10, "final failure refunds");
+  await deliver(jobs[0], 3, { retry: () => assert.fail("unexpected retry"), ack: () => acks++ });
+  assert.equal(used(), 10, "an already-failed job is not refunded twice");
+
+  env.AI.run = transcribe;
+  const { audio: [second] } = await upload(["Authgear"]);
+  assert.equal(used(), 11);
+  await deliver(jobs[1], 1, { retry: () => assert.fail("unexpected retry"), ack: () => acks++ });
+  assert.equal(status(second.audio_id), "ready");
+  env.AI.run = async () => { throw new Error("transcription unavailable"); };
+  await deliver(jobs[1], 3, { retry: () => assert.fail("unexpected retry"), ack: () => acks++ });
+  assert.equal(used(), 11, "an already-ready job is not refunded");
+  sqlite.close();
+});
+
 test("overlapping queue deliveries cannot change published word IDs", async () => {
   const { env, sqlite, jobs } = fixture();
   sqlite.prepare("INSERT INTO accounts (subject, created_at) VALUES (?, ?)").run("editor", new Date().toISOString());

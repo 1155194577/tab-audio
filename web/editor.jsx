@@ -3,7 +3,7 @@ import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
 import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import { alpha } from "@mui/material/styles";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { spokenLineIndex } from "./alignment.js";
 import { wordHit, wordRect } from "./transcript-pointer.js";
 import { waveformSeekHandlers } from "./waveform.js";
@@ -15,8 +15,6 @@ export const clock = (time) => {
   return `${mins}:${secs}.${tenths % 10}`;
 };
 
-const includesTime = (cut, time) => cut && cut.start <= time && time < cut.end;
-
 export function Transport({ session, transport, onSeek, onCommand }) {
   const { duration, peaks, cuts, cutCount, playbackAvailable } = session;
   const { position, playing, previewWord } = transport;
@@ -25,14 +23,26 @@ export function Transport({ session, transport, onSeek, onCommand }) {
   const max = Math.max(duration, 0.001);
   const seekValue = Math.min(position, max);
   const playheadX = seekValue / max * peaks.length;
-  const bars = peaks.map((peak, i) => {
-    const time = i / peaks.length * max;
-    const height = Math.max(2, Math.sqrt(peak) * 40);
-    const color = cuts.some((c) => includesTime(c, time)) ? theme.palette.success.main
-      : alpha(theme.palette.primary.main, 0.46);
-    return <line key={i} x1={i + 0.5} x2={i + 0.5} y1={50 - height} y2={50 + height}
-      stroke={color} strokeWidth="2.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />;
-  });
+  const cutColor = theme.palette.success.main;
+  const barColor = alpha(theme.palette.primary.main, 0.46);
+  const bars = useMemo(() => {
+    const merged = [];
+    for (const cut of cuts.filter(Boolean).slice().sort((a, b) => a.start - b.start)) {
+      const last = merged[merged.length - 1];
+      if (last && cut.start <= last.end) last.end = Math.max(last.end, cut.end);
+      else merged.push({ start: cut.start, end: cut.end });
+    }
+    let cursor = 0;
+    return peaks.map((peak, i) => {
+      const time = i / peaks.length * max;
+      while (cursor < merged.length && merged[cursor].end <= time) cursor++;
+      const cut = cursor < merged.length && merged[cursor].start <= time;
+      const height = Math.max(2, Math.sqrt(peak) * 40);
+      return <line key={i} x1={i + 0.5} x2={i + 0.5} y1={50 - height} y2={50 + height}
+        stroke={cut ? cutColor : barColor} strokeWidth="2.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />;
+    });
+  }, [peaks, cuts, max, cutColor, barColor]);
+  const empty = peaks.length === 0;
   return (
     <Card component="section" aria-label="Playback">
       <CardContent sx={{ px: { xs: 2, sm: 3 }, py: 2, "&:last-child": { pb: 2 } }}>
@@ -59,12 +69,13 @@ export function Transport({ session, transport, onSeek, onCommand }) {
           <Chip size="small" label={`${cutCount} ${cutCount === 1 ? "cut" : "cuts"}`} />
         </Stack>
         <Paper variant="outlined" sx={{ bgcolor: "background.default", borderRadius: 2, overflow: "hidden" }}>
-          <Box component="svg" viewBox={`0 0 ${peaks.length} 100`} preserveAspectRatio="none" aria-hidden="true"
+          <Box component="svg" viewBox={`0 0 ${empty ? 100 : peaks.length} 100`} preserveAspectRatio="none" aria-hidden="true"
             sx={{ width: "100%", height: 76, display: "block", cursor: "ew-resize", touchAction: "pan-y" }}
             {...waveformSeekHandlers(waveformPointer, duration, onSeek)}>
-            {bars}
-            <line x1={playheadX} x2={playheadX} y1="0" y2="100"
-              stroke={theme.palette.text.primary} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+            {empty ? <line x1="0" x2="100" y1="50" y2="50"
+              stroke={barColor} strokeWidth="1" vectorEffect="non-scaling-stroke" /> : bars}
+            {!empty && <line x1={playheadX} x2={playheadX} y1="0" y2="100"
+              stroke={theme.palette.text.primary} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />}
           </Box>
         </Paper>
         <Slider size="small" aria-label="Seek audio" getAriaValueText={clock}
@@ -115,11 +126,16 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     if (!el || !root.current?.contains(el)) return null;
     return hitWord(el, x, y);
   };
+  const wordRects = () => Array.from(root.current?.querySelectorAll("[data-word]") ?? []).flatMap((el) => {
+    const rect = wordRect(el);
+    return rect ? [{ index: Number(el.dataset.word), rect }] : [];
+  });
   const pointerDown = (event) => {
     const word = atWord(event.target, event.clientX, event.clientY);
     if (!word || event.button !== 0 || pointer.current) return;
     const touch = event.pointerType === "touch";
-    pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey, touch };
+    pointer.current = { ...word, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, extend: event.shiftKey, touch,
+      rects: wordRects(), scrollTop: root.current?.scrollTop ?? 0 };
     if (touch) return;
     event.preventDefault();
     root.current.focus({ preventScroll: true });
@@ -137,9 +153,13 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
     const { clientX, clientY } = event;
     let word = atWord(document.elementFromPoint(clientX, clientY), clientX, clientY);
     if (!word) {
-      for (const el of root.current.querySelectorAll("[data-word]")) {
-        const hit = hitWord(el, clientX, clientY);
-        if (hit && (!word || hit.distance < word.distance)) word = hit;
+      if (start.scrollTop !== root.current.scrollTop) {
+        start.rects = wordRects();
+        start.scrollTop = root.current.scrollTop;
+      }
+      for (const { index, rect } of start.rects) {
+        const hit = wordHit(rect, clientX, clientY);
+        if (hit && (!word || hit.distance < word.distance)) word = { ...hit, index };
       }
     }
     if (!word) return;
