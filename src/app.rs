@@ -802,7 +802,6 @@ impl Editor {
         if self.timeline.is_some() {
             self.codec_revision += 1;
             self.codec_busy = false;
-            self.restoring_codec = false;
             self.pending_audition = None;
         }
         let plan = self.timeline.as_ref().map_or_else(
@@ -3037,6 +3036,39 @@ mod tests {
         assert!(matches!(editor.save.state, save::State::Dirty));
         editor.history(true);
         assert!(matches!(editor.save.state, save::State::Clean));
+    }
+
+    #[test]
+    fn saved_codec_fallback_remains_armed_until_the_last_insert_is_removed() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.codec = Codec::SpeechTokenizer;
+        editor.restoring_codec = true;
+        editor.begin_typing("pending".into());
+        editor.decide_typing(Decision::Accepted);
+        assert!(!editor.codec_busy);
+        assert!(editor.restoring_codec);
+        editor.cursor.place(0, false);
+        editor.cursor.place(1, true);
+        editor.manual(false, true);
+        editor.decide_typing(Decision::Accepted);
+        assert!(editor.timeline.is_none());
+        assert!(editor.codec_busy);
+        let (results, receiver) = mpsc::channel();
+        editor.codec_worker.results = receiver;
+        results
+            .send((
+                editor.codec_revision,
+                codec::ResultEvent::Error("model not found".into()),
+            ))
+            .unwrap();
+        editor.poll_codec();
+        assert_eq!(editor.codec, Codec::Crossfade);
+        assert!(editor.can_preview());
+        assert!(
+            editor
+                .write_timeline(&mut std::io::Cursor::new(Vec::new()))
+                .is_ok()
+        );
     }
 
     #[test]
