@@ -775,6 +775,10 @@ impl Editor {
     }
 
     fn poll_source(&mut self, ctx: &Context) {
+        #[cfg(target_arch = "wasm32")]
+        if matches!(&self.source_input, AudioInput::Recording(recorder) if recorder.ended()) {
+            self.change_source(ctx, AudioAction::Finish);
+        }
         let AudioInput::Pending(job, action) = &self.source_input else {
             return;
         };

@@ -21,6 +21,10 @@ impl BrowserEditor {
         self.0.transport()
     }
 
+    pub fn recording_feedback(&self) -> JsValue {
+        self.0.recording_feedback()
+    }
+
     pub fn command(&mut self, action: &str) {
         self.0.command(action);
     }

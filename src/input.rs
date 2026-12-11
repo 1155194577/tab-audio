@@ -172,9 +172,15 @@ mod platform {
         #[wasm_bindgen(js_name = recordVoice)]
         fn record_voice() -> Promise;
 
-        pub type Recorder;
+        type BrowserRecorder;
         #[wasm_bindgen(method)]
-        fn stop(this: &Recorder) -> Promise;
+        fn stop(this: &BrowserRecorder) -> Promise;
+        #[wasm_bindgen(method)]
+        fn cancel(this: &BrowserRecorder);
+        #[wasm_bindgen(method, getter)]
+        fn ended(this: &BrowserRecorder) -> bool;
+        #[wasm_bindgen(method)]
+        fn feedback(this: &BrowserRecorder) -> JsValue;
 
         type DecodedAudio;
         #[wasm_bindgen(method, getter)]
@@ -189,9 +195,27 @@ mod platform {
         fn wav(this: &DecodedAudio) -> Option<js_sys::Uint8Array>;
     }
 
+    pub struct Recorder(Option<BrowserRecorder>);
+
     impl Recorder {
-        pub fn finish(self, ctx: &Context) -> Job {
-            run(ctx, self.stop(), decoded)
+        pub fn finish(mut self, ctx: &Context) -> Job {
+            run(ctx, self.0.take().unwrap().stop(), decoded)
+        }
+
+        pub fn ended(&self) -> bool {
+            self.0.as_ref().unwrap().ended()
+        }
+
+        pub fn feedback(&self) -> JsValue {
+            self.0.as_ref().unwrap().feedback()
+        }
+    }
+
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            if let Some(recorder) = self.0.take() {
+                recorder.cancel();
+            }
         }
     }
 
@@ -252,7 +276,7 @@ mod platform {
 
     pub fn record(ctx: &Context) -> Job {
         run(ctx, record_voice(), |value| {
-            Ok(Event::Recording(value.unchecked_into()))
+            Ok(Event::Recording(Recorder(Some(value.unchecked_into()))))
         })
     }
 

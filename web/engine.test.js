@@ -46,6 +46,7 @@ test("createWasmEngine adapts synchronous BrowserEditor methods", async () => {
   const raw = {
     snapshot: () => JSON.stringify({ title: "Web" }),
     transport: () => JSON.stringify({ playing: true }),
+    recording_feedback: () => ({ elapsed: 1250, level: 0.5 }),
     command: (action) => calls.push(["command", action]),
     set_codec: (codec) => calls.push(["set_codec", codec]),
     alignment_audio: () => new Float32Array([0.5]),
@@ -69,6 +70,7 @@ test("createWasmEngine adapts synchronous BrowserEditor methods", async () => {
   assert.equal(engine.isDesktop, false);
   assert.deepEqual(await engine.snapshot(), { title: "Web" });
   assert.deepEqual(await engine.transport(), { playing: true });
+  assert.deepEqual(engine.recordingFeedback(), { elapsed: 1250, level: 0.5 });
   await engine.command("play");
   await engine.setCodec("crossfade");
   assert.equal(engine.planInput("trim", "scope"), "input");
