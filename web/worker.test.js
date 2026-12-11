@@ -46,3 +46,24 @@ test("account and billing routes reject unauthenticated requests; unconfigured w
   assert.equal(result.status, 503);
   assert.deepEqual(await result.json(), { error: "Billing not configured" });
 });
+
+test("Stripe webhook rejects oversized declared and streamed bodies", async () => {
+  const env = { STRIPE_SECRET_KEY: "test", STRIPE_PRICE_ID: "test", STRIPE_WEBHOOK_SECRET: "test" };
+  const webhook = (body, headers) => worker.fetch(new Request("https://app.test/api/stripe/webhook", {
+    method: "POST", body, headers, duplex: "half",
+  }), env);
+  assert.equal((await webhook("{}", { "Content-Length": "65537" })).status, 413);
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(65536));
+      controller.enqueue(new Uint8Array(1));
+      controller.close();
+    },
+  });
+  assert.equal((await webhook(stream)).status, 413);
+  const allowed = new Uint8Array(65536).fill(32);
+  allowed.set(new TextEncoder().encode('{"type":"ignored.event"}'));
+  const timestamp = Math.floor(Date.now() / 1000);
+  const digest = createHmac("sha256", env.STRIPE_WEBHOOK_SECRET).update(`${timestamp}.`).update(allowed).digest("hex");
+  assert.equal((await webhook(allowed, { "Stripe-Signature": `t=${timestamp},v1=${digest}` })).status, 200);
+});

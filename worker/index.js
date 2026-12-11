@@ -12,6 +12,29 @@ const routes = {
 
 const json = (body, status = 200, headers) => Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
 const fail = (error, status, headers) => json({ error }, status, headers);
+const maxWebhookBytes = 64 * 1024;
+
+async function readWebhook(request) {
+  if (Number(request.headers.get("Content-Length")) > maxWebhookBytes) return null;
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const buffer = new Uint8Array(maxWebhookBytes);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return buffer.subarray(0, size);
+      if (value.byteLength > maxWebhookBytes - size) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      buffer.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 export default {
   async fetch(request, env) {
@@ -24,7 +47,8 @@ export default {
     try {
       if (path === "/api/stripe/webhook") {
         if (!enabled) return fail("Billing not configured", 503);
-        const raw = await request.arrayBuffer();
+        const raw = await readWebhook(request);
+        if (!raw) return fail("Stripe webhook body exceeds 64 KB", 413);
         if (!await verifySignature(raw, request.headers.get("Stripe-Signature"), env.STRIPE_WEBHOOK_SECRET)) {
           return fail("Invalid Stripe signature", 400);
         }
