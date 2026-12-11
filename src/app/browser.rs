@@ -130,6 +130,12 @@ impl BrowserEditor {
             "exportDataset" => e.export_dataset(),
             _ => {}
         }
+        if matches!(
+            action,
+            "apply" | "undo" | "redo" | "delete" | "backspace" | "cut"
+        ) {
+            e.cursor.align_to_visible_word(&e.words, &e.cuts());
+        }
     }
 
     pub fn selection_text(&self) -> String {
