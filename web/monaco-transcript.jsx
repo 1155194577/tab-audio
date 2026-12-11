@@ -1,7 +1,7 @@
 import { Box, Typography } from "@mui/material";
 import * as monaco from "monaco-editor/editor/editor.main.js";
 import { useEffect, useRef } from "react";
-import { installInlineReview } from "./monaco-review.js";
+import { capturePlannerRanges, installInlineReview, restorePlannerRanges, trackPlannerRanges } from "./monaco-review.js";
 import { installRewrite } from "./monaco-rewrite.js";
 import { inlineReviews, keptAfterCut, plannerScope } from "./transcript-edit.js";
 
@@ -61,6 +61,7 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       if (!(await current.current.onReview(index, accept, Boolean(proposal?.draftOnly)))) return;
       inline.hide();
       instance.pushUndoStop();
+      const beforePlannerRanges = capturePlannerRanges(model, plannerSelections);
       if (ranges?.length) {
         reference = afterReference;
         instance.executeEdits("tab-audio-suggestion", ranges.map((part) => ({
@@ -76,7 +77,7 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
         }
       }
       instance.pushUndoStop();
-      reviews.set(version, { before, beforeReference, afterReference: reference });
+      reviews.set(version, { before, beforeReference, afterReference: reference, beforePlannerRanges });
       typedVersion = undefined;
       inline.watchCaret();
     };
@@ -109,6 +110,7 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       let history;
       if (undone && undone.before === next) {
         reference = undone.beforeReference;
+        restorePlannerRanges(model, undone.beforePlannerRanges);
         history = "undo";
       } else if (redone && redone.before === version) {
         reference = redone.afterReference;
@@ -124,15 +126,10 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
     });
     actions.current = {
       trackPlan(indexes, span) {
-        for (const index of indexes) {
-          const old = plannerSelections.get(index);
-          const [id] = model.deltaDecorations(old ? [old] : [], span ? [{
-            range: rangeAt(model, span),
-            options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
-          }] : []);
-          if (id) plannerSelections.set(index, id);
-          else plannerSelections.delete(index);
-        }
+        trackPlannerRanges(model, plannerSelections, indexes, span && {
+          range: rangeAt(model, span),
+          options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+        });
       },
       planningScope() {
         const selection = instance.getSelection();

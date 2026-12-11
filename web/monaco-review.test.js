@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { installInlineReview } from "./monaco-review.js";
+import { capturePlannerRanges, installInlineReview, restorePlannerRanges, trackPlannerRanges } from "./monaco-review.js";
+import { inlineReviews } from "./transcript-edit.js";
 
 function reviewEditor(t) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -71,4 +72,57 @@ test("a proposal stays available when the pointer moves to the side queue", (t) 
   events.onMouseLeave();
   assert.ok(editor.pill);
   assert.deepEqual(proposals, [0]);
+});
+
+test("undo restores the planner review on the selected copy, not its duplicate", () => {
+  const text = "Hi, Hi,";
+  const words = [{ source: 10, text: "Hi,", start: 0, end: 0.5 }];
+  const suggestions = [{ decision: "pending", cut: { start: 0, end: 0.5 } }];
+  const selected = { start: 4, end: 7 };
+  const decorations = new Map([["plan", selected]]);
+  const model = {
+    getDecorationRange: (id) => decorations.get(id),
+    changeDecorations: (change) => change({
+      changeDecoration: (id, range) => decorations.set(id, range),
+    }),
+  };
+  const scopeFor = () => model.getDecorationRange("plan");
+  const ranges = capturePlannerRanges(model, new Map([[0, "plan"]]));
+
+  decorations.set("plan", { start: 4, end: 4 });
+  assert.deepEqual(inlineReviews(words, text, suggestions, words, scopeFor), []);
+  restorePlannerRanges(model, ranges);
+  assert.deepEqual(inlineReviews(words, text, suggestions, words, scopeFor), [
+    { index: 0, start: 4, ranges: [selected], draftOnly: true },
+  ]);
+});
+
+test("undo keeps the new copy when a pending suggestion was replanned", () => {
+  const text = "Hi, Hi,";
+  const words = [{ source: 10, text: "Hi,", start: 0, end: 0.5 }];
+  const suggestions = [{ decision: "pending", cut: { start: 0, end: 0.5 } }];
+  const decorations = new Map();
+  let nextId = 0;
+  const model = {
+    getDecorationRange: (id) => decorations.get(id),
+    changeDecorations: (change) => change({
+      addDecoration(range) {
+        const id = String(nextId++);
+        decorations.set(id, range);
+        return id;
+      },
+      removeDecoration: (id) => decorations.delete(id),
+      changeDecoration: (id, range) => decorations.set(id, range),
+    }),
+  };
+  const selections = new Map();
+  trackPlannerRanges(model, selections, [0], { range: { start: 0, end: 3 } });
+  const ranges = capturePlannerRanges(model, selections);
+  const selected = { start: 4, end: 7 };
+  trackPlannerRanges(model, selections, [0], { range: selected });
+  restorePlannerRanges(model, ranges);
+  assert.deepEqual(inlineReviews(words, text, suggestions, words,
+    (index) => model.getDecorationRange(selections.get(index))), [
+    { index: 0, start: 4, ranges: [selected], draftOnly: true },
+  ]);
 });
