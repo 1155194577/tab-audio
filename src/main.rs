@@ -13,6 +13,8 @@ mod playback;
 mod save;
 mod session;
 mod transcript;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod transcript_edit;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
