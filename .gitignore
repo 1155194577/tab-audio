@@ -1,5 +1,6 @@
 /target/
 /src-tauri/target/
+/src-tauri/gen/
 /node_modules/
 /web/generated/
 /web/desktop-dist/
@@ -10,4 +11,4 @@
 /tab-audio-mimi.wav
 /tab-audio-speechtokenizer.wav
 __pycache__/
-/tab-audio-feedback.jsonl
+tab-audio-feedback.jsonl
