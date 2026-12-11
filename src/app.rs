@@ -2424,23 +2424,33 @@ impl Editor {
             ui.set_width(ui.available_width());
             line(ui);
             let (send, close) = ui.horizontal(|ui| {
+                let id = ui.make_persistent_id("modify-instruction");
+                let focus = std::mem::take(focus_prompt);
+                if focus {
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
                 let field = ui.add(
                     egui::TextEdit::singleline(goal)
+                        .id(id)
                         .hint_text("Modify selected code")
                         .desired_width((ui.available_width() - 70.0).max(50.0))
                         .char_limit(1000),
                 );
-                if std::mem::take(focus_prompt) {
-                    field.request_focus();
+                if focus {
                     ui.scroll_to_rect(field.rect, None);
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let send = ui
-                    .add_enabled(!goal.trim().is_empty(), egui::Button::new("↑"))
-                    .on_hover_text("Send instruction")
-                    .clicked();
+                    .add_enabled(!goal.trim().is_empty(), egui::Button::new("").min_size(vec2(20.0, 18.0)))
+                    .on_hover_text("Send instruction");
+                send.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, send.enabled(), "Send instruction"));
+                ui.painter().arrow(
+                    send.rect.center() + vec2(0.0, 4.0),
+                    vec2(0.0, -8.0),
+                    ui.style().interact(&send).fg_stroke,
+                );
                 let close = ui.button("×").on_hover_text("Close Modify").clicked();
-                ((send || enter) && !goal.trim().is_empty(), close)
+                ((send.clicked() || enter) && !goal.trim().is_empty(), close)
             }).inner;
             ui.horizontal(|ui| {
                 ui.label(caption("+  ◈  Auto  |  Balance", MUTED));
@@ -2898,7 +2908,7 @@ impl Editor {
             .show(ui, |ui| {
                 let gutter = ui.cursor().left();
                 ui.horizontal_top(|ui| {
-                    ui.add_space(46.0);
+                    ui.add_space(62.0);
                     ui.vertical(|ui| {
                         if self.transcript_words.is_empty()
                             && let Some(typing) = &mut typing
@@ -3093,7 +3103,7 @@ impl Editor {
                     if self.open_rewrite {
                         ui.scroll_to_rect(*rect, None);
                     }
-                    self.rewrite_menu(ui, pos2(gutter + 35.0, rect.center().y), scope);
+                    self.rewrite_menu(ui, pos2(gutter + 50.0, rect.center().y), scope);
                 } else {
                     self.open_rewrite = false;
                     self.rewrite_scope = None;
