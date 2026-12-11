@@ -179,7 +179,7 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
             "&:focus": { outline: "none" },
             "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
           }}>
-          {words.length === 0 && (session.hasTranscript || !alignment) && <Typography color="text.secondary">
+          {words.length === 0 && (session.hasTranscript || session.source !== "idle" || !alignment) && <Typography color="text.secondary">
             {session.hasTranscript ? "All transcript words have been cut." : "No transcript for this audio."}
           </Typography>}
           {words.length > 0 && visible.length === 0 && <Typography color="text.secondary">All transcript words have been cut.</Typography>}

@@ -1,5 +1,5 @@
 import { Alert, Button, Stack, TextField, Typography } from "@mui/material";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { maxAlignmentSeconds } from "./alignment.js";
 
 export function Alignment({ engine, session, onAligned }) {
@@ -9,11 +9,14 @@ export function Alignment({ engine, session, onAligned }) {
   const worker = useRef(null);
   useEffect(() => () => worker.current?.terminate(), []);
 
-  const stop = () => {
+  const stop = useCallback(() => {
     worker.current?.terminate();
     worker.current = null;
     setProgress("");
-  };
+  }, []);
+  useEffect(() => {
+    if (session.source !== "idle") stop();
+  }, [session.source, stop]);
   const align = (event) => {
     event.preventDefault();
     if (worker.current || !text.trim()) return;
@@ -54,7 +57,7 @@ export function Alignment({ engine, session, onAligned }) {
     }
   };
 
-  if (session.hasTranscript && !notice) return null;
+  if (session.source !== "idle" || (session.hasTranscript && !notice)) return null;
   return <Stack spacing={1} sx={{ mt: 2 }}>
     {!session.hasTranscript && (session.duration > maxAlignmentSeconds
       ? <Alert severity="info">Transcript alignment supports recordings up to 10 minutes.</Alert>
