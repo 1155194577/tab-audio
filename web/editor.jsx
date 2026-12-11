@@ -196,7 +196,8 @@ export function Transcript({ session, transport, root, onPlaceWord, onDragState,
                     <Box component="span" data-word={index} aria-current={spoken ? "true" : undefined}
                       title={pending ? "Pending audio infill" : undefined}
                       data-caret={marker ? (caretAfter ? "after" : "before") : undefined} sx={(theme) => ({
-                      position: "relative", display: "inline-block", whiteSpace: "pre-line", cursor: "text", px: 0.2,
+                      position: "relative", display: word.text.includes("\n") ? "inline" : "inline-block",
+                      whiteSpace: "pre-line", cursor: "text", px: 0.2,
                       borderRadius: 0.25,
                       color: spoken ? "success.contrastText" : pending ? "warning.main" : cut ? "text.secondary" : "text.primary",
                       bgcolor: spoken ? "success.main" : selected ? alpha(theme.palette.primary.main, 0.28) : "transparent",
