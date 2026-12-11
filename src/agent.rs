@@ -117,10 +117,30 @@ impl Request {
 
     fn word_cuts(&self, first: usize, last: usize) -> Option<Vec<Cut>> {
         let range = self.word_cut(first, last)?;
+        Some(self.split_range(range, true))
+    }
+
+    fn draft_deletions(&self) -> impl Iterator<Item = Cut> {
+        self.editor_words.iter().flat_map(|ids| {
+            self.words
+                .iter()
+                .enumerate()
+                .filter(|(id, _)| !ids.contains(id))
+                .map(|(_, word)| Cut {
+                    start: word.start,
+                    end: word.end,
+                })
+        })
+    }
+
+    fn split_range(&self, range: Cut, include_applied: bool) -> Vec<Cut> {
         let mut blockers: Vec<_> = self
             .applied
             .iter()
-            .map(|&cut| self.snapped(cut))
+            .copied()
+            .filter(|_| include_applied)
+            .chain(self.draft_deletions())
+            .map(|cut| self.snapped(cut))
             .filter(|cut| cut.start < cut.end && cut.overlaps(range))
             .collect();
         blockers.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -136,7 +156,7 @@ impl Request {
             start = start.max(cut.end);
         }
         add_run(start, range.end);
-        Some(cuts)
+        cuts
     }
 
     fn snapped(&self, cut: Cut) -> Cut {
@@ -170,18 +190,9 @@ impl Request {
             && snapped.end <= bounds.end
             && snapped.end > snapped.start
             && !range.is_empty()
-            && self.editor_words.as_ref().is_none_or(|ids| {
-                self.words
-                    .iter()
-                    .enumerate()
-                    .filter(|(id, _)| !ids.contains(id))
-                    .all(|(_, word)| {
-                        !snapped.overlaps(Cut {
-                            start: word.start,
-                            end: word.end,
-                        }) || crate::transcript::is_removed(word, &self.applied)
-                    })
-            })
+            && !self
+                .draft_deletions()
+                .any(|deleted| snapped.overlaps(deleted))
             && !prior
                 .clone()
                 .any(|other| self.snapped(other).overlaps(snapped))
@@ -582,13 +593,13 @@ fn offline_with_mode(
             })
             .nth(index)
             .ok_or("Offline planner could not find that sentence in scope.")?;
-        add(
-            Cut {
-                start: sentence[0].start,
-                end: sentence.last().unwrap().end,
-            },
-            "Remove the requested sentence.",
-        );
+        let range = Cut {
+            start: sentence[0].start,
+            end: sentence.last().unwrap().end,
+        };
+        for cut in request.split_range(range, request.editor_words.is_some()) {
+            add(cut, "Remove the requested sentence.");
+        }
     } else {
         let targets = ["remove ", "cut ", "trim ", "shorten "]
             .into_iter()
@@ -837,6 +848,34 @@ mod tests {
         );
         assert!(request.allowed(request.word_cut(1, 1).unwrap(), &[]));
         assert!(!request.allowed(request.word_cut(1, 3).unwrap(), &[]));
+        let cuts = request.word_cuts(1, 3).unwrap();
+        assert_eq!(cuts.len(), 2);
+        assert!(cuts.iter().all(|&cut| request.allowed(cut, &[])));
+    }
+
+    #[test]
+    fn offline_sentence_cut_splits_at_draft_deletions() {
+        let mut request = demo("cut the first sentence");
+        request.scope = 1..4;
+        request.selection = true;
+        request.words[1].text = "One".into();
+        request.words[2].text = "two".into();
+        request.words[3].text = "three.".into();
+        request.editor_words = Some([1, 3].into_iter().collect());
+        let (edits, _) = offline(&request).unwrap();
+        assert_eq!(
+            edits.iter().map(|edit| edit.cut).collect::<Vec<_>>(),
+            [
+                Cut {
+                    start: request.words[1].start,
+                    end: request.words[2].start
+                },
+                Cut {
+                    start: request.words[2].end,
+                    end: request.words[3].end
+                },
+            ],
+        );
     }
 
     #[test]
