@@ -765,7 +765,14 @@ impl Editor {
         {
             let word = &self.words[i];
             let time = if next > i { word.end } else { word.start };
-            self.transport.lock().unwrap().scrub_at(&self.audio, time);
+            let preview = (!transcript::is_cut(word, &self.cuts())).then_some(Cut {
+                start: word.start,
+                end: word.end,
+            });
+            self.transport
+                .lock()
+                .unwrap()
+                .scrub_word(&self.audio, time, preview);
         }
     }
 

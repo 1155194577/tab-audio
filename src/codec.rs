@@ -5,11 +5,7 @@ mod speech;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::audio::Plan;
-use crate::{
-    AnyResult,
-    audio::{Audio, preview_window},
-    edit::Cut,
-};
+use crate::{AnyResult, audio::Audio, edit::Cut};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use sha2::{Digest, Sha256};
@@ -378,30 +374,6 @@ impl Worker {
 }
 
 impl DecodedTake {
-    pub fn preview(&self, time: f64) -> (f64, f64) {
-        let rate = f64::from(self.audio.rate);
-        let source = (time * rate).round() as usize;
-        let Some(last) = self.spans.last() else {
-            return (0.0, 0.0);
-        };
-        let len = self
-            .audio
-            .frames
-            .len()
-            .min(last.output + last.to - last.from);
-        let center = self
-            .spans
-            .get(self.spans.partition_point(|s| s.to <= source))
-            .map_or(len, |s| s.output + source.saturating_sub(s.from))
-            .min(len);
-        let window = preview_window(center, self.audio.rate);
-        let span = &self.spans[self.spans.partition_point(|s| s.output <= window.start) - 1];
-        (
-            (span.from + window.start - span.output) as f64 / rate,
-            window.len() as f64 / rate,
-        )
-    }
-
     pub fn locate(&self, source_seconds: f64) -> Option<(f64, [f32; 2])> {
         let rate = f64::from(self.audio.rate);
         let source = source_seconds * rate;
@@ -532,7 +504,5 @@ mod tests {
         assert_eq!(take.locate(0.05), Some((0.05, [5.0; 2])));
         assert_eq!(take.locate(0.25), Some((0.4, [10.0; 2])));
         assert_eq!(take.locate(0.56), None);
-        assert_eq!(take.preview(0.25), (0.0, 0.10));
-        assert_eq!(take.preview(0.45), (0.0, 0.15));
     }
 }
