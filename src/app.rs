@@ -1096,6 +1096,10 @@ impl Editor {
         if self.decide_typing(decision) {
             return;
         }
+        self.decide_suggestion(decision);
+    }
+
+    fn decide_suggestion(&mut self, decision: Decision) {
         let Some(index) = self.session.focus else {
             return;
         };
@@ -2258,7 +2262,7 @@ impl Editor {
                     )
                     .clicked()
                 {
-                    self.decide(Decision::Accepted);
+                    self.decide_suggestion(Decision::Accepted);
                 }
                 ui.add_space(5.0);
                 if ui
@@ -2268,7 +2272,7 @@ impl Editor {
                     )
                     .clicked()
                 {
-                    self.decide(Decision::Skipped);
+                    self.decide_suggestion(Decision::Skipped);
                 }
                 #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
                 if s.kind == Kind::Retake
@@ -2615,6 +2619,25 @@ mod tests {
             })
             .collect();
         editor
+    }
+
+    #[test]
+    fn suggestion_button_decision_leaves_the_typing_draft_open() {
+        let mut editor = editor_with_wrapped_transcript();
+        editor.suggestions.push(Suggestion {
+            kind: Kind::Filler,
+            cut: Cut {
+                start: 0.25,
+                end: 0.75,
+            },
+        });
+        editor.session = Session::new(1);
+        editor.detector_proposals.push(None);
+        editor.begin_typing("draft".into());
+        editor.decide_suggestion(Decision::Skipped);
+        assert_eq!(editor.session.decisions[0], Decision::Skipped);
+        assert_eq!(editor.typing.as_ref().unwrap().text, "draft");
+        assert!(editor.session.typing.is_empty());
     }
 
     #[test]
