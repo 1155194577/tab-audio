@@ -68,8 +68,10 @@ export function transcriptParts(words, text, reference) {
 
 export function playheadEditorOffset(session, applied, draft, reference, cursor) {
   const { editWords, removed, arrangedPreview } = session;
-  if (removed[cursor]) return;
-  const index = removed.slice(0, cursor).filter((isRemoved) => !isRemoved).length;
+  const visible = removed.flatMap((isRemoved, i) => isRemoved ? [] : [i]);
+  if (!visible.length) return;
+  const next = visible.findIndex((i) => i >= cursor);
+  const index = next === -1 ? visible.length - 1 : next;
   const preview = arrangedPreview ? applied : { words: editWords, text: transcriptText(editWords) };
   const played = alignTranscript(preview.words, preview.text, preview.reference).filter((part) => !part.newline)[index];
   if (!played) return;

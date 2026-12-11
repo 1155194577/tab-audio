@@ -51,3 +51,12 @@ test("playhead sync in the source preview skips accepted cuts without reading th
   const draft = "Sam. I am\nI";
   assert.equal(playheadEditorOffset(session, applied, draft, session.editWords, 2), draft.indexOf("am\n"));
 });
+
+test("playhead sync follows the visible caret after a cut at the transcript boundary", () => {
+  const applied = { words, text: transcriptText(words) };
+  const editWords = words.slice(1, -1);
+  const session = { editWords, removed: [true, false, false, false, true] };
+  const draft = transcriptText(editWords);
+  assert.equal(playheadEditorOffset(session, applied, draft, undefined, 0), 0);
+  assert.equal(playheadEditorOffset(session, applied, draft, undefined, 4), draft.lastIndexOf("I"));
+});
