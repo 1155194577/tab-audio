@@ -213,13 +213,13 @@ impl TokenTrack {
         {
             return 0..0;
         }
-        let at = |t: f64| (t * self.spec.fps()).round() as usize;
+        let fps = self.spec.fps();
         let len = self.frames.len();
-        let a = at(cut.start).min(len);
+        let a = ((cut.start * fps).floor() as usize).min(len);
         let b = if cut.end >= self.time(len) {
             len
         } else {
-            at(cut.end).min(len)
+            ((cut.end * fps).ceil() as usize).min(len)
         };
         if a < b {
             a..b
@@ -473,8 +473,8 @@ mod tests {
                 end: 0.42,
             },
         ]);
-        assert_eq!(edit.track.frames, [vec![0, 7], vec![4, 7], vec![5, 7]]);
-        assert_eq!(edit.track.samples, 26);
+        assert_eq!(edit.track.frames, [vec![0, 7], vec![5, 7]]);
+        assert_eq!(edit.track.samples, 16);
         assert_eq!(edit.seams, [0.1]);
         assert_eq!(
             source.range(Cut {
@@ -489,6 +489,17 @@ mod tests {
                 end: 0.17
             }),
             1..2
+        );
+    }
+
+    #[test]
+    fn cut_between_frames_removes_every_covered_frame() {
+        assert_eq!(
+            track().range(Cut {
+                start: 0.11,
+                end: 0.29
+            }),
+            1..3
         );
     }
 

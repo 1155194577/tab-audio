@@ -35,6 +35,9 @@ impl Audio {
         let samples: Vec<f32> = match spec.sample_format {
             hound::SampleFormat::Float => wav.samples::<f32>().collect::<Result<_, _>>()?,
             hound::SampleFormat::Int => {
+                if !(1..=32).contains(&spec.bits_per_sample) {
+                    return Err(hound::Error::Unsupported);
+                }
                 let scale = (1_u32 << (spec.bits_per_sample - 1)) as f32;
                 wav.samples::<i32>()
                     .map(|s| s.map(|n| n as f32 / scale))
