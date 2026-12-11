@@ -84,6 +84,39 @@ impl Request {
         })
     }
 
+    fn word_cuts(&self, first: usize, last: usize) -> Option<Vec<Cut>> {
+        let range = self.word_cut(first, last)?;
+        let words = &self.words[first..=last];
+        let mut blockers: Vec<_> = self
+            .applied
+            .iter()
+            .map(|&cut| self.snapped(cut))
+            .filter(|cut| cut.start < cut.end && cut.overlaps(range))
+            .collect();
+        blockers.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut cuts = Vec::new();
+        let mut add_run = |start: f64, end: f64| {
+            if start >= end {
+                return;
+            }
+            let from = words.partition_point(|word| word.end <= start);
+            let to = words.partition_point(|word| word.start < end);
+            if from < to {
+                cuts.push(Cut {
+                    start: start.max(words[from].start),
+                    end: end.min(words[to - 1].end),
+                });
+            }
+        };
+        let mut start = range.start;
+        for cut in blockers {
+            add_run(start, cut.start);
+            start = start.max(cut.end);
+        }
+        add_run(start, range.end);
+        Some(cuts)
+    }
+
     fn snapped(&self, cut: Cut) -> Cut {
         if let Some(track) = &self.track {
             let range = track.range(cut);
@@ -342,23 +375,33 @@ fn parse(request: &Request, text: &str) -> AnyResult<Vec<Edit>> {
     }
     let mut edits = Vec::new();
     for item in plan.edits {
-        let cut = match (item.first_word, item.last_word, item.suggestion) {
-            (Some(first), Some(last), None) => request.word_cut(first, last),
-            (None, None, Some(i)) => request.suggestions.get(i).map(|s| s.cut),
+        let cuts = match (item.first_word, item.last_word, item.suggestion) {
+            (Some(first), Some(last), None) => request.word_cuts(first, last),
+            (None, None, Some(i)) => request.suggestions.get(i).map(|s| vec![s.cut]),
             _ => None,
         }
         .ok_or("Planner returned an invalid word range or suggestion ID.")?;
         let reason = item.reason.trim();
-        if !request.allowed(cut, &edits) || reason.is_empty() || reason.chars().count() > 250 {
+        if reason.is_empty() || reason.chars().count() > 250 {
             return Err(
                 "Planner returned an overlapping, out-of-scope, or unexplained edit.".into(),
             );
         }
-        edits.push(Edit {
-            cut,
-            reason: reason.to_owned(),
-            warning: None,
-        });
+        for cut in cuts {
+            if edits.len() == MAX_EDITS {
+                return Err("Planner returned too many edits.".into());
+            }
+            if !request.allowed(cut, &edits) {
+                return Err(
+                    "Planner returned an overlapping, out-of-scope, or unexplained edit.".into(),
+                );
+            }
+            edits.push(Edit {
+                cut,
+                reason: reason.to_owned(),
+                warning: None,
+            });
+        }
     }
     edits.sort_by(|a, b| a.cut.start.total_cmp(&b.cut.start));
     Ok(edits)
@@ -737,6 +780,33 @@ mod tests {
                 r#"{"edits":[{"start":0,"end":1,"reason":"test"}]}"#
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn ai_word_ranges_split_at_already_removed_words_and_pauses() {
+        let mut request = demo("");
+        request.scope = 1..6;
+        request.selection = true;
+        request.applied = vec![
+            Cut {
+                start: request.words[3].end,
+                end: request.words[4].start,
+            },
+            request.word_cut(2, 2).unwrap(),
+        ];
+        let edits = parse(
+            &request,
+            r#"{"edits":[{"first_word":1,"last_word":5,"reason":"Requested cut"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            edits.iter().map(|edit| edit.cut).collect::<Vec<_>>(),
+            [
+                request.word_cut(1, 1).unwrap(),
+                request.word_cut(3, 3).unwrap(),
+                request.word_cut(4, 5).unwrap(),
+            ]
         );
     }
 
