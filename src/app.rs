@@ -4,6 +4,7 @@ use crate::{
     agent,
     audio::{Audio, Join, Plan},
     codec::{Codec, TokenTrack},
+    decision_model::DecisionModel,
     edit::{Cut, Kind, Suggestion, Word},
     feedback::{self, Action, Dataset, Source},
     infill::{Clip, Proposal, Timeline},
@@ -73,6 +74,13 @@ struct ReviewedEdit {
     edit: agent::Edit,
     planner: &'static str,
     proposal_id: u64,
+}
+
+struct Candidate {
+    proposal_id: u64,
+    source: Source,
+    kind: Kind,
+    agent: Option<(&'static str, bool)>,
 }
 
 struct Typing {
@@ -259,7 +267,9 @@ pub struct Editor {
     save: Save,
     save_key: String,
     feedback: Dataset,
+    decision_model: DecisionModel,
     detector_proposals: Vec<u64>,
+    pending_reviews: Vec<usize>,
     title: String,
     transport: Arc<Mutex<Transport>>,
     stream: Option<cpal::Stream>,
@@ -426,7 +436,12 @@ impl Editor {
             save,
             save_key,
             feedback: Dataset::new(),
+            #[cfg(not(test))]
+            decision_model: DecisionModel::load(),
+            #[cfg(test)]
+            decision_model: DecisionModel::default(),
             detector_proposals: Vec::new(),
+            pending_reviews: Vec::new(),
             title,
             transport,
             stream,
@@ -497,6 +512,8 @@ impl Editor {
             Ok(None) => {}
             Err(error) => editor.status = format!("Could not restore saved edits: {error}"),
         }
+        editor.refresh_reviews();
+        editor.session.focus = editor.pending_reviews.first().copied();
         editor.queue();
         editor
     }
@@ -594,12 +611,19 @@ impl Editor {
     fn queue(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(i) = self.session.focus {
-            let cuts = self
-                .session
-                .pending_from(i)
-                .take(3)
-                .map(|i| self.suggestions[i].cut)
-                .collect();
+            let cuts = if self.decision_model.has_feedback() {
+                std::iter::once(i)
+                    .chain(self.pending_reviews.iter().copied().filter(|&j| j != i))
+                    .take(3)
+                    .map(|i| self.suggestions[i].cut)
+                    .collect()
+            } else {
+                self.session
+                    .pending_from(i)
+                    .take(3)
+                    .map(|i| self.suggestions[i].cut)
+                    .collect()
+            };
             let _ = self.prepare.send(cuts);
         }
     }
@@ -722,8 +746,9 @@ impl Editor {
             end: proposal.at,
         });
         let edit = self.feedback_edit(span, Source::ManualTranscript, None, None);
+        let at = proposal.at;
         self.session.decide_typing(index, decision);
-        self.feedback.record(
+        self.record_feedback(
             if decision == Decision::Accepted {
                 Action::Accept
             } else {
@@ -732,7 +757,6 @@ impl Editor {
             None,
             edit,
         );
-        let at = proposal.at;
         self.edits_changed();
         self.reveal_caret = true;
         self.update_plan(None);
@@ -740,7 +764,9 @@ impl Editor {
         if self.clear_stale_agent_reviews(false) {
             self.session.clear_redo();
             self.feedback.clear_redo();
+            self.decision_model.clear_redo();
         }
+        self.refresh_after_manual();
         let time = self
             .timeline
             .as_ref()
@@ -1096,11 +1122,14 @@ impl Editor {
         if self.clear_stale_agent_reviews(false) {
             self.session.clear_redo();
             self.feedback.clear_redo();
+            self.decision_model.clear_redo();
             self.status
                 .push_str(" • Pending agent reviews cleared; reopen the agent to replan.");
         }
         self.edits_changed();
         self.update_plan(None);
+        self.refresh_reviews();
+        self.keep_review_focus();
         self.queue();
     }
 
@@ -1122,7 +1151,12 @@ impl Editor {
                 continue;
             }
             match event {
-                codec::ResultEvent::Track(track) => self.codec_track = Some(track),
+                codec::ResultEvent::Track(track) => {
+                    self.codec_track = Some(track);
+                    self.refresh_reviews();
+                    self.keep_review_focus();
+                    self.queue();
+                }
                 codec::ResultEvent::Ready(decoded) => {
                     self.transport.lock().unwrap().decoded = Some(decoded);
                     self.codec_busy = false;
@@ -1284,6 +1318,21 @@ impl Editor {
         kind: Option<Kind>,
         agent: Option<(&'static str, bool)>,
     ) -> feedback::Edit {
+        let playhead = self
+            .audio
+            .time(self.transport.lock().unwrap().position as usize);
+        self.edit_context(cut, source, kind, agent, self.cuts().len(), playhead)
+    }
+
+    fn edit_context(
+        &self,
+        cut: Cut,
+        source: Source,
+        kind: Option<Kind>,
+        agent: Option<(&'static str, bool)>,
+        prior_cuts: usize,
+        playhead: f64,
+    ) -> feedback::Edit {
         let effective_cut = self.display_cut(cut);
         feedback::Edit {
             source,
@@ -1295,14 +1344,107 @@ impl Editor {
             codec: self.effective_codec(),
             context: feedback::Context {
                 recording_duration: self.audio.duration(),
-                playhead: self
-                    .audio
-                    .time(self.transport.lock().unwrap().position as usize),
-                prior_cuts: self.cuts().len(),
+                playhead,
+                prior_cuts,
                 transcript: feedback::TranscriptContext::new(&self.words, effective_cut),
                 token_frames: self.effective_track().map(|track| track.range(cut)),
             },
         }
+    }
+
+    fn candidate(&self, index: usize) -> Option<Candidate> {
+        let suggestion = self.suggestions[index];
+        if let Some(review) = self.agent_edits.get(&index) {
+            Some(Candidate {
+                proposal_id: review.proposal_id,
+                source: Source::Agent,
+                kind: Kind::Agent,
+                agent: Some((review.planner, review.edit.warning.is_some())),
+            })
+        } else {
+            self.detector_proposals
+                .get(index)
+                .map(|&proposal_id| Candidate {
+                    proposal_id,
+                    source: Source::Detector,
+                    kind: suggestion.kind,
+                    agent: None,
+                })
+        }
+    }
+
+    fn refresh_reviews(&mut self) {
+        if !self.decision_model.has_feedback() {
+            self.pending_reviews = self.session.pending_from(0).collect();
+            return;
+        }
+        let prior_cuts = self.cuts().len();
+        let mut ranked: Vec<_> = self
+            .session
+            .pending_from(0)
+            .filter_map(|index| {
+                let candidate = self.candidate(index)?;
+                let edit = self.edit_context(
+                    self.suggestions[index].cut,
+                    candidate.source,
+                    Some(candidate.kind),
+                    candidate.agent,
+                    prior_cuts,
+                    0.0,
+                );
+                let score = self.decision_model.score(&edit);
+                (candidate.agent.is_some() || !self.decision_model.should_suppress(score))
+                    .then_some((index, score))
+            })
+            .collect();
+        ranked.sort_unstable_by(|(i, a), (j, b)| b.total_cmp(a).then_with(|| i.cmp(j)));
+        self.pending_reviews = ranked.into_iter().map(|(index, _)| index).collect();
+    }
+
+    fn keep_review_focus(&mut self) {
+        if !self
+            .session
+            .focus
+            .is_some_and(|i| self.pending_reviews.contains(&i))
+        {
+            self.session.focus = self.pending_reviews.first().copied();
+        }
+    }
+
+    fn next_review(&mut self, previous: usize) {
+        if self.decision_model.has_feedback() {
+            self.session.focus = self
+                .agent_edits
+                .contains_key(&previous)
+                .then(|| {
+                    self.pending_reviews
+                        .iter()
+                        .copied()
+                        .find(|i| self.agent_edits.contains_key(i))
+                })
+                .flatten()
+                .or_else(|| self.pending_reviews.first().copied());
+        } else {
+            prioritize_agent_reviews(&mut self.session, previous, |i| {
+                self.agent_edits.contains_key(i)
+            });
+        }
+    }
+
+    fn record_feedback(&mut self, action: Action, proposal_id: Option<u64>, edit: feedback::Edit) {
+        self.decision_model.observe(action, &edit);
+        self.feedback.record(action, proposal_id, edit);
+    }
+
+    fn refresh_after_manual(&mut self) {
+        let focus = self.session.focus;
+        self.refresh_reviews();
+        if let Some(i) = focus {
+            self.next_review(i);
+        } else {
+            self.keep_review_focus();
+        }
+        self.queue();
     }
 
     fn decide(&mut self, decision: Decision) {
@@ -1317,47 +1459,33 @@ impl Editor {
             return;
         };
         let s = self.suggestions[index];
-        let (proposal_id, edit) = if let Some(review) = self.agent_edits.get(&index) {
-            (
-                review.proposal_id,
-                self.feedback_edit(
-                    s.cut,
-                    Source::Agent,
-                    Some(Kind::Agent),
-                    Some((review.planner, review.edit.warning.is_some())),
-                ),
-            )
-        } else if let Some(&proposal_id) = self.detector_proposals.get(index) {
-            (
-                proposal_id,
-                self.feedback_edit(s.cut, Source::Detector, Some(s.kind), None),
-            )
-        } else {
+        let Some(candidate) = self.candidate(index) else {
             self.session.decisions[index] = Decision::Skipped;
             let next = self.session.pending_from(index).next();
             self.session.focus = next;
+            self.refresh_reviews();
+            self.next_review(index);
             self.queue();
             return;
         };
+        let edit = self.feedback_edit(
+            s.cut,
+            candidate.source,
+            Some(candidate.kind),
+            candidate.agent,
+        );
         self.session.decide(decision);
         self.edits_changed();
-        prioritize_agent_reviews(&mut self.session, index, |i| {
-            self.agent_edits.contains_key(i)
-        });
-        self.feedback.record(
+        self.record_feedback(
             if decision == Decision::Accepted {
                 Action::Accept
             } else {
                 Action::Skip
             },
-            Some(proposal_id),
+            Some(candidate.proposal_id),
             edit,
         );
-        let label = if self.agent_edits.contains_key(&index) {
-            Kind::Agent.label()
-        } else {
-            s.kind.label()
-        };
+        let label = candidate.kind.label();
         if decision == Decision::Accepted {
             self.status = format!(
                 "Applied {} • {}",
@@ -1377,25 +1505,25 @@ impl Editor {
         }
         self.token_selection = None;
         self.token_anchor = None;
+        self.refresh_reviews();
+        self.next_review(index);
         self.queue();
     }
 
     fn history(&mut self, redo: bool) {
+        let mut redo_change = None;
         if redo {
             let Some(change) = self.session.redo() else {
                 return;
             };
-            if let Change::Decision(index, _) = change {
-                prioritize_agent_reviews(&mut self.session, index, |i| {
-                    self.agent_edits.contains_key(i)
-                });
-            }
+            redo_change = Some(change);
             if let Change::Typing(index, _) = change
                 && self.typing_focus == Some(index)
             {
                 self.typing_focus = None;
             }
             self.feedback.redo();
+            self.decision_model.redo();
         } else {
             if self.typing.take().is_some() {
                 return;
@@ -1407,6 +1535,7 @@ impl Editor {
                 self.typing_focus = Some(index);
             }
             self.feedback.undo();
+            self.decision_model.undo();
         }
         self.token_selection = None;
         self.token_anchor = None;
@@ -1415,6 +1544,12 @@ impl Editor {
         let cleared = self.clear_stale_agent_reviews(true);
         #[cfg(target_arch = "wasm32")]
         let cleared = false;
+        self.refresh_reviews();
+        match (redo_change, self.session.focus) {
+            (Some(Change::Decision(index, _)), _) => self.next_review(index),
+            (Some(_), Some(index)) => self.next_review(index),
+            _ => self.keep_review_focus(),
+        }
         self.edits_changed();
         self.transport.lock().unwrap().playing = false;
         if let Some(i) = self.session.focus {
@@ -1541,8 +1676,9 @@ impl Editor {
         let edit = self.feedback_edit(cut, source, None, None);
         self.session.add_manual(cut);
         self.edits_changed();
-        self.feedback.record(Action::Manual, None, edit);
+        self.record_feedback(Action::Manual, None, edit);
         self.update_plan(Some(cut));
+        self.refresh_after_manual();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1692,9 +1828,7 @@ impl Editor {
         for action in ctx.input_mut(|i| Shortcut::consume(&mut i.events)) {
             match action {
                 Shortcut::Accept => self.decide(Decision::Accepted),
-                Shortcut::Previous => {
-                    self.previous_suggestion();
-                }
+                Shortcut::Previous => self.previous_suggestion(),
                 Shortcut::Skip => self.decide(Decision::Skipped),
                 Shortcut::Undo => self.history(false),
                 Shortcut::Redo => self.history(true),
@@ -1725,7 +1859,20 @@ impl Editor {
     }
 
     fn previous_suggestion(&mut self) {
-        self.session.previous();
+        if self.decision_model.has_feedback() {
+            if let Some(position) = self
+                .pending_reviews
+                .iter()
+                .position(|i| Some(*i) == self.session.focus)
+            {
+                self.session.focus = position
+                    .checked_sub(1)
+                    .map(|previous| self.pending_reviews[previous])
+                    .or_else(|| self.pending_reviews.last().copied());
+            }
+        } else {
+            self.session.previous();
+        }
         self.token_anchor = None;
         self.token_selection = None;
         self.queue();
@@ -1827,7 +1974,7 @@ impl Editor {
         };
         let count = review.edits.len();
         let warnings = review.edits.iter().filter(|e| e.warning.is_some()).count();
-        let mut first = None;
+        let mut added = Vec::new();
         let track = if review.codec == Codec::Crossfade {
             None
         } else {
@@ -1872,8 +2019,17 @@ impl Editor {
                     proposal_id,
                 },
             );
-            first.get_or_insert(index);
+            added.push(index);
         }
+        self.refresh_reviews();
+        let first = if self.decision_model.has_feedback() {
+            self.pending_reviews
+                .iter()
+                .copied()
+                .find(|i| added.contains(i))
+        } else {
+            added.first().copied()
+        };
         if let Some(first) = first {
             self.session.focus = Some(first);
             if self.cursor.active {
@@ -2224,6 +2380,10 @@ impl Editor {
         let selection = self.cursor.selection();
         let caret_word = self.cursor.target(self.transcript_words.len());
         let reveal_caret = std::mem::take(&mut self.reveal_caret);
+        let mut pending = vec![false; self.suggestions.len()];
+        for &i in &self.pending_reviews {
+            pending[i] = true;
+        }
         egui::ScrollArea::vertical()
             .id_salt("transcript")
             .max_height(height)
@@ -2253,7 +2413,7 @@ impl Editor {
                                 || typing.visible.start == paragraph.end && typing.trailing
                         })
                         && !self.suggestions.iter().enumerate().any(|(j, s)| {
-                            self.session.decisions[j] != Decision::Skipped
+                            (self.session.decisions[j] == Decision::Accepted || pending[j])
                                 && paragraph
                                     .clone()
                                     .filter_map(|k| self.transcript_sources[k])
@@ -2274,26 +2434,28 @@ impl Editor {
                             let source = self.transcript_sources[i].map(|i| &self.words[i]);
                             let accepted = transcript::is_cut(w, &cuts);
                             let removed = transcript::is_removed(w, &cuts);
-                            let ghost = self
-                                .suggestions
-                                .iter()
-                                .enumerate()
-                                .find(|(j, s)| {
-                                    self.session.decisions[*j] == Decision::Pending
-                                        && source.is_some_and(|word| {
-                                            s.cut.overlaps(Cut {
-                                                start: word.start,
-                                                end: word.end,
-                                            })
-                                        })
+                            let overlaps = |s: &Suggestion| {
+                                source.is_some_and(|word| {
+                                    s.cut.overlaps(Cut {
+                                        start: word.start,
+                                        end: word.end,
+                                    })
                                 })
-                                .map(|(j, _)| j);
-                            let focused = ghost.is_some() && ghost == self.session.focus;
+                            };
+                            let focused = self
+                                .session
+                                .focus
+                                .is_some_and(|j| overlaps(&self.suggestions[j]));
+                            let ghost = focused
+                                || self
+                                    .pending_reviews
+                                    .iter()
+                                    .any(|&j| overlaps(&self.suggestions[j]));
                             let selected =
                                 selection.as_ref().is_some_and(|range| range.contains(&i));
                             let color = if accepted {
                                 MINT
-                            } else if ghost.is_some() || selected {
+                            } else if ghost || selected {
                                 VIOLET
                             } else {
                                 TEXT
@@ -2306,7 +2468,7 @@ impl Editor {
                                         label.underline().color(Color32::from_rgb(245, 186, 103));
                                 }
                                 if accepted
-                                    || ghost.is_some()
+                                    || ghost
                                     || typing
                                         .as_ref()
                                         .is_some_and(|typing| typing.visible.contains(&i))
@@ -2361,7 +2523,7 @@ impl Editor {
                                     .is_some_and(|source| gap_tag_after(&self.words, source, s))
                                 {
                                     let state = self.session.decisions[j];
-                                    if state != Decision::Skipped {
+                                    if state == Decision::Accepted || pending[j] {
                                         let caption = if self.agent_edits.contains_key(&j) {
                                             "agent"
                                         } else if s.kind == Kind::Pause {
@@ -2471,12 +2633,7 @@ impl Editor {
             ui.set_width(ui.available_width());
             ui.label(caption("SUGGESTION QUEUE", VIOLET));
             ui.add_space(9.0);
-            let pending = self
-                .session
-                .decisions
-                .iter()
-                .filter(|&&d| d == Decision::Pending)
-                .count();
+            let pending = self.pending_reviews.len();
             ui.label(
                 RichText::new(format!("{pending} to review"))
                     .size(26.0)
@@ -2877,6 +3034,94 @@ mod tests {
             })
             .collect();
         editor
+    }
+
+    fn detector_reviews(kinds: &[Kind]) -> Editor {
+        let mut editor = editor_with_wrapped_transcript();
+        let cut = Cut {
+            start: 0.25,
+            end: 0.75,
+        };
+        editor.suggestions = kinds.iter().map(|&kind| Suggestion { kind, cut }).collect();
+        editor.session = Session::new(kinds.len());
+        editor.detector_proposals = kinds
+            .iter()
+            .map(|&kind| {
+                let edit = editor.feedback_edit(cut, Source::Detector, Some(kind), None);
+                editor.feedback.suggest(edit)
+            })
+            .collect();
+        editor.refresh_reviews();
+        editor
+    }
+
+    #[test]
+    fn tab_ranking_uses_live_feedback_and_preserves_original_order_for_ties() {
+        let mut editor = detector_reviews(&[Kind::Pause, Kind::Filler, Kind::Pause, Kind::Filler]);
+        assert_eq!(editor.pending_reviews, [0, 1, 2, 3]);
+        editor.decide(Decision::Accepted);
+        assert_eq!(editor.pending_reviews, [2, 1, 3]);
+        assert_eq!(editor.session.focus, Some(2));
+        editor.previous_suggestion();
+        assert_eq!(editor.session.focus, Some(3));
+        editor.history(false);
+        assert_eq!(editor.pending_reviews, [0, 1, 2, 3]);
+        assert_eq!(editor.session.focus, Some(0));
+        editor.history(true);
+        assert_eq!(editor.pending_reviews, [2, 1, 3]);
+        assert_eq!(editor.session.focus, Some(2));
+    }
+
+    #[test]
+    fn suppressed_reviews_stay_pending_and_return_on_undo() {
+        let mut editor = detector_reviews(&[Kind::Breath; 6]);
+        for _ in 0..5 {
+            editor.decide(Decision::Skipped);
+        }
+        assert!(editor.pending_reviews.is_empty());
+        assert_eq!(editor.session.focus, None);
+        assert_eq!(editor.session.decisions[5], Decision::Pending);
+        assert!(editor.cuts().is_empty());
+        editor.decide(Decision::Accepted);
+        editor.history(false);
+        assert_eq!(editor.pending_reviews, [4, 5]);
+        assert_eq!(editor.session.focus, Some(4));
+        editor.history(true);
+        assert!(editor.pending_reviews.is_empty());
+        assert_eq!(editor.session.focus, None);
+
+        editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "Offline planner",
+            edits: vec![agent::Edit {
+                cut: editor.suggestions[5].cut,
+                reason: "test".into(),
+                warning: Some("seam"),
+            }],
+            note: None,
+        }));
+        assert_eq!(editor.pending_reviews, [5]);
+        assert_eq!(editor.session.focus, Some(5));
+    }
+
+    #[test]
+    fn manual_cut_updates_the_model_even_without_pending_suggestions() {
+        let mut editor = detector_reviews(&[]);
+        let cut = Cut {
+            start: 0.75,
+            end: 1.25,
+        };
+        let edit = editor.feedback_edit(cut, Source::ManualTranscript, None, None);
+        let before = editor.decision_model.score(&edit);
+        editor.manual_cut(cut, Source::ManualTranscript);
+        let after = editor.decision_model.score(&edit);
+        assert!(after > before);
+        assert_eq!(editor.session.focus, None);
+        editor.history(false);
+        assert_eq!(editor.decision_model.score(&edit), before);
+        editor.history(true);
+        assert_eq!(editor.decision_model.score(&edit), after);
     }
 
     #[test]
