@@ -99,6 +99,24 @@
         color: var(--muted);
         margin: 0 0 0.6rem;
       }
+      .paste .clients { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
+      .paste .clients button {
+        border: 1px solid var(--faint);
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 0.85rem;
+        font-weight: 600;
+        padding: 0.35rem 1rem;
+        border-radius: 100px;
+        cursor: pointer;
+      }
+      .paste .clients button[aria-pressed="true"] {
+        background: var(--primary);
+        color: var(--primary-text);
+        border-color: var(--primary);
+      }
+      .cmd-box pre { margin: 0; overflow-x: auto; flex: 1; }
       .cmd-box {
         display: flex;
         align-items: flex-start;
@@ -186,8 +204,12 @@
           </div>
           <div class="paste">
             <p class="paste-label">Paste this into your coding agent</p>
+            <div class="clients">
+              <button type="button" data-client="claude" aria-pressed="true">Claude Code</button>
+              <button type="button" data-client="opencode" aria-pressed="false">OpenCode</button>
+            </div>
             <div class="cmd-box">
-              <code id="mcp-command">claude mcp add --transport http tab-audio https://tab-audio.1155194577.workers.dev/mcp --header "Authorization: Bearer $TAB_AUDIO_API_KEY"</code>
+              <pre><code id="mcp-command">claude mcp add --transport http tab-audio https://tab-audio.1155194577.workers.dev/mcp --header "Authorization: Bearer $TAB_AUDIO_API_KEY"</code></pre>
               <button type="button" id="copy-command" aria-label="Copy command">Copy</button>
             </div>
             <p class="lede" style="margin: 0.6rem 0 0; font-size: 0.9rem;">
@@ -233,11 +255,36 @@
       </footer>
     </div>
     <script>
-      const button = document.getElementById("copy-command");
-      button.addEventListener("click", async () => {
-        await navigator.clipboard.writeText(document.getElementById("mcp-command").textContent);
-        button.textContent = "Copied";
-        setTimeout(() => { button.textContent = "Copy"; }, 2000);
+      const commands = {
+        claude: 'claude mcp add --transport http tab-audio https://tab-audio.1155194577.workers.dev/mcp --header "Authorization: Bearer $TAB_AUDIO_API_KEY"',
+        opencode: JSON.stringify({
+          "$schema": "https://opencode.ai/config.json",
+          "mcp": {
+            "tab-audio": {
+              "type": "remote",
+              "url": "https://tab-audio.1155194577.workers.dev/mcp",
+              "oauth": false,
+              "headers": { "Authorization": "Bearer {env:TAB_AUDIO_API_KEY}" },
+            },
+          },
+        }, null, 2),
+      };
+      const command = document.getElementById("mcp-command");
+      let client = "claude";
+      for (const button of document.querySelectorAll(".clients button")) {
+        button.addEventListener("click", () => {
+          client = button.dataset.client;
+          for (const other of document.querySelectorAll(".clients button")) {
+            other.setAttribute("aria-pressed", String(other === button));
+          }
+          command.textContent = commands[client];
+        });
+      }
+      const copyButton = document.getElementById("copy-command");
+      copyButton.addEventListener("click", async () => {
+        await navigator.clipboard.writeText(commands[client]);
+        copyButton.textContent = "Copied";
+        setTimeout(() => { copyButton.textContent = "Copy"; }, 2000);
       });
     </script>
   </body>
