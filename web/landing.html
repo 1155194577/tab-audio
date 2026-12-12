@@ -324,6 +324,10 @@
               <h3>3 · Decode back</h3>
               <p>The edited token sequence decodes into a fresh WAV you can play and export. The source file is never overwritten, and Crossfade keeps every seam smooth in PCM.</p>
             </div>
+            <div class="card">
+              <h3>4 · Reshape the delivery</h3>
+              <p>What you said and how you said it live in different token layers. Keep the word tokens, swap the acoustic ones, and the same line comes out calmer, warmer, or more excited — tone and emotion are editable too.</p>
+            </div>
           </div>
         </section>
 
@@ -456,7 +460,9 @@
       const prompts = [
         "Replace the price 100 HKD into 200 HKD in this speech",
         "Cut every \u201Cum\u201D from this interview, but keep the deliberate pauses",
+        "Make the price sentence sound more excited",
         "Tighten the pauses longer than one second, keeping a quarter second each",
+        "Redo that line in a calm, warm tone",
         "Join intro.wav, interview.wav, and outro.wav in that order",
       ];
       const typewriter = document.getElementById("typewriter");
