@@ -107,6 +107,29 @@
       @media (prefers-reduced-motion: reduce) {
         .prompt-demo .caret { animation: none; }
       }
+      .transcript { font-size: 0.98rem; line-height: 2; }
+      .transcript .ghost { opacity: 0.45; }
+      .transcript .cut { opacity: 0.4; text-decoration: line-through; text-decoration-thickness: 1px; }
+      .transcript .pause { color: var(--muted); font-size: 0.8rem; letter-spacing: 0.05em; }
+      .badge {
+        display: inline-block;
+        margin-top: 1rem;
+        padding: 0.25rem 0.8rem;
+        border-radius: 100px;
+        background: var(--primary-soft);
+        color: var(--primary);
+        font-size: 0.8rem;
+        font-weight: 600;
+      }
+      .prompt-quote {
+        font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        font-size: 0.9rem;
+        background: #1d1b20;
+        color: #e6e0e9;
+        border-radius: 16px;
+        padding: 0.9rem 1.1rem;
+        margin: 0;
+      }
       .section { padding: 2.5rem 0; border-top: 1px solid var(--faint); }
       .section h2 { font-size: 1.4rem; font-weight: 600; margin: 0 0 0.5rem; }
       .section p.lede { font-size: 1rem; margin-bottom: 1.5rem; }
@@ -216,6 +239,7 @@
         <nav>
           <a href="#agent">Agent</a>
           <a href="#tokens">Token space</a>
+          <a href="#example">Example</a>
           <a href="#editor">Editor</a>
           <a href="https://github.com/1155194577/tab-audio">GitHub</a>
           <a href="/">Open editor</a>
@@ -299,6 +323,39 @@
             <div class="card">
               <h3>3 · Decode back</h3>
               <p>The edited token sequence decodes into a fresh WAV you can play and export. The source file is never overwritten, and Crossfade keeps every seam smooth in PCM.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="example">
+          <h2>One prompt, one WAV</h2>
+          <p class="lede">
+            Here is the whole loop on a 28-second recording: the agent reads the transcript, you
+            ask for a cut in plain words, and the tokens do the rest.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Before edit</h3>
+              <p class="transcript">
+                “Okay <span class="ghost">um</span> so the launch is on Friday
+                <span class="pause">[2.1&nbsp;s pause]</span> and the price is 100 HKD
+                <span class="ghost">um</span> as we said.”
+              </p>
+              <span class="badge">0:27.9 · 2 fillers · 1 long pause</span>
+            </div>
+            <div class="card">
+              <h3>Your prompt</h3>
+              <p class="prompt-quote">"Cut every 'um' and tighten the pauses. Keep the price sentence."</p>
+              <span class="badge">Agent proposes 3 word cuts</span>
+            </div>
+            <div class="card">
+              <h3>After edit</h3>
+              <p class="transcript">
+                “Okay <span class="cut">um</span> so the launch is on Friday
+                <span class="cut pause">[2.1&nbsp;s pause → 0.25&nbsp;s]</span> and the price is 100 HKD
+                <span class="cut">um</span> as we said.”
+              </p>
+              <span class="badge">0:24.1 · 3 cuts applied · new WAV, original untouched</span>
             </div>
           </div>
         </section>
