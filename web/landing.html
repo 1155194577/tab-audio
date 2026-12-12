@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <meta name="description" content="Tab Audio is a native Rust audio editor with Tab → Tab → Tab cuts and an MCP voice service that gives your coding agent a pair of ears and hands.">
+    <title>Tab Audio — give your agent a pair of ears and hands</title>
+    <style>
+      :root {
+        color-scheme: dark light;
+        --bg: #fdf8fd;
+        --paper: #ffffff;
+        --text: #1d1b20;
+        --muted: #49454f;
+        --faint: #ded8e3;
+        --primary: #65558f;
+        --primary-text: #ffffff;
+        --primary-soft: #ece6f5;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141218;
+          --paper: #211f26;
+          --text: #e6e0e9;
+          --muted: #cac4d0;
+          --faint: #49454f;
+          --primary: #d0bcff;
+          --primary-text: #381e72;
+          --primary-soft: #383043;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Roboto Variable", Roboto, "Helvetica Neue", Arial, sans-serif;
+        line-height: 1.6;
+      }
+      .wrap { max-width: 60rem; margin: 0 auto; padding: 0 1.5rem; }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 1.25rem 0;
+      }
+      .brand { font-weight: 700; font-size: 1.1rem; letter-spacing: 0.01em; color: var(--text); text-decoration: none; }
+      nav a { color: var(--muted); text-decoration: none; margin-left: 1.25rem; font-weight: 600; font-size: 0.95rem; }
+      nav a:hover { color: var(--text); }
+      .hero { padding: 4.5rem 0 3.5rem; }
+      .overline {
+        display: inline-block;
+        font-size: 0.72rem;
+        letter-spacing: 0.1em;
+        font-weight: 700;
+        text-transform: uppercase;
+        color: var(--primary);
+        margin: 0 0 1rem;
+      }
+      h1 { font-size: clamp(2.4rem, 6vw, 3.7rem); line-height: 1.05; font-weight: 500; margin: 0 0 1.25rem; max-width: 46rem; }
+      .lede { font-size: 1.15rem; color: var(--muted); max-width: 40rem; margin: 0 0 2rem; }
+      .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+      .button {
+        display: inline-block;
+        padding: 0.7rem 1.6rem;
+        border-radius: 100px;
+        background: var(--primary);
+        color: var(--primary-text);
+        font-weight: 600;
+        text-decoration: none;
+        letter-spacing: 0.01em;
+      }
+      .button:hover { filter: brightness(1.08); }
+      .button.ghost { background: transparent; color: var(--primary); border: 1px solid var(--faint); }
+      .section { padding: 2.5rem 0; border-top: 1px solid var(--faint); }
+      .section h2 { font-size: 1.4rem; font-weight: 600; margin: 0 0 0.5rem; }
+      .section p.lede { font-size: 1rem; margin-bottom: 1.5rem; }
+      .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
+      .card {
+        background: var(--paper);
+        border: 1px solid var(--faint);
+        border-radius: 24px;
+        padding: 1.5rem;
+      }
+      .card h3 { font-size: 1.05rem; font-weight: 600; margin: 0 0 0.4rem; }
+      .card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+      .keys { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.85rem; }
+      footer { padding: 2.5rem 0 3rem; color: var(--muted); font-size: 0.9rem; border-top: 1px solid var(--faint); }
+      footer a { color: var(--primary); text-decoration: none; }
+      footer a:hover { text-decoration: underline; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="/">Tab Audio</a>
+        <nav>
+          <a href="#agent">Agent</a>
+          <a href="#editor">Editor</a>
+          <a href="https://github.com/1155194577/tab-audio">GitHub</a>
+          <a href="/">Open editor</a>
+        </nav>
+      </header>
+
+      <main>
+        <section class="hero">
+          <p class="overline">Tab → Tab → Tab</p>
+          <h1>Give your agent a pair of ears and hands.</h1>
+          <p class="lede">
+            Tab Audio is a native Rust audio editor built around the Tab → Tab → Tab workflow:
+            read the transcript, review ghost edits, and hear the join every time you accept a cut.
+            Its MCP voice service lets your coding agent upload audio, read the transcript, and cut
+            it — the original WAV never changes.
+          </p>
+          <div class="actions">
+            <a class="button" href="/">Open the editor</a>
+            <a class="button ghost" href="#agent">Connect your agent</a>
+          </div>
+        </section>
+
+        <section class="section" id="agent">
+          <h2>Your agent hears the audio, then edits it</h2>
+          <p class="lede">
+            Point any MCP client at the Tab Audio endpoint with an API key from the account menu.
+            Upload up to four WAVs, get a transcript with stable word IDs and candidate pauses,
+            then cut words or time ranges and save the rendered WAV. Discovery, polling, transcript
+            reads, and cut suggestions are free.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Ears: upload and transcribe</h3>
+              <p><code>upload_audio_batch</code>, <code>get_job_status</code>, and <code>get_transcript</code> return word-level IDs, alignment, confidence, and candidate pauses.</p>
+            </div>
+            <div class="card">
+              <h3>Hands: cut and render</h3>
+              <p><code>propose_cuts</code> suggests fillers and long gaps. <code>cut_words</code>, <code>cut_audio</code>, and <code>merge_audio</code> render a new WAV — sources stay untouched.</p>
+            </div>
+            <div class="card">
+              <h3>Prompts for common cuts</h3>
+              <p>“Find every ‘um’ in this interview”, “Show gaps longer than one second”, “Join intro, interview, and outro in that order.”</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="editor">
+          <h2>The editor is Tab, Tab, Tab</h2>
+          <p class="lede">
+            The bundled diary opens in the browser or on desktop with no account, no network, and no
+            model download. Each Tab applies the current suggestion, selects the next one, and plays
+            a one-second pre-roll so you hear the join before moving on.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Ghost edits</h3>
+              <p>Fillers and retakes show as ghost text in the transcript. Tab applies the cut, Esc skips it, Shift+Tab steps back.</p>
+            </div>
+            <div class="card">
+              <h3>Never lose the original</h3>
+              <p>Playback and export render from the untouched source WAV. Undo restores cut words, and Crossfade keeps every seam smooth.</p>
+            </div>
+            <div class="card">
+              <h3>Works offline</h3>
+              <p>The native Rust audio engine runs locally on desktop; the browser edition keeps audio processing on your device.</p>
+            </div>
+          </div>
+          <div class="actions">
+            <a class="button" href="/">Open the editor</a>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <p>
+          Tab Audio is open source on
+          <a href="https://github.com/1155194577/tab-audio">GitHub</a>.
+          The keys <span class="keys">Tab / Esc / Space</span> do most of the work — press Tab three
+          times to hear it.
+        </p>
+      </footer>
+    </div>
+  </body>
+</html>
