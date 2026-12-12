@@ -48,6 +48,11 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/") {
+      const editorParams = ["billing", "code", "state", "error", "error_description", "iss"];
+      const target = editorParams.some(key => url.searchParams.has(key)) ? "/" : "/landing.html";
+      return env.ASSETS.fetch(new URL(target, url.origin));
+    }
     if (path === "/mcp" || path.startsWith("/api/voice/download/")) {
       try {
         return await (path === "/mcp" ? handleMcp(request, env, url.origin) :
