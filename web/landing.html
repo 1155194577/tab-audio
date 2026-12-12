@@ -40,11 +40,18 @@
       }
       .wrap { max-width: 60rem; margin: 0 auto; padding: 0 1.5rem; }
       header {
+        position: sticky;
+        top: 0;
+        z-index: 10;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 1rem;
-        padding: 1.25rem 0;
+        padding: 1rem 0;
+        background: color-mix(in srgb, var(--bg) 86%, transparent);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--faint);
       }
       .brand { font-weight: 700; font-size: 1.1rem; letter-spacing: 0.01em; color: var(--text); text-decoration: none; }
       nav a { color: var(--muted); text-decoration: none; margin-left: 1.25rem; font-weight: 600; font-size: 0.95rem; }
@@ -173,9 +180,33 @@
         cursor: pointer;
       }
       .cmd-box button:hover { background: #383043; }
-      footer { padding: 2.5rem 0 3rem; color: var(--muted); font-size: 0.9rem; border-top: 1px solid var(--faint); }
-      footer a { color: var(--primary); text-decoration: none; }
-      footer a:hover { text-decoration: underline; }
+      footer { border-top: 1px solid var(--faint); margin-top: 2.5rem; }
+      .footer-grid {
+        display: grid;
+        grid-template-columns: 2fr 1fr 1fr;
+        gap: 2rem;
+        padding: 2.5rem 0 2rem;
+      }
+      .footer-grid .brand { display: inline-block; margin-bottom: 0.5rem; }
+      .footer-grid p { margin: 0; color: var(--muted); font-size: 0.9rem; max-width: 22rem; }
+      .footer-grid h3 { font-size: 0.78rem; letter-spacing: 0.08em; font-weight: 700; text-transform: uppercase; color: var(--muted); margin: 0 0 0.75rem; }
+      .footer-grid ul { list-style: none; margin: 0; padding: 0; }
+      .footer-grid li { margin-bottom: 0.5rem; }
+      .footer-grid li a { color: var(--text); text-decoration: none; font-size: 0.92rem; }
+      .footer-grid li a:hover { color: var(--primary); text-decoration: underline; }
+      .footer-bottom {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 1.25rem 0 2.5rem;
+        border-top: 1px solid var(--faint);
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+      @media (max-width: 40rem) {
+        .footer-grid { grid-template-columns: 1fr; gap: 1.5rem; }
+      }
     </style>
   </head>
   <body>
@@ -300,12 +331,37 @@
       </main>
 
       <footer>
-        <p>
-          Tab Audio is open source on
-          <a href="https://github.com/1155194577/tab-audio">GitHub</a>.
-          The keys <span class="keys">Tab / Esc / Space</span> do most of the work — press Tab three
-          times to hear it.
-        </p>
+        <div class="footer-grid">
+            <div>
+              <a class="brand" href="/">Tab Audio</a>
+              <p>
+                A native Rust audio editor for the Tab → Tab → Tab workflow. Your audio becomes
+                speech tokens you can cut, move, and infill — and the original WAV never changes.
+              </p>
+            </div>
+            <div>
+              <h3>Product</h3>
+              <ul>
+                <li><a href="/">Open the editor</a></li>
+                <li><a href="#tokens">Token space</a></li>
+                <li><a href="#agent">Connect your agent</a></li>
+                <li><a href="#editor">The Tab workflow</a></li>
+              </ul>
+            </div>
+            <div>
+              <h3>Resources</h3>
+              <ul>
+                <li><a href="https://github.com/1155194577/tab-audio">GitHub repository</a></li>
+                <li><a href="https://github.com/1155194577/tab-audio#readme">Documentation</a></li>
+                <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/codec-comparison.md">Codec comparison</a></li>
+                <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/edit-feedback.md">Edit feedback</a></li>
+              </ul>
+            </div>
+          </div>
+          <div class="footer-bottom">
+            <span>© 2026 Tab Audio. Open source under the repository license.</span>
+            <span>Press <span class="keys">Tab</span> three times to hear it.</span>
+          </div>
       </footer>
     </div>
     <script>
