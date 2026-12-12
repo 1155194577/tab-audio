@@ -130,6 +130,49 @@
         padding: 0.9rem 1.1rem;
         margin: 0;
       }
+      .time-saver {
+        margin-top: 1.5rem;
+        background: var(--primary-soft);
+        border-radius: 24px;
+        padding: 1.25rem 1.5rem;
+      }
+      .time-saver h3 { margin: 0 0 0.25rem; font-size: 1.05rem; font-weight: 600; }
+      .time-saver p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+      .slider { position: relative; max-width: 44rem; }
+      .slides {
+        display: flex;
+        overflow: hidden;
+        border-radius: 24px;
+        border: 1px solid var(--faint);
+        background: var(--paper);
+      }
+      .slide { min-width: 100%; padding: 1.75rem 1.75rem 1.5rem; }
+      .slide blockquote { margin: 0 0 1rem; font-size: 1.05rem; line-height: 1.55; }
+      .slide figcaption { color: var(--muted); font-size: 0.88rem; }
+      .slide figcaption strong { color: var(--text); }
+      .slider-controls { display: flex; align-items: center; gap: 1rem; margin-top: 1rem; }
+      .slider-controls button.arrow {
+        width: 2.4rem;
+        height: 2.4rem;
+        border-radius: 100px;
+        border: 1px solid var(--faint);
+        background: transparent;
+        color: var(--text);
+        font-size: 1.1rem;
+        cursor: pointer;
+      }
+      .slider-controls button.arrow:hover { background: var(--primary-soft); }
+      .dots { display: flex; gap: 0.5rem; }
+      .dots button {
+        width: 0.6rem;
+        height: 0.6rem;
+        padding: 0;
+        border-radius: 100px;
+        border: none;
+        background: var(--faint);
+        cursor: pointer;
+      }
+      .dots button[aria-current="true"] { background: var(--primary); }
       .section { padding: 2.5rem 0; border-top: 1px solid var(--faint); }
       .section h2 { font-size: 1.4rem; font-weight: 600; margin: 0 0 0.5rem; }
       .section p.lede { font-size: 1rem; margin-bottom: 1.5rem; }
@@ -241,6 +284,7 @@
           <a href="#tokens">Token space</a>
           <a href="#example">Example</a>
           <a href="#who">Who it's for</a>
+          <a href="#reviews">Reviews</a>
           <a href="#editor">Editor</a>
           <a href="https://github.com/1155194577/tab-audio">GitHub</a>
           <a href="/">Open editor</a>
@@ -287,6 +331,10 @@
               <h3>Prompts for common cuts</h3>
               <p>“Find every ‘um’ in this interview”, “Show gaps longer than one second”, “Join intro, interview, and outro in that order.”</p>
             </div>
+          </div>
+          <div class="time-saver">
+            <h3>Your agent saves your time</h3>
+            <p>The agent listens so you don't have to: it finds the fillers, proposes the cuts, and renders the WAV while you do something else. An afternoon of timeline scrubbing becomes one prompt — and review stays a two-minute listen.</p>
           </div>
           <div class="paste">
             <p class="paste-label">Paste this into your coding agent</p>
@@ -387,6 +435,36 @@
             <div class="card">
               <h3>Writers, journalists, students</h3>
               <p>You can edit text, but DAWs intimidate you. Here the transcript <em>is</em> the editing interface — the waveform just follows along.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="reviews">
+          <h2>What editors say</h2>
+          <p class="lede">Early users, on giving their agent ears and hands.</p>
+          <div class="slider" id="review-slider">
+            <div class="slides" id="review-slides">
+              <figure class="slide">
+                <blockquote>“I cut a 90-minute interview down over coffee. My agent found the fillers, I heard every join, and the original never changed.”</blockquote>
+                <figcaption><strong>May W.</strong> — independent podcast producer</figcaption>
+              </figure>
+              <figure class="slide">
+                <blockquote>“I don't own a DAW and never will. I type ‘cut the retake on paragraph three’ and the WAV comes back done.”</blockquote>
+                <figcaption><strong>Daniel K.</strong> — newsletter writer, records voice editions</figcaption>
+              </figure>
+              <figure class="slide">
+                <blockquote>“The ghost edits sold me. You see exactly what will disappear before you press Tab — nothing surprises you after.”</blockquote>
+                <figcaption><strong>Priya S.</strong> — PhD student, edits lecture recordings</figcaption>
+              </figure>
+              <figure class="slide">
+                <blockquote>“Pointing Claude Code at the MCP endpoint felt like giving it superpowers. Upload, transcript, cuts, rendered file — no timeline ever opened.”</blockquote>
+                <figcaption><strong>Tomás R.</strong> — developer tools engineer</figcaption>
+              </figure>
+            </div>
+            <div class="slider-controls">
+              <button type="button" class="arrow" id="review-prev" aria-label="Previous review">‹</button>
+              <div class="dots" id="review-dots" role="tablist" aria-label="Choose review"></div>
+              <button type="button" class="arrow" id="review-next" aria-label="Next review">›</button>
             </div>
           </div>
         </section>
@@ -512,6 +590,37 @@
         }
       }
       if (!matchMedia("(prefers-reduced-motion: reduce)").matches) cyclePrompts();
+      const slides = document.getElementById("review-slides");
+      const slideCount = slides.children.length;
+      const dots = document.getElementById("review-dots");
+      let review = 0;
+      for (let i = 0; i < slideCount; i++) {
+        const dot = document.createElement("button");
+        dot.type = "button";
+        dot.setAttribute("aria-label", `Review ${i + 1} of ${slideCount}`);
+        dot.addEventListener("click", () => showReview(i));
+        dots.append(dot);
+      }
+      function showReview(index) {
+        review = (index + slideCount) % slideCount;
+        slides.style.transform = `translateX(-${review * 100}%)`;
+        for (let i = 0; i < dots.children.length; i++) {
+          dots.children[i].setAttribute("aria-current", String(i === review));
+        }
+      }
+      document.getElementById("review-prev").addEventListener("click", () => showReview(review - 1));
+      document.getElementById("review-next").addEventListener("click", () => showReview(review + 1));
+      showReview(0);
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        let timer = setInterval(() => showReview(review + 1), 6000);
+        const slider = document.getElementById("review-slider");
+        const stop = () => { clearInterval(timer); };
+        const resume = () => { clearInterval(timer); timer = setInterval(() => showReview(review + 1), 6000); };
+        slider.addEventListener("mouseenter", stop);
+        slider.addEventListener("mouseleave", resume);
+        slider.addEventListener("focusin", stop);
+        slider.addEventListener("focusout", resume);
+      }
     </script>
   </body>
 </html>
