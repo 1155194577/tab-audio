@@ -285,6 +285,7 @@
           <a href="#example">Example</a>
           <a href="#who">Who it's for</a>
           <a href="#reviews">Reviews</a>
+          <a href="#privacy">Privacy</a>
           <a href="#editor">Editor</a>
           <a href="https://github.com/1155194577/tab-audio">GitHub</a>
           <a href="/">Open editor</a>
@@ -469,6 +470,33 @@
           </div>
         </section>
 
+        <section class="section" id="privacy">
+          <h2>Our privacy guarantee: your voice is yours</h2>
+          <p class="lede">
+            Recordings of you are the most personal files you own. Tab Audio is built so that what
+            happens to them stays in your hands — here is exactly where your audio goes, and where
+            it never goes.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Processing stays on your side</h3>
+              <p>In the browser, audio processing runs on your device; on desktop, the native Rust engine runs locally. Nothing needs to leave your machine to play, cut, or export.</p>
+            </div>
+            <div class="card">
+              <h3>Agents get words, not audio</h3>
+              <p>When your agent plans edits, it receives the editing goal and scoped transcript words with timestamps — never your audio. Only the voice service you explicitly upload to touches the sound.</p>
+            </div>
+            <div class="card">
+              <h3>Uploaded audio expires in 7 days</h3>
+              <p>Files sent to the MCP voice service live in a private bucket with a seven-day expiry, and rendered WAVs are downloadable through an expiring link only. After that, they're gone.</p>
+            </div>
+            <div class="card">
+              <h3>The original is never touched</h3>
+              <p>Every edit renders a new WAV; the source file is never overwritten. Export refuses to clobber existing files, and cut words come back with Undo.</p>
+            </div>
+          </div>
+        </section>
+
         <section class="section" id="editor">
           <h2>The editor is Tab, Tab, Tab</h2>
           <p class="lede">
@@ -503,6 +531,7 @@
               <p>
                 A native Rust audio editor for the Tab → Tab → Tab workflow. Your audio becomes
                 speech tokens you can cut, move, and infill — and the original WAV never changes.
+                Your voice stays yours: local processing, no agents without your words, uploads gone in seven days.
               </p>
             </div>
             <div>
