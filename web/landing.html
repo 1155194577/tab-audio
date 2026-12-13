@@ -412,6 +412,8 @@
             read the transcript, review ghost edits, and hear the join every time you accept a cut.
             Upload your audio, and it is mapped into a discrete token space where every cut, move,
             and infill happens right on the speech tokens — the original WAV never changes.
+            The browser editor runs the Crossfade (PCM) engine; the model codecs (Mimi,
+            SpeechTokenizer) run in the desktop app.
             A one-person media company: the studio, the engineer, and the edit desk, all in one app.
           </p>
           <div class="actions">
@@ -482,12 +484,13 @@
             Upload your audio and Tab Audio maps it into a discrete token space — the same trick
             behind modern speech models. From there, editing is no longer splicing waveforms: every
             word you said is a run of speech tokens you can cut, move, and infill, and the result
-            decodes straight back into a WAV.
+            decodes straight back into a WAV. Token codecs are available in the desktop app; the
+            browser editor edits with Crossfade.
           </p>
           <div class="cards">
             <div class="card">
               <h3>1 · Map</h3>
-              <p>Choose a codec — Mimi (80&nbsp;ms frames) or SpeechTokenizer (20&nbsp;ms frames), eight codebooks each. Your audio is encoded into a sequence of discrete speech tokens.</p>
+              <p>Choose a codec in the desktop app — Mimi (80&nbsp;ms frames) or SpeechTokenizer (20&nbsp;ms frames), eight codebooks each. Your audio is encoded into a sequence of discrete speech tokens.</p>
             </div>
             <div class="card">
               <h3>2 · Edit in token space</h3>
@@ -499,7 +502,7 @@
             </div>
             <div class="card">
               <h3>4 · Reshape the delivery</h3>
-              <p>What you said and how you said it live in different token layers. Keep the word tokens, swap the acoustic ones, and the same line comes out calmer, warmer, or more excited — tone and emotion are editable too.</p>
+              <p>What you said and how you said it live in different token layers. Swapping the acoustic tokens while keeping the word tokens is an active offline experiment in the repository, not an editor control yet.</p>
             </div>
           </div>
         </section>
@@ -572,7 +575,7 @@
             </div>
             <div class="card">
               <h3>The edit desk</h3>
-              <p>Cut, move, and infill speech right in the token space, and retune tone and emotion without re-recording. Every edit is provable, and the master stays pristine.</p>
+              <p>Cut, move, and infill speech right in the token space. Every edit is provable, and the master stays pristine.</p>
             </div>
             <div class="card">
               <h3>The repurposing team</h3>
@@ -607,7 +610,7 @@
             </div>
             <div class="card">
               <h3>One source, every medium</h3>
-              <p>Because audio, video, and deck all derive from one edited voice track, a change upstream — a re-cut line, a new tone — flows into every deliverable.</p>
+              <p>Because audio, video, and deck all derive from one edited voice track, a change upstream — a re-cut line, a new take — flows into every deliverable.</p>
             </div>
           </div>
         </section>
@@ -643,8 +646,8 @@
         </section>
 
         <section class="section" id="reviews">
-          <h2>What editors say</h2>
-          <p class="lede">Early users, on giving their agent ears and hands.</p>
+          <h2>What editing with an agent feels like</h2>
+          <p class="lede">Illustrative examples of the workflow, not real testimonials.</p>
           <div class="slider" id="review-slider">
             <div class="slides" id="review-slides">
               <figure class="slide">
@@ -830,9 +833,8 @@
       const prompts = [
         "Replace the price 100 HKD into 200 HKD in this speech",
         "Cut every \u201Cum\u201D from this interview, but keep the deliberate pauses",
-        "Make the price sentence sound more excited",
+        "Cut the retake in the second paragraph",
         "Tighten the pauses longer than one second, keeping a quarter second each",
-        "Redo that line in a calm, warm tone",
         "Join intro.wav, interview.wav, and outro.wav in that order",
       ];
       const typewriter = document.getElementById("typewriter");
