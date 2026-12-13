@@ -36,21 +36,62 @@ export function alignTranscript(result, duration, glossary) {
   };
 }
 
-const fillers = new Set(["um", "umm", "uh", "uhh", "erm"]);
+const fillers = new Set(["um", "umm", "uh", "uhh", "erm", "er", "err", "hmm", "hm"]);
+
+const token = text => text.toLowerCase().replace(/[^a-z]/g, "");
+const endsSentence = text => /[.!?]$/.test(text.trim());
 
 export function proposeCuts(transcript, kinds, pauseSeconds, keepSeconds, protectedIDs) {
   const protectedWords = new Set(protectedIDs);
   if (protectedIDs.some(id => !transcript.words[id - 1])) throw new VoiceError("Unknown protected word ID.");
   const edits = [];
-  if (kinds.includes("fillers")) {
-    for (const word of transcript.words) {
-      if (!protectedWords.has(word.id) && fillers.has(word.text.toLowerCase().replace(/[^a-z]/g, ""))) {
-        edits.push({ first_word_id: word.id, last_word_id: word.id, start: word.start, end: word.end,
-          reason: `Possible filler: ${word.text}`, confidence: word.confidence });
+  const words = transcript.words;
+  const tokens = words.map(word => token(word.text));
+  const wantFillers = kinds.includes("fillers");
+  const wantRetakes = kinds.includes("retakes");
+  let i = 0;
+  while (i < words.length) {
+    let retake = 0;
+    if (wantFillers || wantRetakes) {
+      for (let n = 5; n >= 2; n--) {
+        if (i + 2 * n <= words.length
+          && tokens.slice(i, i + n).join("\u0000") === tokens.slice(i + n, i + 2 * n).join("\u0000")
+          && words[i + n].start - words[i + n - 1].end <= 1.5) {
+          retake = n;
+          break;
+        }
       }
     }
+    let filler = 0;
+    if (!retake && wantFillers && !protectedWords.has(words[i].id)) {
+      if (fillers.has(tokens[i])) filler = 1;
+      else if (tokens[i] === "you" && tokens[i + 1] === "know" && words[i + 1]?.text.endsWith(",")
+        && (i === 0 || endsSentence(words[i - 1].text))) filler = 2;
+      else if (tokens[i] === "like" && words[i].text.endsWith(",")
+        && (i === 0 || endsSentence(words[i - 1].text) || words[i - 1].text.endsWith(","))) filler = 1;
+    }
+    if (retake) {
+      if (wantRetakes) {
+        edits.push({
+          first_word_id: words[i].id, last_word_id: words[i + retake - 1].id,
+          start: words[i].start, end: words[i + retake].start,
+          reason: `Possible retake: repeated ${JSON.stringify(tokens.slice(i, i + retake).join(" "))}; keeps the second attempt.`,
+        });
+      }
+      i += retake;
+    } else if (filler) {
+      edits.push({
+        first_word_id: words[i].id, last_word_id: words[i + filler - 1].id,
+        start: words[i].start, end: words[i + filler - 1].end,
+        reason: `Possible filler: ${words.slice(i, i + filler).map(word => word.text).join(" ")}`,
+        confidence: words[i].confidence,
+      });
+      i += filler;
+    } else {
+      i += 1;
+    }
   }
-  if (kinds.includes("pauses") && transcript.words.length) {
+  if (kinds.includes("pauses") && words.length) {
     for (const pause of transcript.pauses) {
       if (pause.end - pause.start < pauseSeconds) continue;
       edits.push({ start: pause.start + keepSeconds / 2, end: pause.end - keepSeconds / 2,

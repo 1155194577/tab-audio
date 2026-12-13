@@ -36,8 +36,8 @@ const tools = [
     audio_id, after_word_id: integer(0, 10_000, "Zero for the first page; otherwise pass next_after_word_id."),
     limit: integer(1, 200, "Maximum words on this page, default 100."),
   }, ["audio_id"]), true),
-  tool("propose_cuts", "Suggest cuts for recognized fillers or long gaps between aligned words without editing the audio. Review reasons, word IDs, and source seconds. Detected fillers are English hesitation sounds; not all are transcribed.", object({
-    audio_id, kinds: array(string(7, "Use fillers, pauses, or both.", { enum: ["fillers", "pauses"] }), 1, 2),
+  tool("propose_cuts", "Suggest cuts for recognized fillers, repeated retakes, or long gaps between aligned words without editing the audio. Retake proposals remove the first attempt and keep the clean restart. Review reasons, word IDs, and source seconds. Detected fillers are English hesitation sounds; not all are transcribed.", object({
+    audio_id, kinds: array(string(8, "Use fillers, retakes, pauses, or a combination.", { enum: ["fillers", "retakes", "pauses"] }), 1, 3),
     pause_seconds: seconds(0.25, 120, "Minimum original gap in seconds, default 0.75."),
     keep_seconds: seconds(0, 119, "Gap duration to retain in seconds, split evenly around the cut; default 0.25."),
     protect_word_ids: array(wordID, 0, 200), offset,
