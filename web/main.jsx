@@ -122,7 +122,7 @@ function App({ engine, initial, initialTransport, startupError }) {
     : needsSave ? "dirty"
     : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
   const account = useAccount(() => confirmAccountNavigation(saveState, window.confirm.bind(window)), !desktop);
-  const logRequest = desktop ? null : account.user ? accountFetch : workspaceFetch;
+  const logRequest = desktop || !account.authResolved ? null : account.user ? accountFetch : workspaceFetch;
   const sourceLog = useRef(null);
   if (!sourceLog.current || sourceLog.current.revision !== session?.sourceRevision) {
     sourceLog.current = { revision: session?.sourceRevision, id: flowId(), plans: new Map(), last: null };
@@ -484,7 +484,7 @@ function App({ engine, initial, initialTransport, startupError }) {
       <Container maxWidth={false} component="main" tabIndex={-1} ref={workspace} aria-label="Editing workspace"
         sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 3, md: 4 }, outline: "none" }}>
         {!desktop && !account.user && account.error && <Alert severity="warning" sx={{ mb: 2 }}>{account.error}</Alert>}
-        {!desktop && session && <EditLogExport log={editLog} request={logRequest} scope={account.user ? "your signed-in account" : "this browser"} />}
+        {logRequest && session && <EditLogExport log={editLog} request={logRequest} scope={account.user ? "your signed-in account" : "this browser"} />}
         {startupError && <Alert severity="error">Could not start Tab Audio: {startupError}</Alert>}
         {!startupError && !session && <Stack role="status" direction="row" spacing={2} sx={{ alignItems: "center" }}>
           <CircularProgress size={20} /><Typography>Loading Tab Audio…</Typography>
