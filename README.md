@@ -162,7 +162,7 @@ The transcript's word timings drive a deterministic video render — word-synced
 cargo run --locked -- video interview.wav interview.json interview-pitch.mp4
 ```
 
-Scenes are planned automatically from pauses of 0.4 s or longer; pass a JSON array of `{"start":..,"end":..}` ranges as a fourth argument to set them by hand. Captions need a bold sans font; the render looks for DejaVu Sans Bold and common macOS fonts, or set `TAB_AUDIO_FONT`. Set `FFMPEG_BIN` if `ffmpeg` is not on `PATH`. See `docs/voice-to-video.md` for the design.
+Scenes are planned automatically from pauses of 0.4 s or longer; pass a JSON array of `{"start":..,"end":..}` ranges as a fourth argument to set them by hand. A scene may carry `"background": "frames/f%03d.ppm"` (binary P6 PPM frames, any size, cover-cropped to the output, `"background_fps"` defaults to 30) — render scene visuals with any tool, such as an agent-adapted style from [cpp-3d-styles](https://github.com/petergpt/cpp-3d-styles), and the captions and token timeline composite over them. Captions need a bold sans font; the render looks for DejaVu Sans Bold and common macOS fonts, or set `TAB_AUDIO_FONT`. Set `FFMPEG_BIN` if `ffmpeg` is not on `PATH`. See `docs/voice-to-video.md` for the design.
 
 ## Ask the editing agent
 

@@ -13,10 +13,21 @@ pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
 pub const FPS: u32 = 30;
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Scene {
     pub start: f64,
     pub end: f64,
+    /// Optional printf-style pattern of P6 PPM background frames, such as
+    /// `out/f%03d.ppm`, cover-cropped to the output size.
+    #[serde(default)]
+    pub background: Option<String>,
+    /// Frame rate of the background sequence; output frames sample it by time.
+    #[serde(default = "default_background_fps")]
+    pub background_fps: f64,
+}
+
+fn default_background_fps() -> f64 {
+    30.0
 }
 
 /// Split words into scenes on pauses of at least `gap` seconds, covering the
@@ -29,6 +40,8 @@ pub fn plan_scenes(words: &[Word], duration: f64, gap: f64) -> Vec<Scene> {
             scenes.push(Scene {
                 start,
                 end: pair[0].end.min(duration),
+                background: None,
+                background_fps: 30.0,
             });
             start = pair[1].start;
         }
@@ -36,6 +49,8 @@ pub fn plan_scenes(words: &[Word], duration: f64, gap: f64) -> Vec<Scene> {
     scenes.push(Scene {
         start,
         end: duration,
+        background: None,
+        background_fps: 30.0,
     });
     scenes
 }
@@ -172,9 +187,25 @@ pub fn render(wav: &Path, words: &[Word], scenes: &[Scene], output: &Path) -> cr
     let mut stdin = child.stdin.take().ok_or("cannot pipe frames to ffmpeg")?;
 
     let mut frame = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+    let mut cache: Option<(u64, Vec<u8>)> = None;
     for f in 0..frames {
         let t = f as f64 / FPS as f64;
-        paint_frame(&mut frame, words, scenes, duration, t);
+        let scene = scenes.partition_point(|s| s.start <= t).saturating_sub(1);
+        let background = match scenes.get(scene).and_then(|s| s.background.as_deref()) {
+            Some(pattern) => {
+                let index = background_index(&scenes[scene], t);
+                Some(load_background(pattern, index, &mut cache)?)
+            }
+            None => None,
+        };
+        paint_frame(
+            &mut frame,
+            words,
+            scenes,
+            duration,
+            t,
+            background.as_deref(),
+        );
         stdin.write_all(&frame)?;
     }
     drop(stdin);
@@ -183,6 +214,119 @@ pub fn render(wav: &Path, words: &[Word], scenes: &[Scene], output: &Path) -> cr
         return Err(format!("ffmpeg failed with status {result}").into());
     }
     Ok(())
+}
+
+fn background_index(scene: &Scene, t: f64) -> u64 {
+    let local = (t - scene.start).max(0.0);
+    (local * scene.background_fps).floor() as u64
+}
+
+/// Load background frame `index` of a P6 PPM pattern, cover-cropped to the
+/// output size. Missing high indices fall back to the last existing frame.
+fn load_background(
+    pattern: &str,
+    index: u64,
+    cache: &mut Option<(u64, Vec<u8>)>,
+) -> crate::AnyResult<Vec<u8>> {
+    if let Some((cached, data)) = cache {
+        if *cached == index {
+            return Ok(data.clone());
+        }
+    }
+    let mut index = index;
+    let path = loop {
+        let path = std::path::PathBuf::from(pattern.replace("%03d", &format!("{index:03}")));
+        if path.is_file() {
+            break path;
+        }
+        if index == 0 {
+            return Err(format!("no background frame found for pattern {pattern}").into());
+        }
+        index -= 1;
+    };
+    let (width, height, data) = read_ppm(&path)?;
+    let cropped = cover_crop(width, height, &data);
+    *cache = Some((index, cropped.clone()));
+    Ok(cropped)
+}
+
+/// Parse a binary P6 PPM into (width, height, RGB bytes).
+fn read_ppm(path: &Path) -> crate::AnyResult<(u32, u32, Vec<u8>)> {
+    let data = std::fs::read(path)?;
+    let err = || format!("{} is not a binary P6 PPM", path.display());
+    if data.len() < 2 || &data[..2] != b"P6" {
+        return Err(err().into());
+    }
+    let mut fields = [0u32; 3];
+    let mut field = 0;
+    let mut pos = 2;
+    while field < 3 {
+        while pos < data.len() && (data[pos] as char).is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos < data.len() && data[pos] == b'#' {
+            while pos < data.len() && data[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        let start = pos;
+        while pos < data.len() && data[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if start == pos {
+            return Err(err().into());
+        }
+        fields[field] = std::str::from_utf8(&data[start..pos])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(err)?;
+        field += 1;
+    }
+    if pos >= data.len() || data[pos] != b'\n' {
+        return Err(err().into());
+    }
+    pos += 1;
+    let (width, height, maxval) = (fields[0], fields[1], fields[2]);
+    if width == 0 || height == 0 || maxval == 0 || maxval > 255 {
+        return Err(err().into());
+    }
+    let pixels = width as usize * height as usize * 3;
+    if data.len() < pos + pixels {
+        return Err(err().into());
+    }
+    let mut rgb = data[pos..pos + pixels].to_vec();
+    if maxval != 255 {
+        for byte in &mut rgb {
+            *byte = (*byte as u32 * 255 / maxval) as u8;
+        }
+    }
+    Ok((width, height, rgb))
+}
+
+/// Scale an image to cover the output size, keeping aspect, and center-crop.
+fn cover_crop(width: u32, height: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+    if width == 0 || height == 0 {
+        return out;
+    }
+    let scale = (WIDTH as f64 / width as f64).max(HEIGHT as f64 / height as f64);
+    let shown_w = (width as f64 * scale) as u32;
+    let shown_h = (height as f64 * scale) as u32;
+    let off_x = shown_w.saturating_sub(WIDTH) / 2;
+    let off_y = shown_h.saturating_sub(HEIGHT) / 2;
+    for y in 0..HEIGHT {
+        let sy = (y + off_y.min(shown_h.saturating_sub(1))) as f64 / scale;
+        let sy = (sy as u32).min(height - 1) as usize;
+        for x in 0..WIDTH {
+            let sx = (x + off_x.min(shown_w.saturating_sub(1))) as f64 / scale;
+            let sx = (sx as u32).min(width - 1) as usize;
+            let src = (sy * width as usize + sx) * 3;
+            let dst = ((y * WIDTH + x) * 3) as usize;
+            out[dst..dst + 3].copy_from_slice(&data[src..src + 3]);
+        }
+    }
+    out
 }
 
 fn active_word(words: &[Word], duration: f64, t: f64) -> usize {
@@ -199,21 +343,35 @@ fn active_word(words: &[Word], duration: f64, t: f64) -> usize {
     current
 }
 
-fn paint_frame(frame: &mut [u8], words: &[Word], scenes: &[Scene], duration: f64, t: f64) {
+fn paint_frame(
+    frame: &mut [u8],
+    words: &[Word],
+    scenes: &[Scene],
+    duration: f64,
+    t: f64,
+    background: Option<&[u8]>,
+) {
     let scene_index = scenes.partition_point(|s| s.start <= t).saturating_sub(1);
-    let palette = &PALETTES[scene_index % PALETTES.len()];
-    for y in 0..HEIGHT {
-        let k = y as f64 / HEIGHT as f64;
-        let (r, g, b) = (
-            lerp(palette.top.0, palette.bottom.0, k),
-            lerp(palette.top.1, palette.bottom.1, k),
-            lerp(palette.top.2, palette.bottom.2, k),
-        );
-        for x in 0..WIDTH {
-            let i = ((y * WIDTH + x) * 3) as usize;
-            frame[i] = r;
-            frame[i + 1] = g;
-            frame[i + 2] = b;
+    match background {
+        Some(pixels) if pixels.len() == (WIDTH * HEIGHT * 3) as usize => {
+            frame.copy_from_slice(pixels);
+        }
+        _ => {
+            let palette = &PALETTES[scene_index % PALETTES.len()];
+            for y in 0..HEIGHT {
+                let k = y as f64 / HEIGHT as f64;
+                let (r, g, b) = (
+                    lerp(palette.top.0, palette.bottom.0, k),
+                    lerp(palette.top.1, palette.bottom.1, k),
+                    lerp(palette.top.2, palette.bottom.2, k),
+                );
+                for x in 0..WIDTH {
+                    let i = ((y * WIDTH + x) * 3) as usize;
+                    frame[i] = r;
+                    frame[i + 1] = g;
+                    frame[i + 2] = b;
+                }
+            }
         }
     }
 
@@ -222,6 +380,16 @@ fn paint_frame(frame: &mut [u8], words: &[Word], scenes: &[Scene], duration: f64
     let scale = (WIDTH as f64 - 2.0 * margin) / duration;
     let band_top = 460.0;
     let band_bottom = 650.0;
+    if background.is_some() {
+        darken_rect(
+            frame,
+            0.0,
+            band_top - 12.0,
+            WIDTH as f64,
+            band_bottom - band_top + 24.0,
+            0.55,
+        );
+    }
     let rows = scenes.len().max(1);
     let row_gap = 6.0;
     let row_height = ((band_bottom - band_top - row_gap * (rows - 1) as f64) / rows as f64)
@@ -276,6 +444,22 @@ fn fill_rect(frame: &mut [u8], x0: f64, y0: f64, width: f64, height: f64, color:
             frame[i] = color.0;
             frame[i + 1] = color.1;
             frame[i + 2] = color.2;
+        }
+    }
+}
+
+fn darken_rect(frame: &mut [u8], x0: f64, y0: f64, width: f64, height: f64, amount: f64) {
+    let x0 = x0.max(0.0);
+    let y0 = y0.max(0.0);
+    let x1 = (x0 + width).min(WIDTH as f64);
+    let y1 = (y0 + height).min(HEIGHT as f64);
+    let keep = 1.0 - amount.clamp(0.0, 1.0);
+    for y in y0 as u32..y1 as u32 {
+        for x in x0 as u32..x1 as u32 {
+            let i = ((y * WIDTH + x) * 3) as usize;
+            frame[i] = (frame[i] as f64 * keep) as u8;
+            frame[i + 1] = (frame[i + 1] as f64 * keep) as u8;
+            frame[i + 2] = (frame[i + 2] as f64 * keep) as u8;
         }
     }
 }
@@ -335,5 +519,43 @@ mod tests {
         assert_eq!(active_word(&words, 2.0, 0.7), 0);
         assert_eq!(active_word(&words, 2.0, 1.2), 1);
         assert_eq!(active_word(&words, 2.0, 1.95), usize::MAX);
+    }
+
+    #[test]
+    fn background_index_advances_with_scene_fps() {
+        let scene = Scene {
+            start: 1.0,
+            end: 3.0,
+            background: Some("out/f%03d.ppm".into()),
+            background_fps: 25.0,
+        };
+        assert_eq!(background_index(&scene, 1.0), 0);
+        assert_eq!(background_index(&scene, 1.5), 12);
+        assert_eq!(background_index(&scene, 0.5), 0);
+    }
+
+    #[test]
+    fn reads_p6_ppm_with_comments_and_scales_maxval() {
+        let dir = std::env::temp_dir().join(format!("tab-audio-ppm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.ppm");
+        std::fs::write(
+            &path,
+            b"P6\n# a comment\n2 2\n200\n\x00\x00\x00\x00\x00\x00\xc8\xc8\xc8\x19\x19\x19",
+        )
+        .unwrap();
+        let (width, height, data) = read_ppm(&path).unwrap();
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(&data[6..9], &[255, 255, 255]);
+        assert_eq!(&data[9..12], &[31, 31, 31]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn cover_crop_fills_output_and_keeps_center() {
+        let data = vec![128u8; 100 * 100 * 3];
+        let out = cover_crop(100, 100, &data);
+        assert_eq!(out.len(), (WIDTH * HEIGHT * 3) as usize);
+        assert!(out.chunks(3).all(|px| px == [128, 128, 128]));
     }
 }
