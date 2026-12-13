@@ -6,6 +6,7 @@ const surfaces = new Set(["audio", "video", "campus"]);
 const kinds = new Set(["input", "output", "edit", "approval", "rejection", "upload", "action"]);
 const identifier = /^[a-z0-9][a-z0-9:._-]{0,127}$/i;
 const maxBytes = 512 * 1024;
+const workspaceHistoryLimit = 1000;
 
 async function ownerFor(request) {
   const workspace = /^Bearer (tv_[0-9a-f]{64})$/.exec(request.headers.get("Authorization") ?? "");
@@ -71,9 +72,17 @@ export async function handleEditLog(request, env, path, readBody) {
     try { event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); }
     catch { return fail("Invalid JSON", 400); }
     if (!valid(event)) return fail("Invalid edit-log event", 400);
-    await env.DB.prepare(`INSERT INTO edit_log (owner, event_id, surface, kind, flow_id, context_id, occurred_at, data)
+    const insert = env.DB.prepare(`INSERT INTO edit_log (owner, event_id, surface, kind, flow_id, context_id, occurred_at, data)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (owner, event_id) DO NOTHING`)
-      .bind(owner, event.id, event.surface, event.kind, event.flowId, event.contextId ?? null, event.at, JSON.stringify(event.data)).run();
+      .bind(owner, event.id, event.surface, event.kind, event.flowId, event.contextId ?? null, event.at, JSON.stringify(event.data));
+    if (owner.startsWith("workspace:")) {
+      const trim = env.DB.prepare(`DELETE FROM edit_log WHERE owner = ? AND sequence < (
+        SELECT sequence FROM edit_log WHERE owner = ? ORDER BY sequence DESC LIMIT 1 OFFSET ?
+      )`).bind(owner, owner, workspaceHistoryLimit - 1);
+      await env.DB.batch([insert, trim]);
+    } else {
+      await insert.run();
+    }
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   } catch {
     return fail("Edit log unavailable", 503);

@@ -8,7 +8,9 @@ import { createEditLog } from "./edit-log.js";
 test("edit-log routes persist linked, idempotent events and export only the requesting workspace", async () => {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(readFileSync(new URL("../migrations/0004_edit_log.sql", import.meta.url), "utf8"));
-  const DB = { prepare: sql => ({ bind: (...params) => ({
+  const DB = { batch: async statements => {
+    for (const statement of statements) await statement.run();
+  }, prepare: sql => ({ bind: (...params) => ({
     run: async () => sqlite.prepare(sql).run(...params),
     all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
   }) }) };
@@ -44,6 +46,17 @@ test("edit-log routes persist linked, idempotent events and export only the requ
   assert.deepEqual(await read("a"), entries);
   assert.deepEqual(await read("b"), [entries[0]]);
   assert.deepEqual(await read("c"), []);
+  const { owner } = sqlite.prepare("SELECT owner FROM edit_log ORDER BY sequence LIMIT 1").get();
+  const seed = sqlite.prepare(`INSERT INTO edit_log (owner,event_id,surface,kind,flow_id,occurred_at,data)
+    VALUES (?, ?, 'audio', 'input', 'seed', ?, 'null')`);
+  for (let i = entries.length; i < 1000; i++) seed.run(owner, `seed-${i}`, at);
+  const latest = { ...entries[0], id: "latest" };
+  assert.equal((await call("/api/edit-log", "POST", "a", latest)).status, 204);
+  const retained = await read("a");
+  assert.equal(retained.length, 1000);
+  assert.equal(retained[0].id, entries[1].id);
+  assert.deepEqual(retained.at(-1), latest);
+  assert.deepEqual(await read("b"), [entries[0]]);
   sqlite.close();
 });
 
