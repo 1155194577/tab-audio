@@ -1,4 +1,6 @@
 import { authenticateMcp } from "./mcp-keys.js";
+import { callCampusTool, campusTools } from "./campus-agents.js";
+import { CampusError } from "./campus-script.js";
 import { callVoiceTool } from "./voice-service.js";
 import { maxBatchBytes, maxFileBytes, maxFiles, maxSeconds, VoiceError } from "./voice-wav.js";
 
@@ -54,6 +56,7 @@ const tools = [
   tool("merge_audio", "Join 2–4 original WAVs in the explicit order given, with brief crossfades. All WAVs must use the same sample rate and channel count; output at most 16 MiB. Charges one credit; returns a temporary download URL.", object({
     audio_ids: array(audio_id, 2, maxFiles),
   }, ["audio_ids"]), false),
+  ...campusTools,
 ];
 
 const prompt = (name, description, args, build) => ({
@@ -77,16 +80,16 @@ function validate(schema, value, path) {
   let valid;
   switch (schema.type) {
     case "object":
-      valid = record(value) && schema.required.every(key => Object.hasOwn(value, key)) &&
-        Object.keys(value).every(key => Object.hasOwn(schema.properties, key));
-      if (valid) for (const [key, item] of Object.entries(value)) validate(schema.properties[key], item, `${path}.${key}`);
+      valid = record(value) && (!schema.properties || (schema.required.every(key => Object.hasOwn(value, key)) &&
+        Object.keys(value).every(key => Object.hasOwn(schema.properties, key))));
+      if (valid && schema.properties) for (const [key, item] of Object.entries(value)) validate(schema.properties[key], item, `${path}.${key}`);
       break;
     case "array":
       valid = Array.isArray(value) && value.length >= schema.minItems && value.length <= schema.maxItems;
       if (valid) value.forEach((item, i) => validate(schema.items, item, `${path}[${i}]`));
       break;
     case "string":
-      valid = typeof value === "string" && value.length >= schema.minLength && value.length <= schema.maxLength &&
+      valid = typeof value === "string" && value.length >= (schema.minLength ?? 0) && value.length <= (schema.maxLength ?? Infinity) &&
         (!schema.pattern || new RegExp(schema.pattern).test(value)) && (!schema.enum || schema.enum.includes(value));
       break;
     default:
@@ -190,10 +193,11 @@ async function dispatch(message, env, account, origin) {
       const args = params.arguments ?? {};
       try {
         validate(definition.inputSchema, args, "arguments");
-        const result = await callVoiceTool(env, account, origin, definition.name, args);
+        const result = campusTools.includes(definition) ? callCampusTool(definition.name, args, origin) :
+          await callVoiceTool(env, account, origin, definition.name, args);
         return success(id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result });
       } catch (error) {
-        const text = error instanceof VoiceError ? error.message : "Voice service unavailable. Try again later.";
+        const text = error instanceof VoiceError || error instanceof CampusError ? error.message : "Voice service unavailable. Try again later.";
         return success(id, { isError: true, content: [{ type: "text", text }] });
       }
     }
