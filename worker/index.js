@@ -3,7 +3,7 @@ import { campusAgentCard, campusMessage } from "./campus-a2a.js";
 import { campusSpeechProvider, validCampusSpeech } from "./campus-tts.js";
 import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
 import { planEdits, plannerInput } from "./planner.js";
-import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
+import { describeUsage, ensureAccount, getAccount, increment, refund } from "./usage.js";
 import { manageKey } from "./mcp-keys.js";
 import { handleMcp } from "./mcp.js";
 import { exportPath, handleEditLog } from "./edit-log.js";
@@ -24,6 +24,9 @@ const json = (body, status = 200, headers) => Response.json(body, { status, head
 const fail = (error, status, headers) => json({ error }, status, headers);
 const maxWebhookBytes = 64 * 1024;
 const maxPlannerBytes = 128 * 1024;
+const maxScoreBytes = 30 * 16_000 * 2 + 4096;
+const maxScoreBatchBytes = 3 * maxScoreBytes + 4096;
+const joinScoreQuestion = "Rate how natural and continuous the audio sounds across the edit from 1 to 5.";
 
 async function readBody(request, maxBytes) {
   if (Number(request.headers.get("Content-Length")) > maxBytes) return null;
@@ -52,6 +55,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/api/score") return scoreAudio(request, env, url);
     if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
     if (path === "/video") return env.ASSETS.fetch(new Request(new URL("/video.html", url), request));
     if (path === "/api/video" || path.startsWith("/api/video/")) return handleVideo(request, env, url, readBody);
@@ -187,3 +191,112 @@ export default {
     }
   },
 };
+
+async function scoreAudio(request, env, url) {
+  if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
+  let upstream;
+  try {
+    upstream = new URL(env.JEV_SCORER_URL);
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(upstream.hostname);
+    if ((upstream.protocol !== "https:" && !(local && upstream.protocol === "http:")) ||
+        upstream.username || upstream.password) throw new Error();
+  } catch {
+    return fail("Jev scoring is not configured.", 503);
+  }
+  const contentType = request.headers.get("Content-Type");
+  const mediaType = contentType?.split(";")[0].trim().toLowerCase();
+  const batch = mediaType === "multipart/form-data";
+  if (!batch && mediaType !== "audio/wav") {
+    return fail("Use audio/wav.", 415);
+  }
+  const question = url.searchParams.get("question");
+  const scale = url.searchParams.get("scale");
+  if (question?.length > 300 || scale?.length > 120) return fail("Score options are too long.", 400);
+  let user;
+  try {
+    user = await authenticate(request);
+    if (!user) return fail("Sign in to score audio.", 401);
+  } catch {
+    return fail("Account service unavailable.", 503);
+  }
+  const wav = await readBody(request, batch ? maxScoreBatchBytes : maxScoreBytes);
+  if (!wav) return fail("WAV exceeds the size limit.", 413);
+  if (!wav.length) return fail("Include a mono 16 kHz PCM16 WAV.", 400);
+  let clips = [wav];
+  let joinIndex = -1;
+  if (batch) {
+    let form;
+    try {
+      form = await new Response(wav, { headers: { "Content-Type": contentType } }).formData();
+    } catch {
+      return fail("Invalid Jev scoring batch.", 400);
+    }
+    const takes = form.getAll("take");
+    const joins = form.getAll("join");
+    clips = [...takes, ...joins];
+    if ((takes.length !== 0 && takes.length !== 2) || joins.length > 1 ||
+        !clips.length || [...form.keys()].length !== clips.length ||
+        clips.some(clip => !(clip instanceof Blob) || clip.type !== "audio/wav" || !clip.size)) {
+      return fail("Invalid Jev scoring batch.", 400);
+    }
+    if (clips.some(clip => clip.size > maxScoreBytes)) return fail("WAV exceeds the size limit.", 413);
+    if (joins.length) joinIndex = takes.length;
+  }
+  let charged;
+  try {
+    const now = new Date();
+    const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
+    charged = await increment(env.DB, account, now, clips.length);
+    if (!charged) {
+      const usage = describeUsage(await getAccount(env.DB, user.sub), now, billingEnabled(env));
+      return json({ ...usage, error: "Monthly allowance reached for planning and Jev scoring." }, 429);
+    }
+  } catch {
+    return fail("Account service unavailable.", 503);
+  }
+  for (const [key, value] of [["question", question], ["scale", scale]]) {
+    if (value !== null) upstream.searchParams.set(key, value);
+  }
+  const headers = { "Content-Type": "audio/wav" };
+  if (env.JEV_SCORER_TOKEN) headers.Authorization = `Bearer ${env.JEV_SCORER_TOKEN}`;
+  const scores = [];
+  for (const [index, clip] of clips.entries()) {
+    if (index === joinIndex) upstream.searchParams.set("question", joinScoreQuestion);
+    const score = await fetchJevScore(upstream, headers, clip);
+    if (score instanceof Response) {
+      const unsent = clips.length - index - 1;
+      if (unsent) {
+        try {
+          await refund(env.DB, charged, unsent);
+        } catch {
+          return fail("Account service unavailable.", 503);
+        }
+      }
+      return score;
+    }
+    scores.push(score);
+  }
+  return json(batch ? { scores } : scores[0]);
+}
+
+async function fetchJevScore(upstream, headers, wav) {
+  try {
+    const response = await fetch(upstream.href, {
+      method: "POST", headers, body: wav, redirect: "manual", signal: AbortSignal.timeout(30_000),
+    });
+    if (response.status === 422) return fail("Jev rejected the audio or score options.", 422);
+    if (!response.ok) return fail("Jev scorer unavailable.", 502);
+    const data = await readBody(response, 4096);
+    if (!data) return fail("Invalid Jev score response.", 502);
+    const { probs, expected, rating } = JSON.parse(new TextDecoder().decode(data));
+    if (!Array.isArray(probs) || probs.length !== 5 ||
+        !probs.every(p => Number.isFinite(p) && p >= 0 && p <= 1) ||
+        Math.abs(probs.reduce((sum, p) => sum + p, 0) - 1) > 1e-5 ||
+        !Number.isFinite(expected) || !Number.isFinite(rating)) {
+      return fail("Invalid Jev score response.", 502);
+    }
+    return { probs, expected, rating };
+  } catch {
+    return fail("Jev scorer unavailable.", 502);
+  }
+}

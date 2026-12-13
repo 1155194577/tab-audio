@@ -6,6 +6,7 @@ use crate::{
     session::{Decision, Session},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Checkpoint {
@@ -29,6 +30,8 @@ fn decode_codec<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Cod
 struct Review {
     suggestion: Suggestion,
     decision: Decision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adjusted_cut: Option<Cut>,
 }
 
 impl Checkpoint {
@@ -37,16 +40,21 @@ impl Checkpoint {
         suggestions: &[Suggestion],
         detector_count: usize,
         codec: Codec,
+        adjusted_cut: impl Fn(usize) -> Option<Cut>,
     ) -> Self {
         let (detector, agent) = session.decisions.split_at(detector_count);
         Self {
             reviews: suggestions[..detector_count]
                 .iter()
                 .zip(detector)
-                .filter(|(_, decision)| **decision != Decision::Pending)
-                .map(|(&suggestion, &decision)| Review {
+                .enumerate()
+                .filter(|(_, (_, decision))| **decision != Decision::Pending)
+                .map(|(index, (&suggestion, &decision))| Review {
                     suggestion,
                     decision,
+                    adjusted_cut: matches!(decision, Decision::Accepted | Decision::AcceptedDraft)
+                        .then(|| adjusted_cut(index))
+                        .flatten(),
                 })
                 .collect(),
             manual: session
@@ -94,11 +102,17 @@ impl Checkpoint {
         session: &mut Session,
         audio: &Audio,
         suggestions: &[Suggestion],
+        adjusted_cuts: &mut BTreeMap<usize, Cut>,
     ) -> Result<Vec<Proposal>, String> {
         if !self
             .manual
             .iter()
             .chain(self.reviews.iter().map(|review| &review.suggestion.cut))
+            .chain(
+                self.reviews
+                    .iter()
+                    .filter_map(|review| review.adjusted_cut.as_ref()),
+            )
             .chain(self.typing.iter().filter_map(|edit| edit.cut.as_ref()))
             .all(|cut| cut.start >= 0.0 && cut.end > cut.start && cut.end.is_finite())
         {
@@ -130,8 +144,13 @@ impl Checkpoint {
             };
             if let Some(index) = suggestions.iter().position(same_suggestion) {
                 session.decisions[index] = review.decision;
+                if let Some(cut) = review.adjusted_cut {
+                    adjusted_cuts.insert(index, cut);
+                }
             } else if review.decision == Decision::Accepted {
-                session.manual.push(suggestion.cut);
+                session
+                    .manual
+                    .push(review.adjusted_cut.unwrap_or(suggestion.cut));
             }
         }
         let next = session.pending_from(0).next();
@@ -384,10 +403,12 @@ mod tests {
         };
         let suggestions = [
             Suggestion {
+                takes: None,
                 kind: Kind::Filler,
                 cut,
             },
             Suggestion {
+                takes: None,
                 kind: Kind::Agent,
                 cut,
             },
@@ -395,13 +416,18 @@ mod tests {
         let mut session = Session::new(suggestions.len());
         session.decide(Decision::Skipped);
         session.decide(Decision::Accepted);
-        let snapshot = Checkpoint::capture(&session, &suggestions, 1, Codec::Crossfade);
+        let snapshot = Checkpoint::capture(&session, &suggestions, 1, Codec::Crossfade, |_| None);
         let json = serde_json::to_string(&snapshot).unwrap();
         let snapshot: Checkpoint = serde_json::from_str(&json).unwrap();
         let mut reopened = Session::new(1);
         let audio = Audio::demo().unwrap();
         snapshot
-            .restore(&mut reopened, &audio, &suggestions[..1])
+            .restore(
+                &mut reopened,
+                &audio,
+                &suggestions[..1],
+                &mut BTreeMap::new(),
+            )
             .unwrap();
         assert_eq!(reopened.decisions, [Decision::Skipped]);
         assert_eq!(reopened.manual, [cut]);
@@ -421,10 +447,12 @@ mod tests {
         };
         let suggestions = [
             Suggestion {
+                takes: None,
                 kind: Kind::Filler,
                 cut,
             },
             Suggestion {
+                takes: None,
                 kind: Kind::Pause,
                 cut: other_cut,
             },
@@ -433,11 +461,18 @@ mod tests {
         session.decide(Decision::Accepted);
         session.decide(Decision::Skipped);
         session.add_manual(other_cut);
-        let snapshot =
-            Checkpoint::capture(&session, &suggestions, suggestions.len(), Codec::Crossfade);
+        let snapshot = Checkpoint::capture(
+            &session,
+            &suggestions,
+            suggestions.len(),
+            Codec::Crossfade,
+            |_| None,
+        );
         let audio = Audio::demo().unwrap();
         let mut reopened = Session::new(0);
-        snapshot.restore(&mut reopened, &audio, &[]).unwrap();
+        snapshot
+            .restore(&mut reopened, &audio, &[], &mut BTreeMap::new())
+            .unwrap();
         assert_eq!(reopened.manual, [other_cut, cut]);
         assert!(reopened.decisions.is_empty());
     }
@@ -453,7 +488,8 @@ mod tests {
         assert_eq!(read("unknown"), Codec::Crossfade);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let checkpoint = Checkpoint::capture(&Session::new(0), &[], 0, Codec::SpeechTokenizer);
+            let checkpoint =
+                Checkpoint::capture(&Session::new(0), &[], 0, Codec::SpeechTokenizer, |_| None);
             assert_eq!(
                 serde_json::to_string(&checkpoint).unwrap(),
                 json("speechtokenizer")

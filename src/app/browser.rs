@@ -39,6 +39,15 @@ impl BrowserEditor {
         self.0.alignment_audio(revision)
     }
 
+    pub fn score_audio(
+        &self,
+        revision: u32,
+        index: usize,
+        clip: usize,
+    ) -> Result<Vec<f32>, String> {
+        self.0.score_audio(revision, index, clip)
+    }
+
     pub fn apply_alignment(&mut self, revision: u32, json: &str) -> Result<(), String> {
         self.0.apply_alignment(revision, json)
     }

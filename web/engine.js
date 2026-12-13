@@ -23,6 +23,9 @@ export function createWasmEngine(raw) {
     async alignmentAudio(revision) {
       return raw.alignment_audio(revision);
     },
+    async scoreAudio(revision, index, clip) {
+      return raw.score_audio(revision, index, clip);
+    },
     async applyAlignment(revision, json) {
       raw.apply_alignment(revision, json);
     },

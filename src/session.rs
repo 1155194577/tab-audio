@@ -118,7 +118,6 @@ impl Session {
         self.future.clear();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn can_redo_decision(&self, index: usize) -> bool {
         self.future
             .iter()

@@ -16,6 +16,19 @@ pub struct UiEditor {
     ctx: Context,
 }
 
+fn score_join(audio: &Audio, cut: Cut) -> Option<(Plan, [Cut; 2])> {
+    let plan = Plan::build(audio, &[cut], &[]);
+    let ranges = plan.join_context(audio, audio.at(cut.start))?;
+    if ranges.iter().any(std::ops::Range::is_empty) {
+        return None;
+    }
+    let context = ranges.map(|range| Cut {
+        start: audio.time(range.start),
+        end: audio.time(range.end),
+    });
+    Some((plan, context))
+}
+
 impl UiEditor {
     pub fn new() -> Result<Self, String> {
         let (audio, words, title) = crate::demo().map_err(|error| error.to_string())?;
@@ -160,18 +173,30 @@ impl UiEditor {
             pending[index] = true;
         }
         let suggestions: Vec<_> = e
-            .suggestions
+            .session
+            .decisions
             .iter()
-            .zip(&e.session.decisions)
             .enumerate()
-            .map(|(i, (s, decision))| {
+            .map(|(i, decision)| {
+                let s = e.review_suggestion(i);
                 let agent = e.agent_edits.get(&i).map(|review| &review.edit);
                 let reason =
                     agent.map_or_else(|| s.kind.description(), |edit| edit.reason.as_str());
+                let removed_take = s
+                    .takes
+                    .and_then(|takes| {
+                        takes
+                            .iter()
+                            .position(|take| s.cut.start <= take.start && s.cut.end >= take.end)
+                    })
+                    .map(|index| index + 1);
                 json!({
                     "kind": if agent.is_some() { Kind::Agent } else { s.kind },
                     "label": if agent.is_some() { Kind::Agent.label() } else { s.kind.label() },
                     "cut": e.display_cut(s.cut),
+                    "takes": s.takes,
+                    "removedTake": removed_take,
+                    "joinContext": score_join(&e.audio, s.cut).map(|(_, context)| context),
                     "timelineCuts": e.timeline.as_ref().map_or_else(
                         || vec![e.display_cut(s.cut)],
                         |timeline| timeline.cuts(&e.audio, &[s.cut], false),
@@ -426,6 +451,47 @@ impl UiEditor {
             .collect())
     }
 
+    pub fn score_audio(
+        &self,
+        revision: u32,
+        index: usize,
+        clip: usize,
+    ) -> Result<Vec<f32>, String> {
+        let editor = &self.editor;
+        if revision != self.source_revision || !matches!(editor.source_input, AudioInput::Idle) {
+            return Err("This recording changed before scoring.".into());
+        }
+        if index >= editor.suggestions.len() {
+            return Err("Suggestion no longer exists.".into());
+        }
+        let suggestion = editor.review_suggestion(index);
+        let audio = &editor.audio;
+        let excerpt = if clip == 2 {
+            let (plan, _) = score_join(audio, suggestion.cut).ok_or("This cut has no join.")?;
+            plan.join_excerpt(audio, audio.at(suggestion.cut.start))
+                .ok_or("This cut has no join.")?
+                .0
+        } else {
+            let take = suggestion
+                .takes
+                .and_then(|takes| takes.get(clip).copied())
+                .ok_or("This suggestion has no matching take.")?;
+            if take.duration() > 30.0 {
+                return Err("Jev only scores clips up to 30 seconds.".into());
+            }
+            Audio {
+                frames: audio.frames[audio.at(take.start)..audio.at(take.end)].to_vec(),
+                rate: audio.rate,
+                channels: audio.channels,
+            }
+        };
+        let samples = excerpt.mono_at(16_000);
+        if !(201..=480_000).contains(&samples.len()) {
+            return Err("Jev needs at least 201 samples and at most 30 seconds per clip.".into());
+        }
+        Ok(samples)
+    }
+
     pub fn apply_alignment(&mut self, revision: u32, json: &str) -> Result<(), String> {
         let duration = self.alignment_target(revision)?.audio.duration();
         let words: Vec<Word> = serde_json::from_str(json).map_err(|error| error.to_string())?;
@@ -437,7 +503,17 @@ impl UiEditor {
         e.aligned = true;
         e.save_key = save::browser_key(&e.audio);
         e.words = words;
+        debug_assert!(e.suggestions.is_empty());
+        e.suggestions
+            .extend(crate::edit::retake_suggestions(&e.words));
+        e.session
+            .decisions
+            .resize(e.suggestions.len(), Decision::Pending);
         e.rebuild_timeline(e.timeline.clone());
+        e.register_detector_proposals();
+        e.refresh_reviews();
+        e.session.focus = e.pending_reviews.first().copied();
+        e.queue();
         e.cursor.place(0, false);
         e.edits_changed();
         Ok(())
@@ -714,6 +790,173 @@ impl UiEditor {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligned_recordings_can_score_detected_and_planned_retakes() {
+        let mut ui = UiEditor::from_parts(
+            Audio::mono(
+                (0..64_000)
+                    .map(|sample| if sample < 24_000 { 0.1 } else { 0.2 })
+                    .collect(),
+                16_000,
+            ),
+            Vec::new(),
+            "Untranscribed".into(),
+            false,
+            #[cfg(feature = "whisper")]
+            None,
+        )
+        .unwrap();
+        let words = ["we", "began", "we", "began"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| Word {
+                text: text.into(),
+                start: 0.5 + i as f64 * 0.5,
+                end: 0.75 + i as f64 * 0.5,
+                paragraph: 0,
+            })
+            .collect::<Vec<_>>();
+        ui.apply_alignment(0, &serde_json::to_string(&words).unwrap())
+            .unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&ui.snapshot()).unwrap();
+        let detected = &snapshot["suggestions"][0];
+        assert_eq!(detected["kind"], "retake");
+        assert_eq!(detected["decision"], "pending");
+        assert_eq!(detected["removedTake"], 1);
+        let takes = json!([{"start": 0.5, "end": 1.25}, {"start": 1.5, "end": 2.25}]);
+        assert_eq!(detected["takes"], takes);
+        assert_eq!(ui.score_audio(0, 0, 0).unwrap().len(), 12_000);
+
+        let original = ui.editor.suggestions.clone();
+        let shorter = Cut {
+            start: 0.5,
+            end: 1.25,
+        };
+        let added = ui.editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "AI planner",
+            edits: vec![agent::Edit {
+                cut: shorter,
+                reason: "Keep the pause and the second attempt.".into(),
+                warning: Some("seam"),
+            }],
+            note: None,
+        }));
+        assert_eq!(added, vec![0]);
+        assert_eq!(ui.editor.pending_reviews, [0]);
+        let snapshot: serde_json::Value = serde_json::from_str(&ui.snapshot()).unwrap();
+        assert_eq!(snapshot["suggestions"].as_array().unwrap().len(), 1);
+        let merged = &snapshot["suggestions"][0];
+        assert_eq!(merged["kind"], "agent");
+        assert_eq!(merged["cut"], json!(shorter));
+        assert_eq!(merged["takes"], takes);
+        assert_eq!(merged["removedTake"], 1);
+        assert_eq!(merged["warning"], "seam");
+        assert_ne!(merged["joinContext"], detected["joinContext"]);
+        assert_eq!(
+            merged["joinContext"],
+            json!(score_join(&ui.editor.audio, shorter).unwrap().1)
+        );
+        assert_eq!(ui.score_audio(0, 0, 0).unwrap().len(), 12_000);
+        let audio = &ui.editor.audio;
+        let (join, _) = Plan::build(audio, &[shorter], &[])
+            .join_excerpt(audio, audio.at(shorter.start))
+            .unwrap();
+        assert_eq!(ui.score_audio(0, 0, 2).unwrap(), join.mono_at(16_000));
+        let target = audio.time(Plan::kept_samples(audio, &[original[0].cut]));
+        let request = ui
+            .editor
+            .agent_request(format!("tighten to {target}s"), 0..4, false);
+        assert_eq!(request.suggestions, original);
+        let review = agent::run(request, true).unwrap();
+        assert!(review.note.is_none());
+        assert_eq!(review.edits[0].cut, original[0].cut);
+
+        let planned = Cut {
+            start: 1.5,
+            end: 2.25,
+        };
+        let added = ui.editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "AI planner",
+            edits: vec![agent::Edit {
+                cut: planned,
+                reason: "Keep the first attempt.".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        assert_eq!(added, vec![1]);
+        let snapshot: serde_json::Value = serde_json::from_str(&ui.snapshot()).unwrap();
+        let planned = &snapshot["suggestions"][1];
+        assert_eq!(planned["kind"], "agent");
+        assert_eq!(planned["takes"], takes);
+        assert_eq!(planned["removedTake"], 2);
+        assert_eq!(ui.score_audio(0, 1, 1).unwrap().len(), 12_000);
+
+        ui.editor.session.focus = Some(0);
+        ui.editor.decide_suggestion(Decision::Accepted, &ui.ctx);
+        assert_eq!(ui.editor.cuts(), [shorter]);
+        let mut reopened = Session::new(original.len());
+        let mut adjusted_cuts = BTreeMap::new();
+        ui.editor
+            .checkpoint()
+            .restore(
+                &mut reopened,
+                &ui.editor.audio,
+                &original,
+                &mut adjusted_cuts,
+            )
+            .unwrap();
+        assert_eq!(reopened.decisions, [Decision::Accepted]);
+        assert!(reopened.manual.is_empty());
+        assert_eq!(adjusted_cuts.get(&0), Some(&shorter));
+
+        ui.editor.history(false);
+        ui.editor.choose_codec(Codec::Mimi);
+        assert_eq!(ui.editor.session.decisions[0], Decision::Pending);
+        assert_eq!(ui.editor.review_suggestion(0), original[0]);
+        assert!(ui.editor.pending_reviews.contains(&0));
+        ui.editor.history(true);
+        assert!(ui.editor.cuts().is_empty());
+        let mut reopened = Session::new(original.len());
+        let mut adjusted_cuts = BTreeMap::new();
+        ui.editor
+            .checkpoint()
+            .restore(
+                &mut reopened,
+                &ui.editor.audio,
+                &original,
+                &mut adjusted_cuts,
+            )
+            .unwrap();
+        assert_eq!(reopened.decisions, [Decision::Pending]);
+        assert!(adjusted_cuts.is_empty());
+    }
+
+    #[test]
+    fn scoring_uses_source_retakes_and_a_crossfaded_join() {
+        let mut ui = UiEditor::new().unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&ui.snapshot()).unwrap();
+        let (index, retake) = snapshot["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .find(|(_, suggestion)| suggestion["kind"] == "retake")
+            .unwrap();
+        let takes: [Cut; 2] = serde_json::from_value(retake["takes"].clone()).unwrap();
+        assert!(takes[0].end <= takes[1].start);
+        let join: [Cut; 2] = serde_json::from_value(retake["joinContext"].clone()).unwrap();
+        assert!(join[0].end < join[1].start);
+        for clip in 0..=2 {
+            assert!(ui.score_audio(0, index, clip).unwrap().len() >= 201);
+        }
+        assert!(ui.score_audio(1, index, 0).is_err());
+    }
 
     #[test]
     fn desktop_ui_editor_exposes_snapshot_transport_and_codecs() {

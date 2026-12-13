@@ -51,6 +51,8 @@ impl Kind {
 pub struct Suggestion {
     pub kind: Kind,
     pub cut: Cut,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<[Cut; 2]>,
 }
 
 impl Cut {
@@ -128,6 +130,12 @@ pub fn suggestions(words: &[Word], breath_in: impl Fn(Cut) -> Option<Cut>) -> Ve
             };
             output.push(Suggestion {
                 kind,
+                takes: retake.map(|n| {
+                    [i, i + n].map(|start| Cut {
+                        start: words[start].start,
+                        end: words[start + n - 1].end,
+                    })
+                }),
                 cut: Cut {
                     start: words[i].start,
                     end,
@@ -146,6 +154,7 @@ pub fn suggestions(words: &[Word], breath_in: impl Fn(Cut) -> Option<Cut>) -> Ve
                 if gap.duration() > 0.6 {
                     output.push(Suggestion {
                         kind: Kind::Pause,
+                        takes: None,
                         cut: Cut {
                             start: gap.start + 0.125,
                             end: gap.end - 0.125,
@@ -156,6 +165,7 @@ pub fn suggestions(words: &[Word], breath_in: impl Fn(Cut) -> Option<Cut>) -> Ve
                 {
                     output.push(Suggestion {
                         kind: Kind::Breath,
+                        takes: None,
                         cut,
                     });
                 }
@@ -165,6 +175,12 @@ pub fn suggestions(words: &[Word], breath_in: impl Fn(Cut) -> Option<Cut>) -> Ve
     output
 }
 
+pub fn retake_suggestions(words: &[Word]) -> impl Iterator<Item = Suggestion> + use<> {
+    suggestions(words, |_| None)
+        .into_iter()
+        .filter(|suggestion| suggestion.takes.is_some())
+}
+
 fn ends_sentence(text: &str) -> bool {
     text.ends_with(['.', '!', '?'])
 }
@@ -172,6 +188,41 @@ fn ends_sentence(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retake_ranges_cover_the_words_of_each_attempt_not_the_gap() {
+        let words = ["I", "started", "I", "started"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| Word {
+                text: text.into(),
+                start: i as f64 * 0.5,
+                end: i as f64 * 0.5 + 0.25,
+                paragraph: 0,
+            })
+            .collect::<Vec<_>>();
+        let retake = suggestions(&words, |_| None)[0];
+        assert_eq!(
+            retake.cut,
+            Cut {
+                start: 0.0,
+                end: 1.0
+            }
+        );
+        assert_eq!(
+            retake.takes,
+            Some([
+                Cut {
+                    start: 0.0,
+                    end: 0.75
+                },
+                Cut {
+                    start: 1.0,
+                    end: 1.75
+                },
+            ])
+        );
+    }
 
     #[test]
     fn bundled_words_have_distinct_time_ordered_suggestions() {

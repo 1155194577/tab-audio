@@ -67,7 +67,6 @@ impl Audio {
         self.time(self.frames.len())
     }
 
-    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub fn mono_at(&self, rate: u32) -> Vec<f32> {
         let step = self.rate as f64 / rate as f64;
         let len = (self.frames.len() as f64 / step) as usize;
@@ -89,7 +88,6 @@ impl Audio {
             .collect()
     }
 
-    #[cfg(any(test, not(target_arch = "wasm32")))]
     fn downsample_mono(&self, step: f64, len: usize) -> Vec<f32> {
         use std::f64::consts::PI;
 
@@ -292,7 +290,7 @@ impl Plan {
         audio.frames.get(frame).copied().unwrap_or([0.0; 2])
     }
 
-    pub fn join_excerpt(&self, audio: &Audio, at: usize) -> Option<(Audio, usize)> {
+    pub fn join_context(&self, audio: &Audio, at: usize) -> Option<[std::ops::Range<usize>; 2]> {
         let i = self.0.partition_point(|join| join.end <= at);
         let join = self.0.get(i).filter(|join| join.start <= at)?;
         let previous_end = i
@@ -308,17 +306,20 @@ impl Plan {
             .max(previous_end);
         let resume = join.end + join.blend.len();
         let right = (resume + audio.rate as usize).min(next_start);
-        let frames = (left..join.start)
-            .chain(resume..right)
-            .map(|i| self.sample(audio, i))
-            .collect();
+        Some([left..join.start, resume..right])
+    }
+
+    pub fn join_excerpt(&self, audio: &Audio, at: usize) -> Option<(Audio, usize)> {
+        let [left, right] = self.join_context(audio, at)?;
+        let offset = left.len();
+        let frames = left.chain(right).map(|i| self.sample(audio, i)).collect();
         Some((
             Audio {
                 frames,
                 rate: audio.rate,
                 channels: audio.channels,
             },
-            join.start - left,
+            offset,
         ))
     }
 

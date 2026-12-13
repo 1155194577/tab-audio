@@ -6,6 +6,16 @@ import { clientID, issuer } from "../worker/auth.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
 
+test("Jev scoring reports missing configuration and does not proxy unauthenticated audio", async () => {
+  const request = () => new Request("https://app.test/api/score", {
+    method: "POST", headers: { "Content-Type": "audio/wav" }, body: new Uint8Array([1]),
+  });
+  const unavailable = await worker.fetch(request(), {});
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { error: "Jev scoring is not configured." });
+  assert.equal((await worker.fetch(request(), { JEV_SCORER_URL: "https://scorer.test/score" })).status, 401);
+});
+
 test("monthly reset clamps to the end of short months without drifting", () => {
   const anchor = "2025-01-31T10:00:00.000Z";
   assert.deepEqual(usageCycle(anchor, new Date("2025-02-28T09:59:59Z")), {
@@ -75,7 +85,7 @@ test("account and billing routes reject unauthenticated requests; unconfigured w
   assert.deepEqual(await result.json(), { error: "Billing not configured" });
 });
 
-test("AI planner authenticates, reserves quota before inference, and only returns scoped cuts", async t => {
+test("AI planner and Jev scorer share monthly quota, and the planner only returns scoped cuts", async t => {
   const { privateKey, publicKey } = await crypto.subtle.generateKey({
     name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256",
   }, true, ["sign", "verify"]);
@@ -84,9 +94,23 @@ test("AI planner authenticates, reserves quota before inference, and only return
   const now = Math.floor(Date.now() / 1000);
   const jwt = `${encode({ alg: "RS256", kid: jwk.kid })}.${encode({ iss: issuer, aud: clientID, sub: "user", iat: now, exp: now + 60 })}`;
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, Buffer.from(jwt));
-  t.mock.method(globalThis, "fetch", async url => {
+  const jev = { probs: [0, 0, 0.25, 0.75, 0], expected: 2.75, rating: 3.75 };
+  let scoreRedirect = false;
+  const scoreUsage = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({ issuer, jwks_uri: `${issuer}/keys` });
     if (String(url) === `${issuer}/keys`) return Response.json({ keys: [jwk] });
+    if (url.startsWith("https://scorer.test/score")) {
+      const question = new URL(url).searchParams.get("question");
+      scoreUsage.push([account.used, question]);
+      assert.equal(options.redirect, "manual");
+      assert.equal(options.headers.Authorization, "Bearer scorer-token");
+      assert.equal(options.headers["X-Authgear-ID-Token"], undefined);
+      const bytes = options.body instanceof Blob ? new Uint8Array(await options.body.arrayBuffer()) : options.body;
+      assert.deepEqual([...bytes], [1, 2, 3]);
+      if (scoreRedirect) return Response.redirect("https://elsewhere.test/score", 307);
+      return Response.json(jev);
+    }
     assert.equal(url, `${issuer}/oauth2/userinfo`);
     return Response.json({ sub: "user" });
   });
@@ -97,7 +121,7 @@ test("AI planner authenticates, reserves quota before inference, and only return
   const edit = { first_word: 12, last_word: 12, reason: "Filler" };
   let output = JSON.stringify({ edits: [edit] });
   let calls = 0;
-  const account = { subject: "user", created_at: new Date().toISOString(), cycle: 0, used: 48, plan: "Free" };
+  const account = { subject: "user", created_at: new Date().toISOString(), cycle: 0, used: 46, plan: "Free" };
   const env = {
     AI: { run: async (model, options) => {
       assert.equal(model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
@@ -109,10 +133,16 @@ test("AI planner authenticates, reserves quota before inference, and only return
     DB: { prepare: sql => ({ bind: (...args) => ({
       first: async () => {
         if (sql.startsWith("SELECT")) return { ...account };
-        assert.deepEqual(args, [0, "user", 1000, 50, 1]);
-        if (account.used >= 50) return null;
-        account.used++;
+        assert.deepEqual(args.slice(0, 4), [0, "user", 1000, 50]);
+        const count = args[4];
+        if (account.used + count > 50) return null;
+        account.used += count;
         return { ...account };
+      },
+      run: async () => {
+        assert.match(sql, /^UPDATE accounts SET used = MAX/);
+        assert.deepEqual(args, [2, account.subject, account.cycle]);
+        account.used -= args[0];
       },
     }) }) },
   };
@@ -124,7 +154,26 @@ test("AI planner authenticates, reserves quota before inference, and only return
 
   assert.equal((await request({ ...input, words: [] })).status, 400);
   assert.equal((await request(input, 128 * 1024)).status, 413);
-  assert.equal(account.used, 48);
+  assert.equal(account.used, 46);
+  const scoreRequest = (body = new Uint8Array([1, 2, 3])) => worker.fetch(new Request("https://app.test/api/score?question=Rate+this+clip", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer access-token", "X-Authgear-ID-Token": `${jwt}.${Buffer.from(signature).toString("base64url")}`,
+      ...(body instanceof FormData ? {} : { "Content-Type": "audio/wav" }),
+    },
+    body,
+  }), { ...env, JEV_SCORER_URL: "https://scorer.test/score", JEV_SCORER_TOKEN: "scorer-token" });
+  assert.equal((await scoreRequest(new Uint8Array())).status, 400);
+  assert.equal(account.used, 46);
+  const score = await scoreRequest();
+  assert.equal(score.status, 200);
+  assert.equal(score.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await score.json(), jev);
+  scoreRedirect = true;
+  const redirected = await scoreRequest();
+  assert.equal(redirected.status, 502);
+  assert.equal(redirected.headers.get("Location"), null);
+  assert.deepEqual(await redirected.json(), { error: "Jev scorer unavailable." });
   const success = await request(input, 64 * 1024);
   assert.equal(success.status, 200);
   assert.deepEqual(await success.json(), { edits: [edit], usage: describeUsage(account, new Date(), false) });
@@ -136,6 +185,41 @@ test("AI planner authenticates, reserves quota before inference, and only return
   assert.equal(limited.status, 429);
   assert.equal((await limited.json()).used, 50);
   assert.equal(calls, 2);
+  const scoreLimited = await scoreRequest();
+  assert.equal(scoreLimited.status, 429);
+  assert.deepEqual(await scoreLimited.json(), {
+    ...describeUsage(account, new Date(), false),
+    error: "Monthly allowance reached for planning and Jev scoring.",
+  });
+  assert.deepEqual(scoreUsage, [[47, "Rate this clip"], [48, "Rate this clip"]]);
+
+  scoreRedirect = false;
+  scoreUsage.length = 0;
+  account.used = 48;
+  const batch = new FormData();
+  for (const field of ["take", "take", "join"]) {
+    batch.append(field, new Blob([new Uint8Array([1, 2, 3])], { type: "audio/wav" }), "clip.wav");
+  }
+  assert.equal((await scoreRequest(batch)).status, 429);
+  assert.equal(account.used, 48);
+  assert.deepEqual(scoreUsage, []);
+  account.used = 47;
+  const batchScore = await scoreRequest(batch);
+  assert.equal(batchScore.status, 200);
+  assert.deepEqual(await batchScore.json(), { scores: [jev, jev, jev] });
+  assert.equal(account.used, 50);
+  assert.deepEqual(scoreUsage.slice(0, 2), [[50, "Rate this clip"], [50, "Rate this clip"]]);
+  assert.equal(scoreUsage[2][0], 50);
+  assert.match(scoreUsage[2][1], /natural and continuous/);
+
+  scoreRedirect = true;
+  scoreUsage.length = 0;
+  account.used = 47;
+  const failedBatch = await scoreRequest(batch);
+  assert.equal(failedBatch.status, 502);
+  assert.deepEqual(await failedBatch.json(), { error: "Jev scorer unavailable." });
+  assert.deepEqual(scoreUsage, [[50, "Rate this clip"]]);
+  assert.equal(account.used, 48);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {

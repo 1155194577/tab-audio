@@ -1,9 +1,10 @@
-import { Box, Button, Card, CardContent, Chip, Divider, IconButton, Paper, Slider, Stack, Tooltip, Typography, useTheme } from "@mui/material";
+import { Alert, Box, Button, Card, CardContent, Chip, Divider, IconButton, Paper, Slider, Stack, Tooltip, Typography, useTheme } from "@mui/material";
 import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
 import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import { alpha } from "@mui/material/styles";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatJevRating, scoreSuggestion } from "./jev-score.js";
 import { waveformSeekHandlers } from "./waveform.js";
 
 export const clock = (time) => {
@@ -88,7 +89,50 @@ export function Transport({ session, transport, onSeek, onCommand, root }) {
   );
 }
 
-export function Suggestions({ session, focus, onCommand, mac, alreadyRemoved }) {
+function JevReview({ engine, request, revision, index, suggestion }) {
+  const [state, setState] = useState({});
+  const pending = useRef(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  if (!request) return <Typography variant="body2" color="text.secondary">Sign in to use experimental Jev scoring.</Typography>;
+
+  async function run() {
+    const controller = new AbortController();
+    pending.current = controller;
+    setState({ busy: true });
+    try {
+      const result = await scoreSuggestion({ engine, request, revision, index, suggestion, signal: controller.signal });
+      if (!controller.signal.aborted) setState({ result });
+    } catch (error) {
+      if (!controller.signal.aborted) setState({ error: String(error?.message || error) });
+    }
+  }
+
+  const result = state.result;
+  return <>
+    <Button variant="outlined" onClick={() => void run()} disabled={state.busy}>
+      {state.busy ? "Scoring…" : suggestion.takes ? "Score takes" : "Score cut join"}
+    </Button>
+    <Typography variant="caption" color="text.secondary">
+      Experimental. Sends only these excerpts to the Jev scorer; does not apply edits.
+    </Typography>
+    {state.error && <Alert severity="error">{state.error}</Alert>}
+    {result && <Stack spacing={0.5} aria-live="polite">
+      {result.takes.map((rating, i) => <Typography key={i} variant="body2">
+        Take {i + 1}: {formatJevRating(rating)}/5
+      </Typography>)}
+      {result.takes.length > 0 && <Typography variant="body2">
+        {result.recommended ? `Jev recommends take ${result.recommended}.` : "Takes rated equally"}
+        {result.recommended && result.recommended === suggestion.removedTake
+          ? ` This cut would remove take ${result.recommended}; listen before applying it.`
+          : null}
+      </Typography>}
+      {result.join !== null && <Typography variant="body2">Cut join: {formatJevRating(result.join)}/5</Typography>}
+      {result.badCut && <Alert severity="warning">Possible bad cut. Listen to the join before applying.</Alert>}
+    </Stack>}
+  </>;
+}
+
+export function Suggestions({ session, focus, onCommand, mac, alreadyRemoved, scoreEngine, scoreRequest }) {
   const { suggestions } = session;
   const count = suggestions.filter((item) => item.decision === "pending").length;
   const current = suggestions[focus];
@@ -110,6 +154,10 @@ export function Suggestions({ session, focus, onCommand, mac, alreadyRemoved }) 
               </Typography>
               <Typography variant="body2" color="text.secondary">{current.reason}</Typography>
               {current.warning && <Typography variant="body2" color="warning.main">{current.warning}</Typography>}
+              {scoreEngine && session.source === "idle" && (current.takes || current.joinContext) &&
+                <JevReview key={JSON.stringify([session.sourceRevision, focus, current.takes, current.joinContext, !!scoreRequest])}
+                  engine={scoreEngine} request={scoreRequest} revision={session.sourceRevision} index={focus}
+                  suggestion={current} />}
               <Button variant="contained" fullWidth disabled={alreadyRemoved || session.source !== "idle"}
                 onClick={() => onCommand("apply")} sx={{ mt: 1 }}>{alreadyRemoved ? "Removed in editor" : "Apply cut"}</Button>
               <Button variant="outlined" fullWidth onClick={() => onCommand("skip")}

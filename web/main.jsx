@@ -639,7 +639,8 @@ function App({ engine, initial, initialTransport, startupError }) {
             </Stack>}
           </Box>
           {editing && <Suggestions session={session} focus={proposal} onCommand={command} mac={mac}
-            alreadyRemoved={suggestionHasWords && !suggestionInEditor} />}
+            alreadyRemoved={suggestionHasWords && !suggestionInEditor}
+            scoreEngine={!desktop ? engine : null} scoreRequest={account.user ? accountFetch : null} />}
           <Typography variant="body2" color="text.secondary" role="status" sx={{ "&:empty": { position: "absolute" } }}>
             {session.status}
           </Typography>
