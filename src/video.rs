@@ -118,14 +118,23 @@ pub fn font_file() -> Option<std::path::PathBuf> {
     .find(|path| path.is_file())
 }
 
+/// Escape text for ffmpeg's `drawtext` filter. drawtext re-parses its own
+/// options after the filtergraph does, so `:` and `%` must be escaped even
+/// inside single quotes, and a literal quote would end the quoted value.
+pub fn escape_drawtext(text: &str) -> String {
+    text.replace('\\', "")
+        .replace('\'', "\u{2019}")
+        .replace('%', "\\%")
+        .replace(':', "\\:")
+}
+
 fn drawtext_word(text: &str, start: f64, end: f64, font: &Path) -> String {
-    let text = text.replace('\'', "\u{2019}").replace('\\', "");
+    let text = escape_drawtext(text);
+    let font = escape_drawtext(&font.display().to_string());
     format!(
-        "drawtext=fontfile={}:text='{}':fontsize=120:fontcolor=0xf3eef7:borderw=4:\
+        "drawtext=fontfile='{font}':text='{text}':expansion=none:fontsize=120:fontcolor=0xf3eef7:borderw=4:\
          bordercolor=black@0.5:x=(w-text_w)/2:y=0.42*(h-text_h):\
-         enable='between(t,{start:.3},{end:.3})'",
-        font.display(),
-        text
+         enable='between(t,{start:.3},{end:.3})'"
     )
 }
 
@@ -209,21 +218,29 @@ fn loudnorm_filter(measure: Option<LoudnessMeasure>) -> String {
 }
 
 fn drawtext_on_screen(scene: &Scene, font: &Path, title_y: &str) -> Option<String> {
-    let text = scene.on_screen.join("  \u{b7}  ");
+    let text = escape_drawtext(&scene.on_screen.join("  \u{b7}  "));
     if text.is_empty() {
         return None;
     }
-    let text = text.replace('\'', "\u{2019}").replace('\\', "");
+    let font = escape_drawtext(&font.display().to_string());
     Some(format!(
-        "drawtext=fontfile={}:text='{}':fontsize=90:fontcolor=0xd0bcff:borderw=4:\
-         bordercolor=black@0.5:x=(w-text_w)/2:y={}:\
+        "drawtext=fontfile='{font}':text='{text}':expansion=none:fontsize=90:fontcolor=0xd0bcff:borderw=4:\
+         bordercolor=black@0.5:x=(w-text_w)/2:y={title_y}:\
          enable='between(t,{:.3},{:.3})'",
-        font.display(),
-        text,
-        title_y,
-        scene.start,
-        scene.end
+        scene.start, scene.end
     ))
+}
+
+fn has_drawtext(ffmpeg: &std::ffi::OsStr) -> bool {
+    Command::new(ffmpeg)
+        .args(["-hide_banner", "-filters"])
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().nth(1) == Some("drawtext"))
+        })
+        .unwrap_or(false)
 }
 
 /// Render `wav` with `words` and `scenes` into an mp4 at `output`.
@@ -240,7 +257,19 @@ pub fn render(
     if !(first.start >= 0.0 && words.last().is_some_and(|w| w.end <= duration + 1.0)) {
         return Err("transcript does not match the audio duration".into());
     }
-    let font = font_file();
+    let ffmpeg = std::env::var_os("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into());
+    let font = if has_drawtext(&ffmpeg) {
+        let font = font_file();
+        if font.is_none() {
+            eprintln!(
+                "warning: no caption font found; rendering without captions (set TAB_AUDIO_FONT)"
+            );
+        }
+        font
+    } else {
+        eprintln!("warning: this ffmpeg has no drawtext filter; rendering without captions");
+        None
+    };
     let frames = (duration * FPS as f64).ceil() as u64;
 
     let mut filters: Vec<String> = Vec::new();
@@ -278,7 +307,6 @@ pub fn render(
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
-    let ffmpeg = std::env::var_os("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into());
     let mut child = Command::new(ffmpeg)
         .args([
             "-y",
@@ -757,6 +785,19 @@ mod tests {
         assert_eq!(&data[6..9], &[255, 255, 255]);
         assert_eq!(&data[9..12], &[31, 31, 31]);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn drawtext_text_escapes_filter_metacharacters() {
+        assert_eq!(
+            escape_drawtext("10:30 it's 50%"),
+            "10\\:30 it\u{2019}s 50\\%"
+        );
+        assert_eq!(escape_drawtext("back\\slash"), "backslash");
+        let filter = drawtext_word("Remember: 10:30", 0.0, 1.0, Path::new("/tmp/font.ttf"));
+        assert!(filter.contains("text='Remember\\: 10\\:30'"), "{filter}");
+        assert!(filter.contains("fontfile='/tmp/font.ttf'"), "{filter}");
+        assert!(filter.contains("expansion=none"), "{filter}");
     }
 
     #[test]

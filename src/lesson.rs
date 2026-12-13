@@ -70,23 +70,38 @@ pub fn allocate_words(narration: &str, start: f64, duration: f64) -> Vec<(String
     let total: f64 = weights.iter().sum();
     let speech = duration * 0.88;
     let pause = duration * 0.05;
+    let sentence_end = |token: &str| token.ends_with(['.', '!', '?', '。', '！', '？']);
+    let clause_end =
+        |token: &str| token.ends_with(['.', '!', '?', ';', ',', '。', '！', '？', '；', '，']);
+    let mut spans: Vec<f64> = tokens
+        .iter()
+        .zip(&weights)
+        .map(|(token, weight)| {
+            let mut span = weight / total * speech;
+            if clause_end(token) {
+                span += pause * 0.5;
+            }
+            span
+        })
+        .collect();
+    let advances: Vec<f64> = tokens
+        .iter()
+        .map(|token| if sentence_end(token) { pause } else { 0.0 })
+        .collect();
+    // Punctuation extras can push the budget past the audio span; normalize
+    // so every token still gets time instead of dropping the tail.
+    let raw: f64 = spans.iter().sum::<f64>() + advances.iter().sum::<f64>();
+    let scale = if raw > duration { duration / raw } else { 1.0 };
     let mut words = Vec::new();
     let mut t = start;
     let end = start + duration;
-    for (token, weight) in tokens.iter().zip(&weights) {
-        if t >= end {
+    for ((token, span), advance) in tokens.iter().zip(spans.iter_mut()).zip(&advances) {
+        let span = (*span * scale).min(end - t);
+        if span <= 0.0 {
             break;
         }
-        let mut span = weight / total * speech;
-        if token.ends_with(['.', '!', '?', ';', ',', '。', '！', '？', '；', '，']) {
-            span += pause * 0.5;
-        }
-        let span = span.min(end - t);
         words.push((token.clone(), t, t + span));
-        t += span;
-        if token.ends_with(['.', '!', '?', '。', '！', '？']) {
-            t += pause;
-        }
+        t += span + advance * scale;
     }
     words
 }
@@ -200,22 +215,24 @@ fn platform_size(platform: &str) -> crate::AnyResult<crate::video::RenderSize> {
     }
 }
 
-fn escape_drawtext(text: &str) -> String {
-    text.replace('\'', "\u{2019}")
-        .replace('\\', "")
-        .replace('%', "\\%")
-}
-
-fn write_cover(video: &Path, title: &str, out: &Path) -> crate::AnyResult<()> {
+fn write_cover(
+    video: &Path,
+    title: &str,
+    out: &Path,
+    size: crate::video::RenderSize,
+) -> crate::AnyResult<()> {
     let font = crate::video::font_file();
-    let mut filters =
-        vec!["scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920".to_owned()];
+    let mut filters = vec![format!(
+        "scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
+        w = size.width,
+        h = size.height
+    )];
     if let Some(font) = font {
+        let font = crate::video::escape_drawtext(&font.display().to_string());
         filters.push(format!(
-            "drawtext=fontfile={}:text='{}':fontsize=76:fontcolor=white:borderw=6:\\
+            "drawtext=fontfile='{font}':text='{}':expansion=none:fontsize=76:fontcolor=white:borderw=6:\\
              bordercolor=black@0.65:x=(w-text_w)/2:y=0.07*h",
-            font.display(),
-            escape_drawtext(title)
+            crate::video::escape_drawtext(title)
         ));
     }
     let status = Command::new(std::env::var_os("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into()))
@@ -375,7 +392,7 @@ pub fn run(args: &[std::ffi::OsString]) -> crate::AnyResult<()> {
             &video,
         )?;
         std::fs::write(dir.join("subtitles.srt"), srt_from_scenes(&timed))?;
-        write_cover(&video, &lesson.title, &dir.join("cover.png"))?;
+        write_cover(&video, &lesson.title, &dir.join("cover.png"), size)?;
         write_post(&lesson, platform, &dir.join("post.txt"))?;
         println!("Wrote {}", dir.display());
     }
@@ -396,6 +413,19 @@ mod tests {
             assert!(pair[1].1 >= pair[0].2 - 1e-9);
         }
         assert_eq!(words.iter().filter(|(t, _, _)| t == "food.").count(), 1);
+    }
+
+    #[test]
+    fn allocation_keeps_every_token_with_many_punctuation_marks() {
+        let narration =
+            "First, second, third, fourth, fifth, sixth, seventh. Eighth, ninth! Tenth?";
+        let tokens = narration.split_whitespace().count();
+        let words = allocate_words(narration, 0.0, 3.0);
+        assert_eq!(words.len(), tokens);
+        assert!(words.last().unwrap().2 <= 3.0 + 1e-9);
+        for pair in words.windows(2) {
+            assert!(pair[1].1 >= pair[0].2 - 1e-9);
+        }
     }
 
     #[test]

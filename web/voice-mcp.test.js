@@ -152,6 +152,12 @@ test("propose_cuts mirrors the desktop detector: retakes, extended fillers, cont
 
   const protectedFillers = proposeCuts(transcript, ["fillers"], 0.75, 0.25, [6]);
   assert.deepEqual(protectedFillers.map(edit => edit.first_word_id), [8]);
+
+  assert.deepEqual(proposeCuts(transcript, ["retakes"], 0.75, 0.25, [2]), [], "a protected word blocks the retake");
+
+  const cjk = ["我们", "今天", "去", "公园"].map((text, index) => ({ id: index + 1, text, start: index * 0.5, end: index * 0.5 + 0.4, confidence: null }));
+  assert.deepEqual(proposeCuts({ words: cjk, pauses: [] }, ["retakes"], 0.75, 0.25, []).map(edit => edit.first_word_id), [],
+    "distinct non-Latin words are not treated as empty, identical tokens");
 });
 
 test("WAV edits merge overlapping ranges, support ordered joins, and reject total deletion", () => {

@@ -38,7 +38,7 @@ export function alignTranscript(result, duration, glossary) {
 
 const fillers = new Set(["um", "umm", "uh", "uhh", "erm", "er", "err", "hmm", "hm"]);
 
-const token = text => text.toLowerCase().replace(/[^a-z]/g, "");
+const token = text => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const endsSentence = text => /[.!?]$/.test(text.trim());
 
 export function proposeCuts(transcript, kinds, pauseSeconds, keepSeconds, protectedIDs) {
@@ -55,7 +55,9 @@ export function proposeCuts(transcript, kinds, pauseSeconds, keepSeconds, protec
     if (wantFillers || wantRetakes) {
       for (let n = 5; n >= 2; n--) {
         if (i + 2 * n <= words.length
+          && tokens.slice(i, i + n).every(t => t)
           && tokens.slice(i, i + n).join("\u0000") === tokens.slice(i + n, i + 2 * n).join("\u0000")
+          && words.slice(i, i + n).every(word => !protectedWords.has(word.id))
           && words[i + n].start - words[i + n - 1].end <= 1.5) {
           retake = n;
           break;
