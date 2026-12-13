@@ -269,13 +269,14 @@ function App({ engine, initial, initialTransport, startupError }) {
   }, [autoRender, commit, needsRender, refresh, session?.source]);
 
   const review = async (index, accept, draftOnly) => {
-    log("action", { action: "review", index, accept }, logContext.plans.get(index));
-    if (!(await engine.reviewSuggestion(index, accept, draftOnly))) return false;
+    const flow = logContext.plans.get(index) ?? logContext.id;
+    log("action", { action: "review", index, accept }, flow);
+    if (!(await engine.reviewSuggestion(index, accept, draftOnly))) return null;
     await refresh();
-    return true;
+    return flow;
   };
-  const reviewDone = (index, accepted, text) => {
-    log(accepted ? "approval" : "rejection", { index, text, suggestion: session.suggestions[index] }, logContext.plans.get(index));
+  const reviewDone = (index, accepted, text, flow) => {
+    log(accepted ? "approval" : "rejection", { index, text, suggestion: session.suggestions[index] }, flow);
   };
   const rewrite = async (sources, instruction) => {
     const flow = rewriteFlow.current ?? flowId();
@@ -307,8 +308,8 @@ function App({ engine, initial, initialTransport, startupError }) {
     await engine.cancelFeedback();
     setFeedback(null);
   };
-  const reviewHistory = async (action, before, beforeReference, text, alignment) => {
-    log("edit", { action, text }, logContext.last);
+  const reviewHistory = async (action, before, beforeReference, text, alignment, flow) => {
+    log("edit", { action, text }, flow);
     await engine.command(action);
     if (applied.current.text === before && applied.current.reference === beforeReference) {
       const next = await engine.snapshot();
@@ -574,8 +575,8 @@ function App({ engine, initial, initialTransport, startupError }) {
                 <Typography variant="h2">Editor</Typography>
                 <MonacoTranscript key={session.sourceRevision} visible={editing} text={draft} theme={mode === "dark" ? "vs-dark" : "vs"}
                   readOnly={session.source !== "idle"}
-                  reference={reference.current} onChange={(text, alignment) => {
-                    log("edit", { text }, logContext.last, "transcript");
+                  reference={reference.current} onChange={(text, alignment, reviewFlow) => {
+                    log("edit", { text }, reviewFlow ?? logContext.last, "transcript");
                     reference.current = alignment;
                     setDraft(text);
                   }} onSave={() => void command("save")} onReview={review} onReviewDone={reviewDone} onReviewHistory={reviewHistory} words={session.editWords}

@@ -39,6 +39,7 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
     let version = model.getAlternativeVersionId();
     let textBefore = model.getValue();
     const reviews = new Map();
+    let reviewFlow;
     const plannerSelections = new Map();
     let typedVersion;
     const scopeFor = (index) => {
@@ -58,10 +59,12 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       const before = version;
       const beforeReference = reference;
       const afterReference = ranges?.length ? keptAfterCut(current.current.words, model.getValue(), ranges, reference) : reference;
-      if (!(await current.current.onReview(index, accept, Boolean(proposal?.draftOnly)))) return;
+      const flow = await current.current.onReview(index, accept, Boolean(proposal?.draftOnly));
+      if (!flow) return;
       inline.hide();
       instance.pushUndoStop();
       const beforePlannerRanges = capturePlannerRanges(model, plannerSelections);
+      reviewFlow = flow;
       if (ranges?.length) {
         reference = afterReference;
         instance.executeEdits("tab-audio-suggestion", ranges.map((part) => ({
@@ -76,9 +79,10 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
           model.pushEOL(model.getEOL() === "\n" ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
         }
       }
+      reviewFlow = undefined;
       instance.pushUndoStop();
-      reviews.set(version, { before, beforeReference, afterReference: reference, beforePlannerRanges });
-      current.current.onReviewDone(index, accept, model.getValue());
+      reviews.set(version, { before, beforeReference, afterReference: reference, beforePlannerRanges, flow });
+      current.current.onReviewDone(index, accept, model.getValue(), flow);
       typedVersion = undefined;
       inline.watchCaret();
     };
@@ -109,18 +113,21 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       const redone = reviews.get(next);
       const referenceBefore = reference;
       let history;
+      let flow = reviewFlow;
       if (undone && undone.before === next) {
         reference = undone.beforeReference;
         restorePlannerRanges(model, undone.beforePlannerRanges);
         history = "undo";
+        flow = undone.flow;
       } else if (redone && redone.before === version) {
         reference = redone.afterReference;
         history = "redo";
+        flow = redone.flow;
       }
       version = next;
       const text = model.getValue();
-      current.current.onChange(text, reference);
-      if (history) current.current.onReviewHistory(history, textBefore, referenceBefore, text, reference);
+      current.current.onChange(text, reference, flow);
+      if (history) current.current.onReviewHistory(history, textBefore, referenceBefore, text, reference, flow);
       textBefore = text;
       rewrite.sync();
       inline.watchCaret();
