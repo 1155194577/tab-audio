@@ -87,9 +87,17 @@ test("subtitle cues inherit the audit of each sentence in edited narration", () 
   ]);
 });
 
-test("long narration drops complete trailing cues without changing the platform runtime", () => {
-  assert.deepEqual(fitNarration([8, 28, 42], 24.8), { count: 2, speed: 36 / 24.8, omitted: 1 });
-  assert.deepEqual(fitNarration([8, 28, 42], 63.8), { count: 3, speed: 78 / 63.8, omitted: 0 });
+test("long narration removes template prompts before extending a scene to keep every lesson cue", () => {
+  const prompt = { duration: 8, template: true };
+  const openingClaim = { duration: 48 };
+  const closingClaim = { duration: 5 };
+  const clips = [prompt, openingClaim, closingClaim];
+  assert.deepEqual(fitNarration(clips, 25), { clips: [openingClaim, closingClaim], seconds: 25, speed: 53 / 24.8, omittedPrompts: 1 });
+  assert.deepEqual(fitNarration(clips, 64), { clips, seconds: 64, speed: 1, omittedPrompts: 0 });
+  const longer = fitNarration([prompt, openingClaim, { duration: 30 }], 25);
+  assert.equal(longer.seconds, 37);
+  assert.deepEqual(longer.clips, [openingClaim, { duration: 30 }]);
+  assert.ok(longer.speed <= 2.15);
 });
 
 test("export keeps fitting platforms when another edition cannot encode", async () => {

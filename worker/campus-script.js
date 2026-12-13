@@ -64,10 +64,12 @@ const scenes = (words, id, seconds, claims = []) => {
 export const splitClaims = text => text.match(/[^。！？!?\n]+[。！？!?]?/gu)?.flatMap(part =>
   part.split(/\.(?=\s|$)|[；;]/u).map(value => value.trim()).filter(Boolean)) ?? [];
 
+export const isTemplateNarration = (scene, language) => scene.narration === copy[language][scene.id]?.[1];
+
 export function auditScenes(scenes, language) {
   const texts = scenes.flatMap(scene => [
     ...scene.claims,
-    ...(scene.narration === copy[language][scene.id]?.[1] ? [] : [scene.narration]),
+    ...(isTemplateNarration(scene, language) ? [] : [scene.narration]),
   ]);
   return [...new Set(texts.flatMap(splitClaims))].map(citeClaim);
 }

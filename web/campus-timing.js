@@ -1,14 +1,15 @@
 const maxNarrationSpeed = 2.15;
 
-export function fitNarration(clips, room) {
-  let time = 0;
-  let count = 0;
-  for (const clip of clips) {
-    if (time + clip > room * maxNarrationSpeed) break;
-    time += clip;
-    count++;
-  }
-  return { count, speed: Math.max(1, time / room), omitted: clips.length - count };
+export function fitNarration(clips, seconds) {
+  const room = seconds - 0.2;
+  const duration = items => items.reduce((sum, clip) => sum + clip.duration, 0);
+  const kept = duration(clips) <= room * maxNarrationSpeed ? clips : clips.filter(clip => !clip.template);
+  const speechTime = duration(kept);
+  const fittedSeconds = Math.max(seconds, Math.ceil(speechTime / maxNarrationSpeed + 0.2));
+  return {
+    clips: kept, seconds: fittedSeconds, speed: Math.max(1, speechTime / (fittedSeconds - 0.2)),
+    omittedPrompts: clips.length - kept.length,
+  };
 }
 
 export async function collectCampusExports(renders, encode, onProgress) {

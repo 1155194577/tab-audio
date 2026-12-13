@@ -6,6 +6,7 @@ import { readPcm16 } from "./alignment-tts.js";
 import { trackCues } from "./campus-cues.js";
 import { collectCampusExports, fitNarration } from "./campus-timing.js";
 import { prepareRender } from "../worker/campus-agents.js";
+import { isTemplateNarration } from "../worker/campus-script.js";
 
 const palette = {
   jade: { shirt: "#207968", skin: "#E4AD89", hair: "#192C38" },
@@ -52,26 +53,44 @@ export async function buildMedia(input, onProgress = () => {}) {
     throw new Error("Chinese fonts did not load. Check your connection and retry.");
   }
 
-  const voiceBuffer = new Float32Array(edition.seconds * sampleRate);
   const cues = [];
   const warnings = [];
+  const fittedTracks = [];
+  const fittedScenes = [];
+  let totalSeconds = 0;
   const claimStatus = new Map(edition.audit.map(claim => [claim.text, claim.status]));
   for (const [index, track] of tracks.entries()) {
-    const lines = trackCues(track.lines, claimStatus);
+    const [prompt, ...claims] = track.lines;
+    const scene = edition.scenes[index];
+    const lines = [
+      ...trackCues([prompt], claimStatus).map(line => ({ ...line, template: isTemplateNarration(scene, edition.language) })),
+      ...trackCues(claims, claimStatus),
+    ];
     const clips = [];
-    for (const line of lines) clips.push(await narration(line.text, voice));
-    const room = track.end - track.start - 0.2;
-    const { count: kept, speed, omitted } = fitNarration(clips.map(clip => clip.length / sampleRate), room);
-    if (omitted) warnings.push(`${edition.name} / ${track.title}: some narration was omitted to fit the scene. Shorten the script or choose a longer edition to include it.`);
+    for (const line of lines) {
+      const audio = await narration(line.text, voice);
+      clips.push({ ...line, audio, duration: audio.length / sampleRate });
+    }
+    const fit = fitNarration(clips, scene.seconds);
+    if (fit.omittedPrompts) warnings.push(`${edition.name} / ${track.title}: template prompts were omitted to make room for your lesson.`);
+    if (fit.seconds > scene.seconds) warnings.push(`${edition.name} / ${track.title}: extended from ${scene.seconds}s to ${fit.seconds}s to include all lesson narration.`);
+    fittedScenes.push({ ...scene, seconds: fit.seconds, ...(fit.omittedPrompts ? { narration: "" } : {}) });
+    fittedTracks.push({ ...track, start: totalSeconds, end: totalSeconds + fit.seconds, fit });
+    totalSeconds += fit.seconds;
+    if (totalSeconds > 180) throw new Error("Lesson narration cannot fit in a 3-minute video. Shorten the script and try again.");
+    onProgress((index + 1) / tracks.length);
+  }
+  const voiceBuffer = new Float32Array(totalSeconds * sampleRate);
+  for (const track of fittedTracks) {
+    const { speed, clips } = track.fit;
     let cursor = Math.round((track.start + 0.1) * sampleRate);
-    for (const [i, clip] of clips.slice(0, kept).entries()) {
+    for (const { audio: clip, text, status } of clips) {
       const count = Math.floor(clip.length / speed);
       if (!count) continue;
       const start = cursor / sampleRate;
       const end = (cursor + count) / sampleRate;
       const samples = voiceBuffer.subarray(cursor, cursor + count);
       for (let j = 0; j < count; j++) samples[j] = clip[Math.floor(j * speed)] * 0.78;
-      const { text, status } = lines[i];
       let timed = [];
       if (samples.some(sample => Math.abs(sample) > 0.0001)) {
         timed = alignBySpeech(words(text, edition.language), samples, end - start)
@@ -80,9 +99,10 @@ export async function buildMedia(input, onProgress = () => {}) {
       cues.push({ text, start, end, words: timed, status });
       cursor += count;
     }
-    onProgress((index + 1) / tracks.length);
   }
-  return { ...render, audio: mixSoundtrack(voiceBuffer), mouth: mouthEnvelope(voiceBuffer), cues, warnings };
+  return { ...render, edition: { ...edition, seconds: totalSeconds, scenes: fittedScenes },
+    tracks: fittedTracks.map(({ fit, ...track }) => ({ ...track, lines: fit.clips.map(clip => clip.text) })),
+    audio: mixSoundtrack(voiceBuffer), mouth: mouthEnvelope(voiceBuffer), cues, warnings };
 }
 
 function mouthEnvelope(voice) {
