@@ -29,7 +29,7 @@ fn run() -> AnyResult<()> {
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "tab-audio [open <wav> [transcript.json] [--model whisper.bin]]\n\
+                "tab-audio [open <wav> [transcript.json] [--model whisper.bin] [--nemotron model.gguf]]\n\
                 tab-audio export <in.wav> <cuts.json> <out.wav>\n\
                 tab-audio codec <mimi|speechtokenizer> <in.wav> <cuts.json> <new-output-dir>"
             );

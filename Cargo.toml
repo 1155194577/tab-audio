@@ -5,6 +5,7 @@ edition = "2024"
 
 [features]
 whisper = ["dep:whisper-rs"]
+nemotron = []
 silero = ["dep:ort"]
 fish = ["dep:fish-audio", "dep:tokio"]
 mimi = ["dep:candle-core", "dep:candle-transformers"]
