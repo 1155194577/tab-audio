@@ -164,10 +164,18 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
               <Button sx={{ alignSelf: "start" }} disabled={Boolean(busy) || !dirty || !script.trim()}
                 onClick={() => doWork("Rechecking script", async () => setScript(await onApply(script)))} variant="outlined">Apply script edits</Button>
             </>}
-            {!job.storyboard && <Typography component="div" variant="body2" lang={selected.edition.language}
-              sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: fontFamily(selected.edition.language) }}>
-              {selected.tracks.flatMap(track => track.lines).join("\n")}
-            </Typography>}
+            <Box lang={selected.edition.language}>
+              <Typography component="h3" variant="subtitle2">Spoken narration · {selected.edition.name}</Typography>
+              <Stack spacing={1} sx={{ mt: 0.75, fontFamily: fontFamily(selected.edition.language), overflowWrap: "anywhere" }}>
+                {selected.tracks.map(track => <Box key={track.start}>
+                  <Typography variant="body2" sx={{ fontFamily: "inherit", fontWeight: 700 }}>{track.title}</Typography>
+                  <Stack component="ol" spacing={0.25} sx={{ m: 0, pl: 3 }}>
+                    {track.lines.map((line, index) => <Typography component="li" variant="body2" key={index}
+                      sx={{ fontFamily: "inherit", whiteSpace: "pre-wrap" }}>{line}</Typography>)}
+                  </Stack>
+                </Box>)}
+              </Stack>
+            </Box>
             <Box component="details">
               <Typography component="summary" variant="body2" sx={{ cursor: "pointer", fontWeight: 700 }}>Storyboard · {selected.edition.scenes.length} scenes</Typography>
               <Stack component="ol" gap={0.6} lang={selected.edition.language} sx={{ pl: 3, fontFamily: fontFamily(selected.edition.language) }}>
@@ -182,7 +190,7 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
               {job.storyboard.generation === "workers-ai" ? "Drafted with Workers AI" : "Drafted using the lesson template"}
             </Typography>}
             <Alert severity={approved ? "success" : "info"}>{approved ? "Script approved." :
-              "Review the script and citation audit, then approve it to enable narration, preview and export."}</Alert>
+              "Review the spoken narration and citations on each platform tab, then approve to enable preview and export."}</Alert>
             <Button variant="contained" sx={{ alignSelf: "start" }} disabled={Boolean(busy) || dirty || approved}
               onClick={() => doWork("Approving script", onApprove)}>Approve script</Button>
           </Stack>

@@ -20,6 +20,19 @@ test("saved render manifests must be reviewed again, regardless of their approva
   }
 });
 
+test("each draft edition exposes its full spoken timeline before approval without changing it on approval", () => {
+  const draft = callCampusTool("campus_produce", { input: "等值分數" });
+  const approved = produceEditions({ storyboard: draft.storyboard, approved: true });
+  const prompts = new Set();
+  for (const [index, render] of draft.renders.entries()) {
+    assert.deepEqual(render.tracks.map(track => track.lines),
+      render.edition.scenes.map(scene => [scene.narration, ...scene.claims]));
+    assert.deepEqual(render.tracks, approved.renders[index].tracks);
+    prompts.add(render.tracks[0].lines[0]);
+  }
+  assert.equal(prompts.size, draft.renders.length);
+});
+
 test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
   const { sources } = callCampusTool("campus_search_curriculum", { query: "分数" });
   assert.ok(sources.some(source => source.collection === "Hong Kong EDB"));
