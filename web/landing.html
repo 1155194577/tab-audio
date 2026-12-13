@@ -137,6 +137,23 @@
         background: var(--primary);
         animation: caret-blink 1.1s steps(1) infinite;
       }
+      .hero-shot {
+        margin: 2.75rem 0 0;
+      }
+      .hero-shot img {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 24px;
+        border: 1px solid var(--faint);
+        box-shadow: 0 24px 56px rgba(0, 0, 0, 0.14);
+      }
+      .hero-shot figcaption {
+        margin-top: 0.75rem;
+        text-align: center;
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
       @keyframes caret-blink { 50% { opacity: 0; } }
       @media (prefers-reduced-motion: reduce) {
         .prompt-demo .caret { animation: none; }
@@ -374,6 +391,10 @@
           <div class="prompt-demo" aria-label="Example agent prompt">
             <span id="typewriter">Replace the price 100 HKD into 200 HKD in this speech</span><span class="caret" aria-hidden="true"></span>
           </div>
+          <figure class="hero-shot">
+            <img src="/01-ghost-edit.png" alt="Tab Audio editor showing a filler suggestion as ghost text in the bundled diary transcript" width="1160" height="865">
+            <figcaption>The bundled 27.9-second diary, opened with no account and no download — fillers wait as ghost text.</figcaption>
+          </figure>
         </section>
 
         <section class="section" id="agent">
