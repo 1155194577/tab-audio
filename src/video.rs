@@ -11,6 +11,21 @@ use std::process::{Command, Stdio};
 
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
+
+#[derive(Clone, Copy, Debug)]
+pub struct RenderSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+pub const LANDSCAPE: RenderSize = RenderSize {
+    width: 1280,
+    height: 720,
+};
+pub const PORTRAIT: RenderSize = RenderSize {
+    width: 1080,
+    height: 1920,
+};
 pub const FPS: u32 = 30;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -24,6 +39,9 @@ pub struct Scene {
     /// Frame rate of the background sequence; output frames sample it by time.
     #[serde(default = "default_background_fps")]
     pub background_fps: f64,
+    /// Keywords shown as a large card while the scene plays.
+    #[serde(default)]
+    pub on_screen: Vec<String>,
 }
 
 fn default_background_fps() -> f64 {
@@ -42,6 +60,7 @@ pub fn plan_scenes(words: &[Word], duration: f64, gap: f64) -> Vec<Scene> {
                 end: pair[0].end.min(duration),
                 background: None,
                 background_fps: 30.0,
+                on_screen: Vec::new(),
             });
             start = pair[1].start;
         }
@@ -51,6 +70,7 @@ pub fn plan_scenes(words: &[Word], duration: f64, gap: f64) -> Vec<Scene> {
         end: duration,
         background: None,
         background_fps: 30.0,
+        on_screen: Vec::new(),
     });
     scenes
 }
@@ -83,7 +103,7 @@ fn lerp(a: u8, b: u8, t: f64) -> u8 {
     (a as f64 + (b as f64 - a as f64) * t).round() as u8
 }
 
-fn font_file() -> Option<std::path::PathBuf> {
+pub fn font_file() -> Option<std::path::PathBuf> {
     if let Some(font) = std::env::var_os("TAB_AUDIO_FONT") {
         return Some(std::path::PathBuf::from(font));
     }
@@ -101,15 +121,40 @@ fn font_file() -> Option<std::path::PathBuf> {
 fn drawtext_word(text: &str, start: f64, end: f64, font: &Path) -> String {
     let text = text.replace('\'', "\u{2019}").replace('\\', "");
     format!(
-        "drawtext=fontfile={}:text='{}':fontsize=120:fontcolor=0xf3eef7:\
-         x=(w-text_w)/2:y=(h-text_h)/2-80:enable='between(t,{start:.3},{end:.3})'",
+        "drawtext=fontfile={}:text='{}':fontsize=120:fontcolor=0xf3eef7:borderw=4:\
+         bordercolor=black@0.5:x=(w-text_w)/2:y=0.42*(h-text_h):\
+         enable='between(t,{start:.3},{end:.3})'",
         font.display(),
         text
     )
 }
 
+fn drawtext_on_screen(scene: &Scene, font: &Path) -> Option<String> {
+    let text = scene.on_screen.join("  \u{b7}  ");
+    if text.is_empty() {
+        return None;
+    }
+    let text = text.replace('\'', "\u{2019}").replace('\\', "");
+    Some(format!(
+        "drawtext=fontfile={}:text='{}':fontsize=90:fontcolor=0xd0bcff:borderw=4:\
+         bordercolor=black@0.5:x=(w-text_w)/2:y=0.10*h:\
+         enable='between(t,{:.3},{:.3})'",
+        font.display(),
+        text,
+        scene.start,
+        scene.end
+    ))
+}
+
 /// Render `wav` with `words` and `scenes` into an mp4 at `output`.
-pub fn render(wav: &Path, words: &[Word], scenes: &[Scene], output: &Path) -> crate::AnyResult<()> {
+pub fn render(
+    wav: &Path,
+    words: &[Word],
+    scenes: &[Scene],
+    size: RenderSize,
+    bgm: Option<&Path>,
+    output: &Path,
+) -> crate::AnyResult<()> {
     let duration = crate::audio::Audio::read_wav(wav)?.duration();
     let first = words.first().ok_or("transcript has no words")?;
     if !(first.start >= 0.0 && words.last().is_some_and(|w| w.end <= duration + 1.0)) {
@@ -120,6 +165,11 @@ pub fn render(wav: &Path, words: &[Word], scenes: &[Scene], output: &Path) -> cr
 
     let mut filters: Vec<String> = Vec::new();
     if let Some(font) = &font {
+        for scene in scenes {
+            if let Some(card) = drawtext_on_screen(scene, font) {
+                filters.push(card);
+            }
+        }
         for (i, word) in words.iter().enumerate() {
             let end = words
                 .get(i + 1)
@@ -128,12 +178,21 @@ pub fn render(wav: &Path, words: &[Word], scenes: &[Scene], output: &Path) -> cr
             filters.push(drawtext_word(&word.text, word.start, end, font));
         }
     }
-    let filter_complex = if filters.is_empty() {
+    let mut filter_complex = if filters.is_empty() {
         "[0:v]null[v]".to_owned()
     } else {
         format!("[0:v]{}[v]", filters.join(","))
     };
+    let mut audio_map = "1:a";
+    if bgm.is_some() {
+        filter_complex.push_str(";[2:a]volume=0.15[bg];[1:a][bg]amix=inputs=2:duration=first[a]");
+        audio_map = "[a]";
+    }
 
+    let bgm_paths: Vec<String> = bgm
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
     let ffmpeg = std::env::var_os("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into());
     let mut child = Command::new(ffmpeg)
         .args([
@@ -146,7 +205,7 @@ pub fn render(wav: &Path, words: &[Word], scenes: &[Scene], output: &Path) -> cr
             "-pix_fmt",
             "rgb24",
             "-s",
-            &format!("{WIDTH}x{HEIGHT}"),
+            &format!("{}x{}", size.width, size.height),
             "-r",
             &FPS.to_string(),
             "-i",
@@ -154,13 +213,14 @@ pub fn render(wav: &Path, words: &[Word], scenes: &[Scene], output: &Path) -> cr
             "-i",
         ])
         .arg(wav)
+        .args(bgm_paths.iter().flat_map(|path| ["-i", path.as_str()]))
         .args([
             "-filter_complex",
             &filter_complex,
             "-map",
             "[v]",
             "-map",
-            "1:a",
+            audio_map,
         ])
         .args([
             "-c:v",
@@ -186,33 +246,44 @@ pub fn render(wav: &Path, words: &[Word], scenes: &[Scene], output: &Path) -> cr
         .spawn()?;
     let mut stdin = child.stdin.take().ok_or("cannot pipe frames to ffmpeg")?;
 
-    let mut frame = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+    let mut frame = vec![0u8; (size.width * size.height * 3) as usize];
     let mut cache: Option<(u64, Vec<u8>)> = None;
-    for f in 0..frames {
-        let t = f as f64 / FPS as f64;
-        let scene = scenes.partition_point(|s| s.start <= t).saturating_sub(1);
-        let background = match scenes.get(scene).and_then(|s| s.background.as_deref()) {
-            Some(pattern) => {
-                let index = background_index(&scenes[scene], t);
-                Some(load_background(pattern, index, &mut cache)?)
-            }
-            None => None,
-        };
-        paint_frame(
-            &mut frame,
-            words,
-            scenes,
-            duration,
-            t,
-            background.as_deref(),
-        );
-        stdin.write_all(&frame)?;
-    }
+    let written = (|| -> crate::AnyResult<()> {
+        for f in 0..frames {
+            let t = f as f64 / FPS as f64;
+            let scene = scenes.partition_point(|s| s.start <= t).saturating_sub(1);
+            let background = match scenes.get(scene).and_then(|s| s.background.as_deref()) {
+                Some(pattern) => {
+                    let index = background_index(&scenes[scene], t);
+                    Some(load_background(pattern, index, size, &mut cache)?)
+                }
+                None => None,
+            };
+            paint_frame(
+                &mut frame,
+                size,
+                words,
+                scenes,
+                duration,
+                t,
+                background.as_deref(),
+            );
+            stdin
+                .write_all(&frame)
+                .map_err(|e| format!("cannot pipe frames to ffmpeg: {e}"))?;
+        }
+        Ok(())
+    })();
     drop(stdin);
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+    }
     let result = child.wait()?;
     if !result.success() {
-        return Err(format!("ffmpeg failed with status {result}").into());
+        return Err(format!("ffmpeg failed: {}", stderr.trim()).into());
     }
+    written?;
     Ok(())
 }
 
@@ -226,6 +297,7 @@ fn background_index(scene: &Scene, t: f64) -> u64 {
 fn load_background(
     pattern: &str,
     index: u64,
+    size: RenderSize,
     cache: &mut Option<(u64, Vec<u8>)>,
 ) -> crate::AnyResult<Vec<u8>> {
     if let Some((cached, data)) = cache {
@@ -245,7 +317,7 @@ fn load_background(
         index -= 1;
     };
     let (width, height, data) = read_ppm(&path)?;
-    let cropped = cover_crop(width, height, &data);
+    let cropped = cover_crop(size, width, height, &data);
     *cache = Some((index, cropped.clone()));
     Ok(cropped)
 }
@@ -305,24 +377,24 @@ fn read_ppm(path: &Path) -> crate::AnyResult<(u32, u32, Vec<u8>)> {
 }
 
 /// Scale an image to cover the output size, keeping aspect, and center-crop.
-fn cover_crop(width: u32, height: u32, data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+fn cover_crop(size: RenderSize, width: u32, height: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; (size.width * size.height * 3) as usize];
     if width == 0 || height == 0 {
         return out;
     }
-    let scale = (WIDTH as f64 / width as f64).max(HEIGHT as f64 / height as f64);
+    let scale = (size.width as f64 / width as f64).max(size.height as f64 / height as f64);
     let shown_w = (width as f64 * scale) as u32;
     let shown_h = (height as f64 * scale) as u32;
-    let off_x = shown_w.saturating_sub(WIDTH) / 2;
-    let off_y = shown_h.saturating_sub(HEIGHT) / 2;
-    for y in 0..HEIGHT {
+    let off_x = shown_w.saturating_sub(size.width) / 2;
+    let off_y = shown_h.saturating_sub(size.height) / 2;
+    for y in 0..size.height {
         let sy = (y + off_y.min(shown_h.saturating_sub(1))) as f64 / scale;
         let sy = (sy as u32).min(height - 1) as usize;
-        for x in 0..WIDTH {
+        for x in 0..size.width {
             let sx = (x + off_x.min(shown_w.saturating_sub(1))) as f64 / scale;
             let sx = (sx as u32).min(width - 1) as usize;
             let src = (sy * width as usize + sx) * 3;
-            let dst = ((y * WIDTH + x) * 3) as usize;
+            let dst = ((y * size.width + x) * 3) as usize;
             out[dst..dst + 3].copy_from_slice(&data[src..src + 3]);
         }
     }
@@ -345,6 +417,7 @@ fn active_word(words: &[Word], duration: f64, t: f64) -> usize {
 
 fn paint_frame(
     frame: &mut [u8],
+    size: RenderSize,
     words: &[Word],
     scenes: &[Scene],
     duration: f64,
@@ -353,20 +426,20 @@ fn paint_frame(
 ) {
     let scene_index = scenes.partition_point(|s| s.start <= t).saturating_sub(1);
     match background {
-        Some(pixels) if pixels.len() == (WIDTH * HEIGHT * 3) as usize => {
+        Some(pixels) if pixels.len() == (size.width * size.height * 3) as usize => {
             frame.copy_from_slice(pixels);
         }
         _ => {
             let palette = &PALETTES[scene_index % PALETTES.len()];
-            for y in 0..HEIGHT {
-                let k = y as f64 / HEIGHT as f64;
+            for y in 0..size.height {
+                let k = y as f64 / size.height as f64;
                 let (r, g, b) = (
                     lerp(palette.top.0, palette.bottom.0, k),
                     lerp(palette.top.1, palette.bottom.1, k),
                     lerp(palette.top.2, palette.bottom.2, k),
                 );
-                for x in 0..WIDTH {
-                    let i = ((y * WIDTH + x) * 3) as usize;
+                for x in 0..size.width {
+                    let i = ((y * size.width + x) * 3) as usize;
                     frame[i] = r;
                     frame[i + 1] = g;
                     frame[i + 2] = b;
@@ -376,16 +449,17 @@ fn paint_frame(
     }
 
     let active = active_word(words, duration, t);
-    let margin = 60.0_f64;
-    let scale = (WIDTH as f64 - 2.0 * margin) / duration;
-    let band_top = 460.0;
-    let band_bottom = 650.0;
+    let margin = (size.width as f64 * 0.05).max(24.0);
+    let scale = (size.width as f64 - 2.0 * margin) / duration;
+    let band_top = size.height as f64 * 0.66;
+    let band_bottom = size.height as f64 * 0.90;
     if background.is_some() {
         darken_rect(
             frame,
+            size,
             0.0,
             band_top - 12.0,
-            WIDTH as f64,
+            size.width as f64,
             band_bottom - band_top + 24.0,
             0.55,
         );
@@ -413,6 +487,7 @@ fn paint_frame(
             let glow = if wi == active { 2.0 } else { 0.0 };
             fill_rect(
                 frame,
+                size,
                 x0 - glow,
                 y - glow,
                 (x1 - x0) + 2.0 * glow,
@@ -422,25 +497,34 @@ fn paint_frame(
         }
     }
 
-    let progress = t / duration * WIDTH as f64;
+    let progress = t / duration * size.width as f64;
     fill_rect(
         frame,
+        size,
         0.0,
-        (HEIGHT - 6) as f64,
+        (size.height - 6) as f64,
         progress,
         6.0,
         (208, 188, 255),
     );
 }
 
-fn fill_rect(frame: &mut [u8], x0: f64, y0: f64, width: f64, height: f64, color: (u8, u8, u8)) {
+fn fill_rect(
+    frame: &mut [u8],
+    size: RenderSize,
+    x0: f64,
+    y0: f64,
+    width: f64,
+    height: f64,
+    color: (u8, u8, u8),
+) {
     let x0 = x0.max(0.0);
     let y0 = y0.max(0.0);
-    let x1 = (x0 + width).min(WIDTH as f64);
-    let y1 = (y0 + height).min(HEIGHT as f64);
+    let x1 = (x0 + width).min(size.width as f64);
+    let y1 = (y0 + height).min(size.height as f64);
     for y in y0 as u32..y1 as u32 {
         for x in x0 as u32..x1 as u32 {
-            let i = ((y * WIDTH + x) * 3) as usize;
+            let i = ((y * size.width + x) * 3) as usize;
             frame[i] = color.0;
             frame[i + 1] = color.1;
             frame[i + 2] = color.2;
@@ -448,15 +532,23 @@ fn fill_rect(frame: &mut [u8], x0: f64, y0: f64, width: f64, height: f64, color:
     }
 }
 
-fn darken_rect(frame: &mut [u8], x0: f64, y0: f64, width: f64, height: f64, amount: f64) {
+fn darken_rect(
+    frame: &mut [u8],
+    size: RenderSize,
+    x0: f64,
+    y0: f64,
+    width: f64,
+    height: f64,
+    amount: f64,
+) {
     let x0 = x0.max(0.0);
     let y0 = y0.max(0.0);
-    let x1 = (x0 + width).min(WIDTH as f64);
-    let y1 = (y0 + height).min(HEIGHT as f64);
+    let x1 = (x0 + width).min(size.width as f64);
+    let y1 = (y0 + height).min(size.height as f64);
     let keep = 1.0 - amount.clamp(0.0, 1.0);
     for y in y0 as u32..y1 as u32 {
         for x in x0 as u32..x1 as u32 {
-            let i = ((y * WIDTH + x) * 3) as usize;
+            let i = ((y * size.width + x) * 3) as usize;
             frame[i] = (frame[i] as f64 * keep) as u8;
             frame[i + 1] = (frame[i + 1] as f64 * keep) as u8;
             frame[i + 2] = (frame[i + 2] as f64 * keep) as u8;
@@ -476,7 +568,7 @@ pub fn render_file(
         Some(path) => serde_json::from_reader(std::fs::File::open(path)?)?,
         None => plan_scenes(&words, duration, 0.4),
     };
-    render(wav, &words, &scenes, output)
+    render(wav, &words, &scenes, LANDSCAPE, None, output)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -528,6 +620,7 @@ mod tests {
             end: 3.0,
             background: Some("out/f%03d.ppm".into()),
             background_fps: 25.0,
+            on_screen: Vec::new(),
         };
         assert_eq!(background_index(&scene, 1.0), 0);
         assert_eq!(background_index(&scene, 1.5), 12);
@@ -554,8 +647,8 @@ mod tests {
     #[test]
     fn cover_crop_fills_output_and_keeps_center() {
         let data = vec![128u8; 100 * 100 * 3];
-        let out = cover_crop(100, 100, &data);
-        assert_eq!(out.len(), (WIDTH * HEIGHT * 3) as usize);
+        let out = cover_crop(LANDSCAPE, 100, 100, &data);
+        assert_eq!(out.len(), (LANDSCAPE.width * LANDSCAPE.height * 3) as usize);
         assert!(out.chunks(3).all(|px| px == [128, 128, 128]));
     }
 }

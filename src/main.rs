@@ -32,6 +32,7 @@ fn run() -> AnyResult<()> {
                 "tab-audio [open <wav> [transcript.json] [--model whisper.bin]]\n\
                 tab-audio export <in.wav> <cuts.json> <out.wav>\n\
                 tab-audio video <in.wav> <words.json> [scenes.json] <out.mp4>\n\
+                tab-audio lesson <lesson.json> <out-dir> [--tts fish|espeak] [--platforms douyin,bilibili]\n\
                 tab-audio codec <mimi|speechtokenizer> <in.wav> <cuts.json> <new-output-dir>"
             );
             return Ok(());
@@ -58,6 +59,9 @@ fn run() -> AnyResult<()> {
             Plan::build(&audio, &cuts, &[]).write(&audio, File::create_new(output)?)?;
             println!("Wrote {}", Path::new(output).display());
             return Ok(());
+        }
+        [cmd, rest @ ..] if cmd == "lesson" => {
+            return tab_audio::lesson::run(rest);
         }
         [cmd, name, input, edits, output] if cmd == "codec" => {
             return codec::benchmark(name, Path::new(input), Path::new(edits), Path::new(output));

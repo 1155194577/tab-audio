@@ -8,6 +8,8 @@ pub mod feedback;
 pub mod infill;
 pub mod input;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod lesson;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ml;
 pub mod playback;
 pub mod save;
