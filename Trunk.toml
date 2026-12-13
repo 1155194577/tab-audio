@@ -4,4 +4,4 @@ ignore = ["web/generated", "node_modules"]
 [[hooks]]
 stage = "pre_build"
 command = "npm"
-command_arguments = ["run", "build"]
+command_arguments = ["run", "build:web"]
