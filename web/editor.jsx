@@ -4,7 +4,7 @@ import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import { alpha } from "@mui/material/styles";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { scoreSuggestion } from "./jev-score.js";
+import { formatJevRating, scoreSuggestion } from "./jev-score.js";
 import { waveformSeekHandlers } from "./waveform.js";
 
 export const clock = (time) => {
@@ -118,15 +118,15 @@ function JevReview({ engine, request, revision, index, suggestion }) {
     {state.error && <Alert severity="error">{state.error}</Alert>}
     {result && <Stack spacing={0.5} aria-live="polite">
       {result.takes.map((rating, i) => <Typography key={i} variant="body2">
-        Take {i + 1}: {rating.toFixed(2)}/5
+        Take {i + 1}: {formatJevRating(rating)}/5
       </Typography>)}
       {result.takes.length > 0 && <Typography variant="body2">
-        {result.recommended ? `Jev recommends take ${result.recommended}.` : "Jev rated both takes equally."}
+        {result.recommended ? `Jev recommends take ${result.recommended}.` : "Takes rated equally"}
         {result.recommended && result.recommended === suggestion.removedTake
           ? ` This cut would remove take ${result.recommended}; listen before applying it.`
           : null}
       </Typography>}
-      {result.join !== null && <Typography variant="body2">Cut join: {result.join.toFixed(2)}/5</Typography>}
+      {result.join !== null && <Typography variant="body2">Cut join: {formatJevRating(result.join)}/5</Typography>}
       {result.badCut && <Alert severity="warning">Possible bad cut. Listen to the join before applying.</Alert>}
     </Stack>}
   </>;

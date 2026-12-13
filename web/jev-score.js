@@ -1,5 +1,7 @@
 const joinQuestion = "Rate how natural and continuous the audio sounds across the edit from 1 to 5.";
 
+export const formatJevRating = rating => rating.toFixed(2);
+
 export function scoreWav(samples) {
   const data = new ArrayBuffer(44 + samples.length * 2);
   const bytes = new Uint8Array(data);
@@ -41,6 +43,8 @@ export async function scoreSuggestion({ engine, request, revision, index, sugges
   }
   const takes = suggestion.takes ? [await rating(0), await rating(1)] : [];
   const join = suggestion.joinContext ? await rating(2, joinQuestion) : null;
-  const recommended = takes.length && takes[0] !== takes[1] ? (takes[0] > takes[1] ? 1 : 2) : null;
+  const [first, second] = takes;
+  const recommended = takes.length && formatJevRating(first) !== formatJevRating(second)
+    ? (first > second ? 1 : 2) : null;
   return { takes, join, recommended, badCut: join !== null && join < 3 };
 }

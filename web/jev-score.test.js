@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { scoreSuggestion, scoreWav } from "./jev-score.js";
+import { formatJevRating, scoreSuggestion, scoreWav } from "./jev-score.js";
 
 test("score requests contain mono 16 kHz PCM16 WAV", () => {
   const wav = scoreWav(Float32Array.of(-1, 0.5, 1));
@@ -38,4 +38,16 @@ test("scores both takes on the same prompt and flags a low-scoring join", async 
   assert.deepEqual(options.slice(0, 2), [null, null]);
   assert.match(options[2], /natural and continuous/);
   assert.deepEqual(result, { takes: [4, 3.5], join: 2.5, recommended: 1, badCut: true });
+});
+
+test("does not recommend a take when its rating only differs below the displayed precision", async () => {
+  const ratings = [5, 4.999];
+  const result = await scoreSuggestion({
+    suggestion: { takes: [{}, {}] },
+    signal: new AbortController().signal,
+    engine: { async scoreAudio() { return Float32Array.of(0); } },
+    async request() { return Response.json({ rating: ratings.shift() }); },
+  });
+  assert.deepEqual(result.takes.map(formatJevRating), ["5.00", "5.00"]);
+  assert.equal(result.recommended, null);
 });
