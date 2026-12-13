@@ -295,14 +295,13 @@ function Studio() {
         setError("Select the next recordings still marked Not uploaded.");
         return;
       }
-      files.forEach((file, index) => editLog.record("input", recordingFlow(projectId, (resume ? waiting : 0) + index),
-        fileMetadata(file), { contextId: batch }));
       files = ordered;
     }
     if (!resume && dirty && !window.confirm("Discard your unsaved work and start a new batch?")) return;
     setBusy("Preparing and uploading audio");
     setProgress(0);
     try {
+      const offset = resume ? waiting : 0;
       let projectId = id;
       if (!resume) {
         const next = await videoRequest("", { method: "POST", input: { names: files.map(file => file.name) } });
@@ -315,8 +314,10 @@ function Studio() {
         setIndex(0);
         setId(projectId);
       }
+      files.forEach((file, index) => editLog.record("input", recordingFlow(projectId, offset + index),
+        fileMetadata(file), { contextId: batch }));
       for (let i = 0; i < files.length; i += videoUploadChunk) {
-        await uploadVideoChunk(projectId, (resume ? waiting : 0) + i, files.slice(i, i + videoUploadChunk));
+        await uploadVideoChunk(projectId, offset + i, files.slice(i, i + videoUploadChunk));
         setProgress(Math.min(i + videoUploadChunk, files.length) / files.length);
       }
     } catch (error) { setError(error.message); }
