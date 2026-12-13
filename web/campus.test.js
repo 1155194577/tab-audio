@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { callCampusTool, prepareRender, produceEditions } from "../worker/campus-agents.js";
+import worker from "../worker/index.js";
+import { parseCampusCsv } from "./campus-csv.js";
+
+test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
+  const { sources } = callCampusTool("campus_search_curriculum", { query: "分数" });
+  assert.ok(sources.some(source => source.collection === "Hong Kong EDB"));
+  assert.ok(sources.some(source => source.collection === "PEP 人教版"));
+  const zh = callCampusTool("campus_generate_storyboard", { input: "語文要素", language: "zh-Hant" });
+  assert.ok(zh.audit.every(claim => claim.sources[0].collection === "Unified Edition 统编版"));
+  zh.scenes[1].claims = ["統編小學語文教科書不以語言文字訓練的基本要素組織單元內容。"];
+  const { renders } = produceEditions({ storyboard: zh });
+  for (const render of renders) {
+    assert.deepEqual(render.edition.audit, [{ text: zh.scenes[1].claims[0], status: "unverified", sources: [] }]);
+  }
+});
+
+test("A2A production returns four genuinely different vertical edits with a rebuilt manifest", async () => {
+  const origin = "https://campus.test";
+  const card = await (await worker.fetch(new Request(origin + "/.well-known/agent-card.json"), {})).json();
+  assert.equal(card.preferredTransport, "JSONRPC");
+  const request = new Request(card.url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "message/send", params: { message: {
+      kind: "message", role: "user", messageId: "lesson", parts: [{ kind: "data", data: {
+        skill: "campus_produce", args: { input: "等值分数", language: "zh-Hans", voice: "bright" },
+      } }],
+    } } }),
+  });
+  const rpc = await (await worker.fetch(request, {})).json();
+  const { renders } = rpc.result.parts[0].data;
+  assert.deepEqual(renders.map(render => render.edition.seconds), [45, 60, 135, 35]);
+  assert.deepEqual(renders.map(render => render.edition.scenes[0].id), ["quick", "share", "outline", "swipe"]);
+  assert.ok(renders.at(-1).edition.tags.includes("课堂笔记"));
+  for (const render of renders) {
+    assert.equal(render.renderUrl, origin + "/campus?render=1");
+    assert.equal(render.width / render.height, 9 / 16);
+    assert.equal(render.tracks.at(-1).end, render.edition.seconds);
+    assert.equal(render.voice, "bright");
+    assert.equal(render.edition.audit[0].status, "verified");
+    assert.equal(prepareRender({ broadcast: { ...render, edition: { ...render.edition, audit: [] } } }).edition.audit[0].status, "verified");
+  }
+});
+
+test("CSV preserves BOM, multiline plans, quote escapes and per-row script choice", () => {
+  const defaults = { kind: "knowledge", language: "zh-Hant", presenter: "jade", voice: "calm" };
+  const rows = parseCampusCsv('\uFEFFlesson_plan,language\r\n"用圖表示半個蛋糕，寫下""一半""。\n比較大小。",zh-Hant\r\n分数,zh-Hans', defaults);
+  assert.deepEqual(rows.map(({ input, language, kind }) => ({ input, language, kind })), [
+    { input: '用圖表示半個蛋糕，寫下"一半"。\n比較大小。', language: "zh-Hant", kind: "lesson" },
+    { input: "分数", language: "zh-Hans", kind: "lesson" },
+  ]);
+  assert.throws(() => parseCampusCsv('input\n"bad', defaults), /unclosed/);
+  assert.throws(() => parseCampusCsv("input,language\n分数,zh", defaults), /row 1/);
+});

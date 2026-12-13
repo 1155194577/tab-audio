@@ -1,4 +1,5 @@
 import { authenticate } from "./auth.js";
+import { campusAgentCard, campusMessage } from "./campus-a2a.js";
 import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
 import { planEdits, plannerInput } from "./planner.js";
 import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
@@ -48,6 +49,24 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/campus") {
+      return env.ASSETS.fetch(new Request(new URL("/campus.html", url), request));
+    }
+    if (path === "/.well-known/agent-card.json") {
+      return request.method === "GET" ? json(campusAgentCard(url.origin)) : fail("Method not allowed", 405, { Allow: "GET" });
+    }
+    if (path === "/api/campus/a2a") {
+      if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
+      if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+        return fail("Use application/json", 415);
+      }
+      const raw = await readBody(request, 64 * 1024);
+      if (!raw) return fail("Campus request exceeds 64 KB", 413);
+      let message;
+      try { message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); }
+      catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
+      return json(campusMessage(message, url.origin));
+    }
     if (path === "/") {
       const editorParams = ["billing", "code", "state", "error", "error_description", "iss"];
       if (editorParams.some(key => url.searchParams.has(key))) return env.ASSETS.fetch(request);

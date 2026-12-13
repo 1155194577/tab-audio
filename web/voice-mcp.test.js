@@ -81,7 +81,17 @@ test("MCP batch queues, isolates sources, aligns words, proposes and renders cut
   assert.deepEqual((await result(await own("initialize", { protocolVersion: "2025-03-26" }))).capabilities, { tools: {}, prompts: {} });
   assert.equal((await own("notifications/initialized", {}, { id: false })).status, 202);
   const list = await result(await own("tools/list"));
-  assert.equal(list.tools.length, 9);
+  assert.equal(list.tools.filter(({ name }) => !name.startsWith("campus_")).length, 9);
+  assert.deepEqual(list.tools.filter(({ name }) => name.startsWith("campus_")).map(({ name }) => name), [
+    "campus_search_curriculum", "campus_generate_storyboard", "campus_adapt_platform",
+    "campus_broadcast", "campus_render_vertical", "campus_produce",
+  ]);
+  const draft = (await tool(own, "campus_generate_storyboard", { input: "等值分數" })).structuredContent;
+  assert.equal(draft.audit[0].status, "verified");
+  const edition = (await tool(own, "campus_adapt_platform", { storyboard: draft, platform: "bilibili" })).structuredContent;
+  const broadcast = (await tool(own, "campus_broadcast", { edition, presenter: "indigo" })).structuredContent;
+  const render = (await tool(own, "campus_render_vertical", { broadcast })).structuredContent;
+  assert.deepEqual([render.width, render.height, render.edition.seconds, render.presenter], [720, 1280, 135, "indigo"]);
   assert.equal((await result(await own("prompts/list"))).prompts.length, 4);
   const names = Array.from({ length: 2 }, (_, i) => ({ name: `part${i + 1}.wav`, wav_base64: base64 }));
   const { structuredContent: batch } = await tool(own, "upload_audio_batch", { files: names, glossary: ["Authgear"] });
@@ -343,7 +353,7 @@ test("supports legacy JSON-RPC batches and returns no response for notifications
   assert.deepEqual(pong, { jsonrpc: "2.0", id: 2, result: {} });
   assert.equal(invalid.error.code, -32600);
   assert.equal(discovery.id, "tools");
-  assert.equal(discovery.result.tools.length, 9);
+  assert.equal(discovery.result.tools.length, 15);
   const accepted = await send([notification, notification]);
   assert.equal(accepted.status, 202);
   assert.equal(await accepted.text(), "");
