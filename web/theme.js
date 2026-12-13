@@ -1,33 +1,100 @@
 import { createTheme } from "@mui/material/styles";
 
+// Linearity design tokens (styles.refero.design/style/a44424b2-...).
+// Reference copy: reviews/refero-linearity-DESIGN.md
+export const linearity = {
+  void: "#000000",
+  nearBlack: "#050505",
+  carbon: "#292929",
+  graphite: "#4d4d4d",
+  ash: "#666666",
+  steel: "#808080",
+  fog: "#999999",
+  silver: "#bfbfbf",
+  white: "#ffffff",
+  orange: "#ff4800",
+  ember: "#ff5e23",
+  burnt: "#ca4e17",
+  yellow: "#ffd900",
+};
+
+const display = (size, weight = 400) => ({
+  fontFamily: '"Roboto Variable", Roboto, sans-serif',
+  fontWeight: weight,
+  fontSize: size,
+  lineHeight: 1.1,
+  letterSpacing: "-0.02em",
+});
+
 export const editorTheme = (mode) => {
   const dark = mode === "dark";
+  const canvas = dark ? linearity.void : "#fdfcfc";
+  const surface = dark ? linearity.nearBlack : linearity.white;
   return createTheme({
     palette: {
       mode,
-      primary: { main: dark ? "#d0bcff" : "#65558f", contrastText: dark ? "#381e72" : "#fff" },
-      secondary: { main: dark ? "#ccc2dc" : "#625b71" },
-      success: { main: dark ? "#a8d5ba" : "#38664d", contrastText: dark ? "#102b1d" : "#fff" },
-      error: { main: dark ? "#f2b8b5" : "#b3261e" },
-      background: { default: dark ? "#141218" : "#fdf8fd", paper: dark ? "#211f26" : "#fff" },
-      text: { primary: dark ? "#e6e0e9" : "#1d1b20", secondary: dark ? "#cac4d0" : "#49454f" },
-      divider: dark ? "#49454f" : "#ded8e3",
+      primary: { main: linearity.orange, contrastText: "#000000" },
+      secondary: { main: dark ? linearity.silver : linearity.carbon },
+      success: { main: linearity.yellow, contrastText: "#000000" },
+      warning: { main: linearity.yellow, contrastText: "#000000" },
+      error: { main: linearity.ember, contrastText: "#000000" },
+      info: { main: dark ? linearity.silver : linearity.graphite },
+      background: { default: canvas, paper: surface },
+      text: {
+        primary: dark ? linearity.white : linearity.nearBlack,
+        secondary: dark ? linearity.silver : linearity.ash,
+      },
+      divider: dark ? linearity.carbon : "#e5e5e5",
     },
-    shape: { borderRadius: 16 },
+    shape: { borderRadius: 17 },
     typography: {
       fontFamily: '"Roboto Variable", Roboto, sans-serif',
-      h1: { fontSize: "clamp(2.4rem, 6vw, 3.7rem)", lineHeight: 1.05, fontWeight: 500 },
-      h2: { fontSize: "1.4rem", fontWeight: 600 },
-      h3: { fontSize: "1.15rem", fontWeight: 500 },
-      overline: { fontSize: "0.72rem", letterSpacing: "0.1em", fontWeight: 700, lineHeight: 1.5 },
-      button: { textTransform: "none", fontWeight: 600, letterSpacing: "0.01em" },
+      h1: display("clamp(2.2rem, 5.5vw, 3.4rem)"),
+      h2: display("2.8rem"),
+      h3: display("1.6rem"),
+      h4: display("1.25rem"),
+      subtitle1: { fontSize: "0.95rem", fontWeight: 500 },
+      body1: { fontSize: "0.9rem", lineHeight: 1.5 },
+      body2: { fontSize: "0.8rem", lineHeight: 1.5 },
+      caption: { fontSize: "0.72rem", color: dark ? linearity.fog : linearity.ash },
+      overline: {
+        fontSize: "0.65rem",
+        letterSpacing: "0.18em",
+        fontWeight: 500,
+        textTransform: "uppercase",
+      },
+      button: { textTransform: "none", fontWeight: 500, letterSpacing: "0.01em" },
     },
     components: {
-      MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { borderRadius: 100 } } },
-      MuiChip: { styleOverrides: { root: { borderRadius: 8 } } },
-      MuiCard: { defaultProps: { variant: "outlined" }, styleOverrides: { root: { borderRadius: 24 } } },
-      MuiDialog: { styleOverrides: { paper: { borderRadius: 28 } } },
+      MuiCssBaseline: {
+        styleOverrides: {
+          body: { backgroundColor: canvas },
+          "::selection": { backgroundColor: linearity.orange, color: "#000" },
+        },
+      },
+      MuiButton: {
+        defaultProps: { disableElevation: true },
+        styleOverrides: { root: { borderRadius: 9999, paddingInline: 16 } },
+      },
+      MuiIconButton: { styleOverrides: { root: { borderRadius: 9999 } } },
+      MuiChip: { styleOverrides: { root: { borderRadius: 9999 } } },
+      MuiToggleButton: {
+        styleOverrides: { root: { borderRadius: 9999, textTransform: "none" } },
+      },
+      MuiCard: {
+        defaultProps: { variant: "outlined" },
+        styleOverrides: { root: { borderRadius: 17, boxShadow: "none" } },
+      },
+      MuiPaper: { styleOverrides: { outlined: { boxShadow: "none" } } },
+      MuiDialog: { styleOverrides: { paper: { borderRadius: 26 } } },
+      MuiOutlinedInput: { styleOverrides: { root: { borderRadius: 17 } } },
+      MuiAppBar: {
+        defaultProps: { elevation: 0, color: "transparent" },
+        styleOverrides: { root: { borderBottom: `1px solid ${dark ? linearity.carbon : "#e5e5e5"}` } },
+      },
       MuiTooltip: { defaultProps: { arrow: true } },
+      MuiLinearProgress: { styleOverrides: { root: { borderRadius: 9999 } } },
+      MuiSlider: { styleOverrides: { root: { color: linearity.orange } } },
     },
   });
 };

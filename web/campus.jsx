@@ -16,12 +16,12 @@ import { prepareRender, reviewRender } from "../worker/campus-agents.js";
 import { platformIDs, presenters, profiles, voices } from "../worker/campus-script.js";
 import { parseCampusCsv } from "./campus-csv.js";
 import { buildMedia, createPreview, exportCampus, fontFamily, paintCampus, serverVoiceEnabled } from "./campus-media.js";
-import { editorTheme } from "./theme.js";
+import { editorTheme, linearity } from "./theme.js";
 
 const defaultSettings = { language: "zh-Hant", kind: "knowledge", presenter: "jade", voice: "calm" };
 const starter = { "zh-Hant": "等值分數", "zh-Hans": "等值分数" };
 const renderMode = new URLSearchParams(location.search).has("render");
-const theme = editorTheme("light");
+const theme = editorTheme("dark");
 const bilingualFont = 'Roboto, "Noto Sans TC", "Noto Sans SC", sans-serif';
 const friendly = error => error instanceof Error ? error.message : String(error);
 
@@ -62,7 +62,8 @@ function Audit({ edition }) {
       <Chip size="small" color="success" label={`${counts.verified} verified`} />
       <Chip size="small" color="warning" label={`${counts.unverified} unverified`} />
     </Stack>
-    {edition.audit.map((claim, index) => <Box key={index} sx={{ borderLeft: "3px solid", borderColor: claim.sources.length ? "success.main" : "warning.main", pl: 1.5 }}>
+    {edition.audit.map((claim, index) => <Box key={index} sx={{ borderLeft: "1px solid",
+      borderColor: claim.sources.length ? linearity.yellow : linearity.orange, pl: 1.5 }}>
       <Typography lang={edition.language} sx={{ fontFamily: fontFamily(edition.language), fontSize: 14 }}>{claim.text}</Typography>
       {claim.sources.length ? claim.sources.map(source => <Box key={source.id} sx={{ mt: 0.5 }}>
         <Link href={source.url} target="_blank" rel="noreferrer" variant="caption" sx={{ fontFamily: bilingualFont }}>{source.collection} · {source.locator}</Link>
@@ -139,11 +140,11 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
   const audit = () => download(new Blob([JSON.stringify(Object.fromEntries(job.renders.map(({ edition }) =>
     [edition.platform, { title: edition.title, claims: edition.audit }])), null, 2)], { type: "application/json" }), "citation-audit.json");
 
-  return <Card sx={{ borderColor: "#D8DEE6", bgcolor: "#fff" }}>
+  return <Card sx={{ borderColor: linearity.carbon, bgcolor: linearity.nearBlack }}>
     <CardContent sx={{ p: { xs: 2, md: 3 } }}>
       <Stack spacing={2.5} useFlexGap>
         <Box>
-          <Typography variant="overline" color="primary.dark">02 / production studio</Typography>
+          <Typography variant="overline" color="primary.main">02 / production studio</Typography>
           <Typography component="h2" variant="h2" lang={selected.edition.language} sx={{ fontFamily: fontFamily(selected.edition.language), overflowWrap: "anywhere" }}>
             {selected.edition.title}
           </Typography>
@@ -152,7 +153,11 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
           onChange={(_, next) => {
             editLog.record("input", job.id, { field: "platform", value: next });
             stopPlayback(); setError(""); setPlatform(next);
-          }}>
+          }}
+          sx={{ borderBottom: "1px solid", borderColor: linearity.carbon, minHeight: 40,
+            "& .MuiTab-root": { textTransform: "none", minHeight: 40, color: linearity.fog },
+            "& .Mui-selected": { color: linearity.white },
+            "& .MuiTabs-indicator": { backgroundColor: linearity.orange, height: 2, borderRadius: "9999px" } }}>
           {job.renders.map(({ edition }) => <Tab key={edition.platform} value={edition.platform}
             label={edition.name.split(" · ")[0]} disabled={Boolean(busy)} sx={{ fontFamily: bilingualFont }} />)}
         </Tabs>
@@ -178,7 +183,7 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
               <Typography component="h3" variant="subtitle2">Spoken narration · {selected.edition.name}</Typography>
               <Stack spacing={1} sx={{ mt: 0.75, fontFamily: fontFamily(selected.edition.language), overflowWrap: "anywhere" }}>
                 {selected.tracks.map(track => <Box key={track.start}>
-                  <Typography variant="body2" sx={{ fontFamily: "inherit", fontWeight: 700 }}>{track.title}</Typography>
+                  <Typography variant="body2" sx={{ fontFamily: "inherit", fontWeight: 500 }}>{track.title}</Typography>
                   <Stack component="ol" spacing={0.25} sx={{ m: 0, pl: 3 }}>
                     {track.lines.map((line, index) => <Typography component="li" variant="body2" key={index}
                       sx={{ fontFamily: "inherit", whiteSpace: "pre-wrap" }}>{line}</Typography>)}
@@ -187,7 +192,7 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
               </Stack>
             </Box>
             <Box component="details">
-              <Typography component="summary" variant="body2" sx={{ cursor: "pointer", fontWeight: 700 }}>Storyboard · {selected.edition.scenes.length} scenes</Typography>
+              <Typography component="summary" variant="body2" sx={{ cursor: "pointer", fontWeight: 500 }}>Storyboard · {selected.edition.scenes.length} scenes</Typography>
               <Stack component="ol" gap={0.6} lang={selected.edition.language} sx={{ pl: 3, fontFamily: fontFamily(selected.edition.language) }}>
                 {selected.edition.scenes.map(scene => <Typography component="li" variant="body2" key={scene.id} sx={{ fontFamily: "inherit" }}>
                   {scene.title} · {scene.seconds}s · {scene.visual}
@@ -206,7 +211,8 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
           </Stack>
           <Stack spacing={1.5} useFlexGap alignItems="stretch">
             <Box component="canvas" ref={canvas} width={720} height={1280} aria-label="Vertical video preview"
-              sx={{ alignSelf: "center", width: "100%", maxWidth: 250, height: "auto", aspectRatio: "9/16", bgcolor: "#142133", borderRadius: 3 }} />
+              sx={{ alignSelf: "center", width: "100%", maxWidth: 250, height: "auto", aspectRatio: "9/16",
+                bgcolor: linearity.nearBlack, border: "1px solid", borderColor: linearity.carbon, borderRadius: "17px" }} />
             <Button variant="contained" disabled={mediaLocked} startIcon={playing ? <StopRounded /> : <PlayArrowRounded />}
               onClick={playing ? stopPlayback : preview}>{playing ? "Stop preview" : "Play video preview"}</Button>
             {!serverVoiceEnabled() && <Typography variant="caption" color="text.secondary" textAlign="center">
@@ -315,29 +321,32 @@ function Campus() {
 
   return <ThemeProvider theme={theme}>
     <CssBaseline />
-    <Box sx={{ bgcolor: "#111D2A", color: "#fff", pb: { xs: 5, md: 7 }, borderBottom: "4px solid #76DDB0" }}>
+    <Box sx={{ bgcolor: linearity.void, color: linearity.white, pb: { xs: 5, md: 7 },
+      borderBottom: "1px solid", borderColor: linearity.carbon }}>
       <Container maxWidth="xl">
         <Stack direction="row" alignItems="center" gap={1.1} sx={{ pt: 2.5, pb: 4 }}>
-          <MovieCreationOutlined sx={{ color: "#8FE6BC" }} />
-          <Typography sx={{ fontWeight: 700, mr: "auto" }}>Tab Audio / Campus</Typography>
-          <Button href="/" color="inherit" size="small" startIcon={<ArrowBackRounded />}>Tab Audio home</Button>
+          <MovieCreationOutlined sx={{ color: linearity.orange }} />
+          <Typography sx={{ fontWeight: 500, mr: "auto", letterSpacing: "0.01em" }}>Tab Audio / Campus</Typography>
+          <Button href="/" color="inherit" size="small" variant="outlined" startIcon={<ArrowBackRounded />}
+            sx={{ borderColor: linearity.carbon, color: linearity.silver,
+              "&:hover": { borderColor: linearity.orange, color: linearity.white } }}>Tab Audio home</Button>
         </Stack>
-        <Typography variant="overline" component="p" sx={{ color: "#8FE6BC", letterSpacing: "0.16em" }}>Track 12 · Teacher production studio</Typography>
-        <Typography component="h1" variant="h1" sx={{ mt: 1, maxWidth: "19ch", fontWeight: 700 }}>Campus Short Video Director</Typography>
-        <Typography sx={{ mt: 1.5, maxWidth: "62ch", color: "#BBC9D8" }}>
+        <Typography variant="overline" component="p" sx={{ color: linearity.orange, letterSpacing: "0.18em" }}>Track 12 · Teacher production studio</Typography>
+        <Typography component="h1" variant="h1" sx={{ mt: 1, maxWidth: "19ch" }}>Campus Short Video Director</Typography>
+        <Typography sx={{ mt: 1.5, maxWidth: "62ch", color: linearity.fog }}>
           Turn a lesson into vertical videos, with a citation trail you can check before sharing.
         </Typography>
       </Container>
     </Box>
-    <Box sx={{ bgcolor: "#F4F7FB", minHeight: "66vh", py: { xs: 3, md: 4 } }}>
+    <Box sx={{ bgcolor: linearity.void, minHeight: "66vh", py: { xs: 3, md: 4 } }}>
       <Container maxWidth="xl">
         <Box sx={{ display: "grid", alignItems: "start", gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "minmax(320px, .8fr) minmax(0, 1.55fr)" }, gap: 3 }}>
           <Stack spacing={2.5} useFlexGap>
-            <Card sx={{ bgcolor: "#fff", borderColor: "#D8DEE6" }}>
+            <Card sx={{ bgcolor: linearity.nearBlack, borderColor: linearity.carbon }}>
               <CardContent sx={{ p: { xs: 2, md: 3 } }}>
                 <Stack spacing={2.5} useFlexGap>
                   <Box>
-                    <Typography variant="overline" color="primary.dark">01 / lesson input</Typography>
+                    <Typography variant="overline" color="primary.main">01 / lesson input</Typography>
                     <Typography component="h2" variant="h2">{renderMode ? "Open an MCP render job" : "Start a new lesson"}</Typography>
                   </Box>
                   {!renderMode && <>
@@ -363,7 +372,10 @@ function Campus() {
                     </Stack>
                     <Divider />
                   </>}
-                  <Button component="label" variant="outlined" startIcon={<FileUploadOutlined />} sx={{ alignSelf: "start" }}>
+                  <Button component="label" variant="outlined" startIcon={<FileUploadOutlined />} sx={{
+                    alignSelf: "start", borderColor: linearity.carbon, color: linearity.silver,
+                    "&:hover": { borderColor: linearity.orange, color: linearity.white },
+                  }}>
                     {renderMode ? "Load manifest JSON" : "Import CSV batch"}
                     <Box component="input" type="file" aria-label={renderMode ? "Load manifest JSON" : "Import CSV batch"} hidden
                       accept={renderMode ? ".json,application/json" : ".csv,text/csv"} onChange={upload} />
@@ -376,15 +388,16 @@ function Campus() {
                 </Stack>
               </CardContent>
             </Card>
-            {jobs.length > 0 && <Card sx={{ bgcolor: "#fff", borderColor: "#D8DEE6" }}>
+            {jobs.length > 0 && <Card sx={{ bgcolor: linearity.nearBlack, borderColor: linearity.carbon }}>
               <CardContent sx={{ p: { xs: 2, md: 3 } }}>
                 <Typography component="h2" variant="h3">Production queue</Typography>
                 <Stack gap={1} sx={{ mt: 1.5 }} aria-live="polite">
                   {jobs.map(job => <Button variant={job.id === jobID ? "contained" : "outlined"} key={job.id}
                     aria-pressed={job.id === jobID} onClick={() => setJobID(job.id)}
-                    sx={{ width: "100%", minWidth: 0, justifyContent: "space-between", gap: 1, borderRadius: 2, textAlign: "start" }}>
+                    sx={{ width: "100%", minWidth: 0, justifyContent: "space-between", gap: 1, borderRadius: "9999px", textAlign: "start",
+                      borderColor: job.id === jobID ? linearity.orange : linearity.carbon }}>
                     <Box component="span" sx={{ fontFamily: fontFamily(job.args?.language ?? job.renders?.[0]?.edition.language), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{job.title}</Box>
-                    <Box component="span" sx={{ flexShrink: 0, fontSize: 12, textTransform: "capitalize" }}>{job.status}</Box>
+                    <Box component="span" sx={{ flexShrink: 0, fontSize: 11, textTransform: "capitalize", fontFamily: '"Roboto Mono", ui-monospace, Menlo, monospace', opacity: 0.8 }}>{job.status}</Box>
                   </Button>)}
                 </Stack>
               </CardContent>
@@ -394,9 +407,9 @@ function Campus() {
             onInvalidate={() => {
               if (selected.approvalRequired === false) editLog.record("rejection", selected.id, { approved: false, reason: "edited" });
               update(selected.id, { approvalRequired: true });
-            }} /> : <Card sx={{ bgcolor: "#ECF2F9", borderColor: "#D8DEE6" }}>
+            }} /> : <Card sx={{ bgcolor: linearity.nearBlack, borderColor: linearity.carbon }}>
             <CardContent sx={{ p: 4 }}>
-              <Typography variant="overline" color="primary.dark">02 / production studio</Typography>
+              <Typography variant="overline" color="primary.main">02 / production studio</Typography>
               <Typography component="h2" variant="h2" sx={{ mt: 0.6 }}>{selected ? "Preparing this lesson" : "Four cuts from one lesson"}</Typography>
               <Typography color="text.secondary" sx={{ mt: 1 }}>
                 {selected ? "Drafting platform editions and looking up curriculum sources." : "Preview different stories, not just different sizes. Each cut opens with its own teaching approach."}

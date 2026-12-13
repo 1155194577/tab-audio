@@ -3,11 +3,66 @@ import * as monaco from "monaco-editor/editor/editor.main.js";
 import { useEffect, useRef } from "react";
 import { capturePlannerRanges, installInlineReview, restorePlannerRanges, trackPlannerRanges } from "./monaco-review.js";
 import { installRewrite } from "./monaco-rewrite.js";
+import { linearity } from "./theme.js";
 import { inlineReviews, keptAfterCut, plannerScope } from "./transcript-edit.js";
 
 globalThis.MonacoEnvironment = {
   getWorker: () => new Worker(new URL("./monaco-worker.js", import.meta.url), { type: "module" }),
 };
+
+const mono = '"Roboto Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+
+// Linearity editor themes: black canvas, silver text, molten orange cursor and selection.
+monaco.editor.defineTheme("linearity", {
+  base: "vs-dark", inherit: true,
+  rules: [
+    { token: "", foreground: "bfbfbf", background: "000000" },
+    { token: "comment", foreground: "666666", fontStyle: "italic" },
+    { token: "string", foreground: "ffd900" },
+    { token: "keyword", foreground: "ff5e23" },
+    { token: "number", foreground: "ffd900" },
+  ],
+  colors: {
+    "editor.background": linearity.void,
+    "editor.foreground": linearity.silver,
+    "editorCursor.foreground": linearity.orange,
+    "editor.selectionBackground": "#ff480055",
+    "editor.inactiveSelectionBackground": linearity.carbon,
+    "editor.selectionHighlightBackground": linearity.carbon,
+    "editor.lineHighlightBackground": linearity.nearBlack,
+    "editorLineNumber.foreground": linearity.graphite,
+    "editorLineNumber.activeForeground": linearity.silver,
+    "editorGutter.background": linearity.void,
+    "editorWidget.background": linearity.nearBlack,
+    "editorWidget.border": linearity.carbon,
+    "editorSuggestWidget.background": linearity.nearBlack,
+    "editorSuggestWidget.border": linearity.carbon,
+    "editorSuggestWidget.selectedBackground": linearity.carbon,
+    "editorHoverWidget.background": linearity.nearBlack,
+    "editorHoverWidget.border": linearity.carbon,
+    "editorGhostText.foreground": linearity.ash,
+    "editorIndentGuide.background1": linearity.carbon,
+    "editorOverviewRuler.border": linearity.void,
+    "scrollbarSlider.background": linearity.carbon,
+    "scrollbarSlider.hoverBackground": linearity.graphite,
+    "scrollbarSlider.activeBackground": linearity.ash,
+  },
+});
+monaco.editor.defineTheme("linearity-light", {
+  base: "vs", inherit: true,
+  rules: [{ token: "", foreground: "050505", background: "fdfcfc" }],
+  colors: {
+    "editor.background": "#fdfcfc",
+    "editor.foreground": linearity.nearBlack,
+    "editorCursor.foreground": linearity.orange,
+    "editor.selectionBackground": "#ff480033",
+    "editor.lineHighlightBackground": "#f4f4f4",
+    "editorWidget.background": linearity.white,
+    "editorWidget.border": "#e5e5e5",
+    "editorGhostText.foreground": linearity.fog,
+  },
+});
+const monacoTheme = (mode) => (mode === "vs" ? "linearity-light" : "linearity");
 
 function rangeAt(model, { start, end }) {
   return monaco.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(end));
@@ -23,7 +78,7 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
   useEffect(() => {
     const model = monaco.editor.createModel(text, "plaintext");
     const instance = monaco.editor.create(host.current, {
-      model, theme, ariaLabel: "Edit transcript", automaticLayout: true, wordWrap: "on",
+      model, theme: monacoTheme(theme), ariaLabel: "Edit transcript", automaticLayout: true, wordWrap: "on",
       minimap: { enabled: false }, scrollBeyondLastLine: false, fontSize: 15,
       lightbulb: { enabled: "off" }, glyphMargin: true, lineNumbers: "off",
       quickSuggestions: false, wordBasedSuggestions: "off",
@@ -176,7 +231,7 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
   }, [actions, mac]);
 
   useEffect(() => { actions.current.sync(); }, [actions, words, suggestions, readOnly, visible]);
-  useEffect(() => { monaco.editor.setTheme(theme); }, [theme]);
+  useEffect(() => { monaco.editor.setTheme(monacoTheme(theme)); }, [theme]);
   useEffect(() => { editor.current.updateOptions({ readOnly }); }, [readOnly]);
   useEffect(() => {
     if (visible) {
@@ -186,28 +241,59 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
 
   return (
     <Box hidden={!visible}>
-      <Typography variant="body2" color="text.secondary" sx={{ my: 1 }}>
+      <Typography variant="caption" color="text.secondary" sx={{
+        display: "block", my: 1, fontFamily: mono, fontSize: 11, letterSpacing: "0.02em",
+      }}>
         Enter adds a short pause. New words are marked for infill. Use the sparkle actions to review suggested cuts.
       </Typography>
       <Box ref={host} sx={{
-        height: { xs: 280, md: 400 }, border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden",
-        "& .tab-audio-cut-ghost": { textDecoration: "line-through", color: "error.main", bgcolor: "action.hover" },
-        "& .tab-audio-cut-note": { color: "success.main", outline: "1px solid", borderRadius: 1 },
+        height: { xs: 280, md: 400 }, border: "1px solid", borderColor: linearity.carbon,
+        borderRadius: "17px", overflow: "hidden", bgcolor: linearity.void,
+        "& .tab-audio-cut-ghost": {
+          textDecoration: "line-through", color: linearity.ember, bgcolor: "rgba(255, 72, 0, 0.12)",
+        },
+        "& .tab-audio-cut-note": {
+          color: linearity.yellow, outline: "1px solid", outlineColor: linearity.carbon,
+          borderRadius: "9999px", px: 0.5, fontFamily: mono,
+        },
         "& .ghost-text, & .ghost-text-decoration": { fontStyle: "italic", textDecoration: "underline dotted" },
         "& :is(.tab-audio-pill, .tab-audio-sparkle)": {
-          cursor: "pointer", border: 0, p: 0, borderRadius: 1, fontSize: 10, zIndex: 1,
+          cursor: "pointer", p: 0, borderRadius: "9999px", fontSize: 10, zIndex: 1,
+          fontFamily: mono, lineHeight: 1,
         },
-        "& .tab-audio-pill": { bgcolor: "info.dark", color: "common.white", whiteSpace: "nowrap",
-          minWidth: "32px", lineHeight: 1, boxShadow: "0 0 0 1px white" },
-        "& .tab-audio-sparkle": { bgcolor: "background.paper", color: "warning.main", fontSize: 14 },
+        "& .tab-audio-pill": {
+          bgcolor: linearity.orange, color: linearity.void, border: "1px solid", borderColor: linearity.orange,
+          whiteSpace: "nowrap", minWidth: "32px", boxShadow: "none",
+          "&:hover": { bgcolor: linearity.ember, borderColor: linearity.ember },
+        },
+        "& .tab-audio-sparkle": {
+          bgcolor: linearity.nearBlack, color: linearity.orange, border: "1px solid", borderColor: linearity.carbon,
+          fontSize: 14,
+          "&:hover": { borderColor: linearity.orange },
+        },
         "& :is(.tab-audio-suggestion-menu, .tab-audio-modify)": {
-          bgcolor: "background.paper", color: "text.primary", border: 1, borderColor: "info.main", p: 1,
-          "& button, & input": { font: "inherit", color: "inherit", bgcolor: "background.paper" },
-          "& button": { cursor: "pointer" },
+          bgcolor: linearity.nearBlack, color: linearity.white, border: "1px solid", borderColor: linearity.carbon,
+          borderRadius: "17px", p: 1, boxShadow: "none", fontFamily: mono, fontSize: 11,
+          "& button, & input": { font: "inherit", color: "inherit", bgcolor: "transparent" },
+          "& button": {
+            cursor: "pointer", borderRadius: "9999px", border: "1px solid transparent",
+            "&:hover": { bgcolor: linearity.carbon },
+            "&:focus-visible": { outline: `1px solid ${linearity.orange}` },
+          },
         },
-        "& .tab-audio-suggestion-menu button": { display: "block", width: "100%", textAlign: "left", p: 0.5 },
-        "& .tab-audio-modify input": { width: "75%", minWidth: 80 },
-        "& .tab-audio-modify small": { display: "block", mt: 0.5 },
+        "& .tab-audio-suggestion-menu button": {
+          display: "block", width: "100%", textAlign: "left", px: 1, py: 0.5,
+        },
+        "& .tab-audio-modify": { p: 1 },
+        "& .tab-audio-modify input": {
+          width: "75%", minWidth: 80, bgcolor: linearity.carbon, border: "1px solid", borderColor: linearity.graphite,
+          borderRadius: "9999px", px: 1.5, py: 0.5, outline: "none",
+          "&:focus": { borderColor: linearity.orange },
+          "&::placeholder": { color: linearity.fog },
+        },
+        "& .tab-audio-modify small": {
+          display: "block", mt: 0.5, width: "100%", color: linearity.fog, fontSize: 10,
+        },
       }} />
     </Box>
   );

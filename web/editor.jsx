@@ -58,15 +58,15 @@ export function Transport({ session, transport, onSeek, onCommand, root }) {
               </IconButton>
             </Box>
           </Tooltip>
-          <Typography sx={{ fontVariantNumeric: "tabular-nums", fontWeight: 600 }}>
+          <Typography sx={{ fontVariantNumeric: "tabular-nums", fontWeight: 500, letterSpacing: "-0.01em" }}>
             {clock(position)}
             <Typography component="span" color="text.secondary" sx={{ ml: 0.75 }}> / {clock(duration)}</Typography>
           </Typography>
           <Box sx={{ flexGrow: 1 }} />
-          {previewWord !== null && <Chip size="small" label="Word preview" color="primary" />}
-          <Chip size="small" label={`${cutCount} ${cutCount === 1 ? "cut" : "cuts"}`} />
+          {previewWord !== null && <Chip size="small" variant="outlined" label="Word preview" color="primary" />}
+          <Chip size="small" variant="outlined" label={`${cutCount} ${cutCount === 1 ? "cut" : "cuts"}`} />
         </Stack>
-        <Paper variant="outlined" sx={{ bgcolor: "background.default", borderRadius: 2, overflow: "hidden" }}>
+        <Paper variant="outlined" sx={{ bgcolor: "background.default", borderRadius: 2.5, borderColor: "divider", overflow: "hidden" }}>
           <Box component="svg" viewBox={`0 0 ${empty ? 100 : peaks.length} 100`} preserveAspectRatio="none" aria-hidden="true"
             sx={{ width: "100%", height: 76, display: "block", cursor: "ew-resize", touchAction: "pan-y" }}
             {...waveformSeekHandlers(waveformPointer, duration, onSeek)}>
@@ -97,14 +97,14 @@ export function Suggestions({ session, focus, onCommand, mac, alreadyRemoved }) 
       <Card component="section" aria-labelledby="queue-title">
         <CardContent sx={{ p: 2.5 }}>
           <Stack direction="row" spacing={1} sx={{ justifyContent: "space-between", alignItems: "center" }}>
-            <Typography id="queue-title" variant="overline" color="primary.main">Suggestion queue</Typography>
+            <Typography id="queue-title" variant="overline" color="text.secondary">Suggestion queue</Typography>
             <Chip size="small" label={`${count} pending`} color="primary" variant="outlined" />
           </Stack>
           <Divider sx={{ my: 2 }} />
           {current ? (
             <Stack spacing={1.25}>
               <Typography variant="overline" color="text.secondary">Suggestion {focus + 1} of {suggestions.length}</Typography>
-              <Typography variant="h2" color="primary.main">{current.label}</Typography>
+              <Typography variant="h2" sx={{ fontWeight: 400, letterSpacing: "-0.02em" }}>{current.label}</Typography>
               <Typography variant="body2" sx={{ fontVariantNumeric: "tabular-nums" }} color="text.secondary">
                 {clock(current.cut.start)} – {clock(current.cut.end)}
               </Typography>
@@ -112,7 +112,9 @@ export function Suggestions({ session, focus, onCommand, mac, alreadyRemoved }) 
               {current.warning && <Typography variant="body2" color="warning.main">{current.warning}</Typography>}
               <Button variant="contained" fullWidth disabled={alreadyRemoved || session.source !== "idle"}
                 onClick={() => onCommand("apply")} sx={{ mt: 1 }}>{alreadyRemoved ? "Removed in editor" : "Apply cut"}</Button>
-              <Button variant="outlined" fullWidth onClick={() => onCommand("skip")}>Skip</Button>
+              <Button variant="outlined" fullWidth onClick={() => onCommand("skip")}
+                sx={{ borderColor: "divider", color: "text.primary",
+                  "&:hover": { borderColor: "text.secondary", bgcolor: "action.hover" } }}>Skip</Button>
             </Stack>
           ) : count > 0 ? (
             <Typography color="text.secondary">Pause over the transcript for a suggestion.</Typography>
