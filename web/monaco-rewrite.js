@@ -8,6 +8,7 @@ export function installRewrite(monaco, editor, model, current, reference, mac, o
     if (!modify) return;
     editor.changeViewZones((zones) => zones.removeZone(modify.zone));
     modify = null;
+    current().onRewriteClose();
     if (focus) editor.focus();
   };
   const open = (range) => {
@@ -27,6 +28,7 @@ export function installRewrite(monaco, editor, model, current, reference, mac, o
     const input = control("input", "Rewrite selected words");
     input.placeholder = "Rewrite selected words";
     input.maxLength = 1000;
+    input.oninput = () => current().onRewriteDraft(input.value);
     control("button", "Send instruction", "↑").type = "submit";
     const dismiss = control("button", "Close Modify", "×");
     dismiss.type = "button";
@@ -97,6 +99,6 @@ export function installRewrite(monaco, editor, model, current, reference, mac, o
       if (!current().visible || current().readOnly) close(false);
       else if (!sameRewriteScope(modify.scope, scopeAt(modify.span))) close();
     },
-    dispose() { command.dispose(); actions.dispose(); selection.dispose(); },
+    dispose() { if (modify) current().onRewriteClose(); command.dispose(); actions.dispose(); selection.dispose(); },
   };
 }

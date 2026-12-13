@@ -9,7 +9,7 @@ export const hasVideoUploadSize = file => file.size > 0 && file.size <= maxOrigi
 
 export const isVideoReviewSelected = (selection, id, index) => selection.id === id && selection.index === index;
 
-function token() {
+export function workspaceToken() {
   let value = localStorage.getItem(tokenKey);
   if (!/^tv_[0-9a-f]{64}$/u.test(value ?? "")) {
     value = `tv_${Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("")}`;
@@ -19,7 +19,7 @@ function token() {
 }
 
 export async function videoRequest(path = "", { method = "GET", input, binary = false, signal } = {}) {
-  const headers = { Authorization: `Bearer ${token()}` };
+  const headers = { Authorization: `Bearer ${workspaceToken()}` };
   const multipart = input instanceof FormData;
   if (input !== undefined && !multipart) headers["Content-Type"] = "application/json";
   const response = await fetch(`/api/video${path}`, {

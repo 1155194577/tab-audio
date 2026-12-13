@@ -1,6 +1,7 @@
 import authgear, { SessionState } from "@authgear/web";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientID, issuer } from "../worker/auth.js";
+import { resolveAccount } from "./account-session.js";
 
 const redirectURI = window.location.origin;
 const logoutURI = `${redirectURI}/`;
@@ -25,14 +26,19 @@ function initialize() {
     const callback = new URL(window.location.href);
     const returning = callback.pathname === "/" && (callback.searchParams.has("code") || callback.searchParams.has("error"));
     try {
-      await authgear.configure({ clientID, endpoint: issuer, fetch: authFetch });
-      if (returning) {
-        const state = sessionStorage.getItem(stateKey);
-        if (!state || state !== callback.searchParams.get("state")) throw new Error("Unexpected sign-in response");
-        return (await authgear.finishAuthentication()).userInfo;
-      }
-      if (authgear.sessionState === SessionState.Authenticated) return authgear.fetchUserInfo();
-      return null;
+      return await resolveAccount(
+        () => authgear.configure({ clientID, endpoint: issuer, fetch: authFetch }),
+        () => authgear.sessionState === SessionState.NoSession,
+        async () => {
+          if (returning) {
+            const state = sessionStorage.getItem(stateKey);
+            if (!state || state !== callback.searchParams.get("state")) throw new Error("Unexpected sign-in response");
+            return (await authgear.finishAuthentication()).userInfo;
+          }
+          if (authgear.sessionState === SessionState.Authenticated) return authgear.fetchUserInfo();
+          return null;
+        },
+      );
     } finally {
       if (returning) {
         sessionStorage.removeItem(stateKey);
@@ -41,15 +47,17 @@ function initialize() {
         history.replaceState(history.state, "", callback);
       }
     }
-  })().catch(error => {
-    // Don't cache a rejected initialization: the next sign-in attempt must retry.
+  })().then(result => {
+    if (result.failed) initialized = undefined;
+    return result;
+  }, () => {
     initialized = undefined;
-    throw error;
+    return { failed: true };
   });
   return initialized;
 }
 
-async function api(path, method = "GET", options = {}) {
+export async function accountFetch(path, options = {}) {
   await authgear.refreshAccessTokenIfNeeded();
   let idToken = authgear.getIDTokenHint();
   let expiresAt;
@@ -62,7 +70,11 @@ async function api(path, method = "GET", options = {}) {
   }
   const headers = { Authorization: `Bearer ${authgear.accessToken}`, "X-Authgear-ID-Token": idToken, ...options.headers };
   if (options.signal?.aborted) throw options.signal.reason;
-  const response = await fetch(path, { ...options, method, headers });
+  return fetch(path, { ...options, headers });
+}
+
+async function api(path, method = "GET", options = {}) {
+  const response = await accountFetch(path, { ...options, method });
   const body = await response.json();
   return { ok: response.ok, status: response.status, body };
 }
@@ -77,6 +89,7 @@ export function useAccount(confirmNavigation, enabled = true) {
   const [user, setUser] = useState(null);
   const [usage, setUsage] = useState(null);
   const [ready, setReady] = useState(!enabled);
+  const [guestHistory, setGuestHistory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const requestNumber = useRef(0);
@@ -101,12 +114,12 @@ export function useAccount(confirmNavigation, enabled = true) {
       return;
     }
     let active = true;
-    initialize().then(profile => {
+    initialize().then(({ profile, guest, failed }) => {
       if (!active) return;
-      setUser(profile);
+      setUser(profile ?? null);
+      setGuestHistory(Boolean(guest));
+      if (failed) setError("Could not complete sign-in. Try again.");
       if (profile) void refreshUsage();
-    }).catch(() => {
-      if (active) setError("Could not complete sign-in. Try again.");
     }).finally(() => { if (active) setReady(true); });
     return () => { active = false; };
   }, [enabled, refreshUsage]);
@@ -174,5 +187,5 @@ export function useAccount(confirmNavigation, enabled = true) {
     }
   };
 
-  return { user, usage, ready, busy, error, refreshUsage, signIn, signOut, requestPlan, openBilling };
+  return { user, usage, ready, guestHistory, busy, error, refreshUsage, signIn, signOut, requestPlan, openBilling };
 }

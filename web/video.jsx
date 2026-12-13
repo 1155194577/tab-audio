@@ -6,12 +6,16 @@ import {
 } from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { createEditLog, fileMetadata, flowId } from "./edit-log.js";
+import { EditLogExport } from "./edit-log-export.jsx";
 import { editorTheme } from "./theme.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 
 const theme = editorTheme("light");
 const stage = { waiting: "Not uploaded", rejected: "Upload rejected", queued: "Queued", processing: "Transcribing", failed: "ASR failed", ready: "Drafting slides" };
+const editLog = createEditLog("video");
+const recordingFlow = (id, index) => `${id}:${index}`;
 const rowPath = (id, index, part) => `/${id}/${index}/${part}`;
 const stem = name => name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}_. -]/gu, "_").replace(/^[. ]+|[. ]+$/g, "").slice(0, 105) || "recording";
 const stamp = time => `${Number(time).toFixed(2)} s`;
@@ -69,6 +73,7 @@ function Preview({ id, index, slides, cues, words, duration }) {
 }
 
 function Review({ id, index, file, state, onState, locked, setDirty, onExport }) {
+  const flow = recordingFlow(id, index);
   const [slides, setSlides] = useState(state.current.slides);
   const [cues, setCues] = useState(state.current.cues);
   const [feedback, setFeedback] = useState("");
@@ -87,12 +92,20 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
 
   function changeSlides(update) { setSlides(update); setDirty(true); }
   function changeCues(update) { setCues(update); setDirty(true); }
-  function discard() { setSlides(state.current.slides); setCues(state.current.cues); setDirty(false); setError(""); }
+  function discard() {
+    editLog.record("action", flow, { action: "discard", version: state.current.id });
+    setSlides(state.current.slides); setCues(state.current.cues); setDirty(false); setError("");
+  }
   async function act(action, args = {}) {
+    const operationId = flowId();
+    editLog.record(action === "revise" ? "input" : action === "edit" ? "edit" : "action", flow,
+      { action, operationId, version: state.current.id, ...args });
     setBusy(true);
     setError("");
     try {
       const next = await videoRequest(rowPath(id, index, "draft"), { method: "POST", input: { action, revision: state.revision, ...args } });
+      const kind = action === "revise" ? "output" : action === "approval" ? (next.approved ? "approval" : "rejection") : "edit";
+      editLog.record(kind, flow, { action, operationId, previousVersion: state.current.id, current: next.current, approved: next.approved });
       setSlides(next.current.slides);
       setCues(next.current.cues);
       setVersion("");
@@ -106,8 +119,14 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
     const word = state.words[id - 1];
     return word ? `${word.text} · ${stamp(word.start)}` : "";
   };
-  function changeSlide(i, update) { changeSlides(previous => previous.map((value, j) => j === i ? { ...value, ...update } : value)); }
-  function changeCue(i, update) { changeCues(previous => previous.map((value, j) => j === i ? { ...value, ...update } : value)); }
+  function changeSlide(i, update) {
+    editLog.draft(`slide:${i}:${Object.keys(update)[0]}`, "edit", flow, { index: i, update, version: state.current.id });
+    changeSlides(previous => previous.map((value, j) => j === i ? { ...value, ...update } : value));
+  }
+  function changeCue(i, update) {
+    editLog.draft(`cue:${i}:${Object.keys(update)[0]}`, "edit", flow, { index: i, update, version: state.current.id });
+    changeCues(previous => previous.map((value, j) => j === i ? { ...value, ...update } : value));
+  }
   const timeline = videoTimeline(slides, state.words, file.duration);
   return <Stack gap={2} minWidth={0}>
     <Card><CardContent><Stack gap={1.5}>
@@ -170,12 +189,18 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
       <Typography component="h3" variant="h3">Revise with feedback</Typography>
       <TextField label="What should change?" placeholder="For example, shorten the bullets and emphasize the final recommendation."
         multiline minRows={2} value={feedback} disabled={disabled} slotProps={{ htmlInput: { maxLength: 1500 } }}
-        onChange={event => setFeedback(event.target.value)} />
+        onChange={event => {
+          editLog.draft("revision feedback", "input", flow, { value: event.target.value, version: state.current.id });
+          setFeedback(event.target.value);
+        }} />
       <Button variant="outlined" sx={{ alignSelf: "start" }} onClick={() => act("revise", { feedback })}
         disabled={disabled || dirty || !feedback.trim()}>{busy ? "Working…" : "Revise slides"}</Button>
       <Stack direction={{ xs: "column", sm: "row" }} gap={1}>
         <TextField select label="Version history" value={version} disabled={disabled || state.versions.length <= 1} size="small" fullWidth
-          onChange={event => setVersion(event.target.value)}>
+          onChange={event => {
+            editLog.record("input", flow, { field: "restore version", value: event.target.value });
+            setVersion(event.target.value);
+          }}>
           <MenuItem value="">Choose an earlier version</MenuItem>
           {state.versions.slice(0, -1).toReversed().map(item => <MenuItem key={item.id} value={item.id}>Version {item.id} · {item.kind}</MenuItem>)}
         </TextField>
@@ -212,9 +237,13 @@ function Studio() {
         if (cancel.signal.aborted) return;
         setProject(next);
         const pending = next.files.flatMap((file, i) => file.status === "ready" && !file.drafted ? [i] : []);
-        const settled = await Promise.allSettled(pending.slice(0, 3).map(i => videoRequest(rowPath(id, i, "draft"), {
-          method: "POST", input: { action: "draft" }, signal: cancel.signal,
-        })));
+        const settled = await Promise.allSettled(pending.slice(0, 3).map(async i => {
+          const flow = recordingFlow(id, i);
+          const draft = await videoRequest(rowPath(id, i, "draft"), {
+            method: "POST", input: { action: "draft" }, signal: cancel.signal,
+          });
+          if (draft.current.id === 1) editLog.record("output", flow, { words: draft.words, current: draft.current }, { id: `${flow}:draft` });
+        }));
         if (cancel.signal.aborted) return;
         const failure = settled.find(result => result.status === "rejected" && result.reason.status !== 409);
         if (failure) { setError(failure.reason.message); continuePolling = false; }
@@ -236,6 +265,8 @@ function Studio() {
     const cancel = new AbortController();
     videoRequest(rowPath(id, index, "draft"), { signal: cancel.signal }).then(next => {
       if (!cancel.signal.aborted && isVideoReviewSelected(selection.current, id, index)) {
+        const flow = recordingFlow(id, index);
+        if (next.current.id === 1) editLog.record("output", flow, { words: next.words, current: next.current }, { id: `${flow}:draft` });
         setState(previous => previous?.revision >= next.revision ? previous : next);
       }
     }).catch(error => { if (!cancel.signal.aborted) setError(error.message); });
@@ -244,7 +275,10 @@ function Studio() {
 
   async function upload(list, resume = false) {
     let files = Array.from(list);
-    if (!files.length || busy) return;
+    if (!files.length) return;
+    const batch = flowId();
+    editLog.record("upload", batch, { resume, files: files.map(fileMetadata) });
+    if (busy) return;
     setError("");
     if (files.length > maxVideoFiles || files.some(file => file.name.length > 150)) {
       setError("Choose up to 20 recordings with names up to 150 characters.");
@@ -267,6 +301,7 @@ function Studio() {
     setBusy("Preparing and uploading audio");
     setProgress(0);
     try {
+      const offset = resume ? waiting : 0;
       let projectId = id;
       if (!resume) {
         const next = await videoRequest("", { method: "POST", input: { names: files.map(file => file.name) } });
@@ -279,8 +314,10 @@ function Studio() {
         setIndex(0);
         setId(projectId);
       }
+      files.forEach((file, index) => editLog.record("input", recordingFlow(projectId, offset + index),
+        fileMetadata(file), { contextId: batch }));
       for (let i = 0; i < files.length; i += videoUploadChunk) {
-        await uploadVideoChunk(projectId, (resume ? waiting : 0) + i, files.slice(i, i + videoUploadChunk));
+        await uploadVideoChunk(projectId, offset + i, files.slice(i, i + videoUploadChunk));
         setProgress(Math.min(i + videoUploadChunk, files.length) / files.length);
       }
     } catch (error) { setError(error.message); }
@@ -351,6 +388,7 @@ function Studio() {
         <Typography variant="overline" color="primary">Batch video studio</Typography>
         <Typography component="h1" variant="h1">Audio to Video</Typography>
         <Typography color="text.secondary" sx={{ mt: 1 }}>Upload recordings to draft timed slides and subtitles. Review, revise, and export when ready.</Typography>
+        <EditLogExport log={editLog} />
       </Box>
       <Card onDragOver={event => { event.preventDefault(); if (!busy) setDragging(true); }} onDragLeave={() => setDragging(false)}
         onDrop={event => { event.preventDefault(); setDragging(false); void upload(event.dataTransfer.files); }}

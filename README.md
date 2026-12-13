@@ -70,6 +70,12 @@ trunk serve --locked
 
 The **Deploy web editor** GitHub Actions workflow publishes the release build to the `tab-audio` Cloudflare Worker using static assets. Configure a GitHub Actions secret named `CLOUDFLARE_API_TOKEN` with Workers deploy access to the account in `wrangler.jsonc`, then run the workflow from `main`. Wrangler prints the public `workers.dev` URL; no DNS changes are needed.
 
+### Input and edit history
+
+The hosted audio editor (`/app`, linked from `/`), Video (`/video`), and Campus (`/campus`) record editor inputs, AI drafts, manual edits, approval decisions, and file metadata in Cloudflare D1. Text fields record draft snapshots after a pause or before another logged action, not individual keystrokes. The log does not store audio or video bytes or sign-in and billing inputs. Logging is best-effort and does not block editing.
+
+Use **Download input & edit log (JSONL)** in any editor or call `GET /api/edit-log.jsonl` using the same credentials as `POST /api/edit-log`. Signed-in audio history is scoped to the authenticated account; signed-out audio, Video, and Campus history is scoped to the browser workspace token and keeps the latest 1,000 events per workspace. Keep that token private: clearing it from browser storage loses access to that workspace history. Each line is an event; `flowId` groups input, output, edits, and review decisions, and `contextId` links them to a broader document or batch where applicable. Apply the existing D1 migrations before deploying the Worker.
+
 ### Accounts and billing
 
 Google sign-in uses the Authgear SPA client. Enable the Google provider with alias `google` and register the exact production sign-in URI `https://tab-audio.1155194577.workers.dev` (no trailing slash) and logout URI `https://tab-audio.1155194577.workers.dev/`. For local testing, register the equivalent local URLs.

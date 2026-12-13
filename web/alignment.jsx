@@ -2,7 +2,7 @@ import { Alert, Button, Stack, TextField, Typography } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { maxAlignmentSeconds } from "./alignment.js";
 
-export function Alignment({ engine, session, onAligned }) {
+export function Alignment({ engine, session, onAligned, log }) {
   const [text, setText] = useState("");
   const [progress, setProgress] = useState("");
   const [notice, setNotice] = useState(null);
@@ -20,6 +20,7 @@ export function Alignment({ engine, session, onAligned }) {
   const align = async (event) => {
     event.preventDefault();
     if (worker.current || !text.trim()) return;
+    log("input", { action: "align", text });
     setNotice(null);
     try {
       const revision = session.sourceRevision;
@@ -36,6 +37,7 @@ export function Alignment({ engine, session, onAligned }) {
         try {
           if (data.error) throw new Error(data.error);
           await engine.applyAlignment(revision, JSON.stringify(data.words));
+          log("output", { action: "align", method: data.method, words: data.words });
           setNotice(data.method === "ctc"
             ? { severity: "success", text: "Transcript aligned to the recording." }
             : data.method === "dtw"
@@ -65,9 +67,12 @@ export function Alignment({ engine, session, onAligned }) {
       ? <Alert severity="info">Transcript alignment supports recordings up to 10 minutes.</Alert>
       : <Stack component="form" spacing={1} onSubmit={align}>
         <TextField label="Transcript text" multiline minRows={3} value={text} disabled={!!progress}
-          onChange={(event) => setText(event.target.value)} placeholder="Type or paste what you said" />
+          onChange={(event) => {
+            log("input", { value: event.target.value }, undefined, "alignment transcript");
+            setText(event.target.value);
+          }} placeholder="Type or paste what you said" />
         <Typography variant="body2" color="text.secondary">
-          Align matches English speech on this device. The first run may download alignment assets; your audio and text are not uploaded.
+          Align matches English speech on this device. The first run may download alignment assets; your audio is not uploaded for alignment.
         </Typography>
         <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
           <Button type="submit" variant="contained" disabled={!!progress || !text.trim()}>Align</Button>
