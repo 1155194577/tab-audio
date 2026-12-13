@@ -654,6 +654,7 @@ function App({ engine, initial, initialTransport, startupError }) {
             } else {
               let scope;
               const indexes = await planSuggestion(engine, goal, account.user ? async (input, signal) => {
+                log("input", { action: "workers plan", ...JSON.parse(input) }, flow);
                 const result = await account.requestPlan(input, signal);
                 if (Array.isArray(result?.edits)) log("output", { action: "workers plan", edits: result.edits }, flow);
                 return result;
