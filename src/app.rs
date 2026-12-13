@@ -528,7 +528,7 @@ impl Editor {
         ctx: &Context,
         audio: Arc<Audio>,
         words: Vec<Word>,
-        suggestions: Vec<Suggestion>,
+        mut suggestions: Vec<Suggestion>,
         title: String,
         #[cfg(target_arch = "wasm32")] restore: bool,
         #[cfg(not(target_arch = "wasm32"))] bundled: bool,
@@ -602,8 +602,6 @@ impl Editor {
             (prepare, prepared)
         };
         let peaks = waveform_peaks(&audio);
-        let detector_count = suggestions.len();
-        let mut session = Session::new(detector_count);
         let save_key = save::key(&audio);
         #[cfg(not(target_arch = "wasm32"))]
         let (mut save_key, checkpoint) = {
@@ -637,9 +635,12 @@ impl Editor {
             && crate::edit::validate(&checkpoint.aligned_words, audio.duration()).is_ok()
         {
             words.clone_from(&checkpoint.aligned_words);
+            suggestions.extend(crate::edit::retake_suggestions(&words));
             aligned = true;
             save_key = save::browser_key(&audio);
         }
+        let detector_count = suggestions.len();
+        let mut session = Session::new(detector_count);
         let restored = checkpoint.and_then(|checkpoint| match checkpoint {
             Some(checkpoint) => checkpoint
                 .restore(&mut session, &audio, &suggestions)
@@ -746,17 +747,7 @@ impl Editor {
             #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
             fish: None,
         };
-        for &suggestion in &editor.suggestions {
-            let edit = editor.feedback_edit(
-                suggestion.cut,
-                Source::Detector,
-                Some(suggestion.kind),
-                None,
-            );
-            editor
-                .detector_proposals
-                .push(editor.feedback.suggest(edit));
-        }
+        editor.register_detector_proposals();
         match restored {
             Ok(Some((saved_codec, _))) => {
                 if saved_codec != codec {
@@ -772,6 +763,18 @@ impl Editor {
         editor.session.focus = editor.pending_reviews.first().copied();
         editor.queue();
         editor
+    }
+
+    fn register_detector_proposals(&mut self) {
+        for &suggestion in &self.suggestions[self.detector_proposals.len()..] {
+            let edit = self.feedback_edit(
+                suggestion.cut,
+                Source::Detector,
+                Some(suggestion.kind),
+                None,
+            );
+            self.detector_proposals.push(self.feedback.suggest(edit));
+        }
     }
 
     fn poll_source(&mut self, ctx: &Context) {
@@ -2800,8 +2803,16 @@ impl Editor {
                 })
                 .unwrap_or_else(|| {
                     let i = self.suggestions.len();
+                    let takes = self.suggestions.iter().find_map(|suggestion| {
+                        let [first, second] = suggestion.takes?;
+                        let between = first.end..=second.start;
+                        let matches_attempt = (edit.cut.start == first.start
+                            && between.contains(&edit.cut.end))
+                            || (edit.cut.end == second.end && between.contains(&edit.cut.start));
+                        matches_attempt.then_some([first, second])
+                    });
                     self.suggestions.push(Suggestion {
-                        takes: None,
+                        takes,
                         kind: Kind::Agent,
                         cut: edit.cut,
                     });

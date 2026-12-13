@@ -181,11 +181,20 @@ impl UiEditor {
                 let agent = e.agent_edits.get(&i).map(|review| &review.edit);
                 let reason =
                     agent.map_or_else(|| s.kind.description(), |edit| edit.reason.as_str());
+                let removed_take = s
+                    .takes
+                    .and_then(|takes| {
+                        takes
+                            .iter()
+                            .position(|take| s.cut.start <= take.start && s.cut.end >= take.end)
+                    })
+                    .map(|index| index + 1);
                 json!({
                     "kind": if agent.is_some() { Kind::Agent } else { s.kind },
                     "label": if agent.is_some() { Kind::Agent.label() } else { s.kind.label() },
                     "cut": e.display_cut(s.cut),
                     "takes": s.takes,
+                    "removedTake": removed_take,
                     "joinContext": score_join(&e.audio, s.cut).map(|(_, context)| context),
                     "timelineCuts": e.timeline.as_ref().map_or_else(
                         || vec![e.display_cut(s.cut)],
@@ -493,7 +502,17 @@ impl UiEditor {
         e.aligned = true;
         e.save_key = save::browser_key(&e.audio);
         e.words = words;
+        debug_assert!(e.suggestions.is_empty());
+        e.suggestions
+            .extend(crate::edit::retake_suggestions(&e.words));
+        e.session
+            .decisions
+            .resize(e.suggestions.len(), Decision::Pending);
         e.rebuild_timeline(e.timeline.clone());
+        e.register_detector_proposals();
+        e.refresh_reviews();
+        e.session.focus = e.pending_reviews.first().copied();
+        e.queue();
         e.cursor.place(0, false);
         e.edits_changed();
         Ok(())
@@ -770,6 +789,62 @@ impl UiEditor {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligned_recordings_can_score_detected_and_planned_retakes() {
+        let mut ui = UiEditor::from_parts(
+            Audio::mono(vec![0.1; 64_000], 16_000),
+            Vec::new(),
+            "Untranscribed".into(),
+            false,
+            #[cfg(feature = "whisper")]
+            None,
+        )
+        .unwrap();
+        let words = ["we", "began", "we", "began"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| Word {
+                text: text.into(),
+                start: 0.5 + i as f64 * 0.5,
+                end: 0.75 + i as f64 * 0.5,
+                paragraph: 0,
+            })
+            .collect::<Vec<_>>();
+        ui.apply_alignment(0, &serde_json::to_string(&words).unwrap())
+            .unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&ui.snapshot()).unwrap();
+        let detected = &snapshot["suggestions"][0];
+        assert_eq!(detected["kind"], "retake");
+        assert_eq!(detected["decision"], "pending");
+        assert_eq!(detected["removedTake"], 1);
+        let takes = json!([{"start": 0.5, "end": 1.25}, {"start": 1.5, "end": 2.25}]);
+        assert_eq!(detected["takes"], takes);
+        assert_eq!(ui.score_audio(0, 0, 0).unwrap().len(), 12_000);
+
+        let planned = Cut {
+            start: 1.5,
+            end: 2.25,
+        };
+        let added = ui.editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "AI planner",
+            edits: vec![agent::Edit {
+                cut: planned,
+                reason: "Keep the first attempt.".into(),
+                warning: None,
+            }],
+            note: None,
+        }));
+        assert_eq!(added, vec![1]);
+        let snapshot: serde_json::Value = serde_json::from_str(&ui.snapshot()).unwrap();
+        let planned = &snapshot["suggestions"][1];
+        assert_eq!(planned["kind"], "agent");
+        assert_eq!(planned["takes"], takes);
+        assert_eq!(planned["removedTake"], 2);
+        assert_eq!(ui.score_audio(0, 1, 1).unwrap().len(), 12_000);
+    }
 
     #[test]
     fn scoring_uses_source_retakes_and_a_crossfaded_join() {

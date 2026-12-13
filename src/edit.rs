@@ -175,6 +175,12 @@ pub fn suggestions(words: &[Word], breath_in: impl Fn(Cut) -> Option<Cut>) -> Ve
     output
 }
 
+pub fn retake_suggestions(words: &[Word]) -> impl Iterator<Item = Suggestion> + use<> {
+    suggestions(words, |_| None)
+        .into_iter()
+        .filter(|suggestion| suggestion.takes.is_some())
+}
+
 fn ends_sentence(text: &str) -> bool {
     text.ends_with(['.', '!', '?'])
 }

@@ -122,7 +122,9 @@ function JevReview({ engine, request, revision, index, suggestion }) {
       </Typography>)}
       {result.takes.length > 0 && <Typography variant="body2">
         {result.recommended ? `Jev recommends take ${result.recommended}.` : "Jev rated both takes equally."}
-        {result.recommended === 1 && " This cut would remove take 1; listen before applying it."}
+        {result.recommended && result.recommended === suggestion.removedTake
+          ? ` This cut would remove take ${result.recommended}; listen before applying it.`
+          : null}
       </Typography>}
       {result.join !== null && <Typography variant="body2">Cut join: {result.join.toFixed(2)}/5</Typography>}
       {result.badCut && <Alert severity="warning">Possible bad cut. Listen to the join before applying.</Alert>}
