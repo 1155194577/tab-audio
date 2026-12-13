@@ -228,11 +228,10 @@ fn write_cover(
         h = size.height
     )];
     if let Some(font) = font {
-        let font = crate::video::escape_drawtext(&font.display().to_string());
         filters.push(format!(
-            "drawtext=fontfile='{font}':text='{}':expansion=none:fontsize=76:fontcolor=white:borderw=6:\\
+            "{}:fontsize=76:fontcolor=white:borderw=6:\\
              bordercolor=black@0.65:x=(w-text_w)/2:y=0.07*h",
-            crate::video::escape_drawtext(title)
+            crate::video::drawtext_options(title, &font)
         ));
     }
     let status = Command::new(std::env::var_os("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into()))
