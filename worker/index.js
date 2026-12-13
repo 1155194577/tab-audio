@@ -1,5 +1,6 @@
 import { authenticate } from "./auth.js";
 import { campusAgentCard, campusMessage } from "./campus-a2a.js";
+import { campusTtsModel, synthesizeCampusSpeech, validCampusSpeech } from "./campus-tts.js";
 import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
 import { planEdits, plannerInput } from "./planner.js";
 import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
@@ -55,6 +56,28 @@ export default {
     if (path === "/.well-known/agent-card.json") {
       return request.method === "GET" ? json(campusAgentCard(url.origin)) : fail("Method not allowed", 405, { Allow: "GET" });
     }
+    if (path === "/api/campus/tts") {
+      if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
+      if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+        return fail("Use application/json", 415);
+      }
+      const raw = await readBody(request, 8192);
+      if (!raw) return fail("Campus speech request exceeds 8 KB", 413);
+      let input;
+      try { input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); } catch { return fail("Invalid JSON", 400); }
+      if (input?.approved !== true) return fail("Approve the script before narration.", 403);
+      if (!validCampusSpeech(input)) return fail("Enter 1–1200 characters and choose a Chinese script.", 400);
+      if (!env.AI || !env.CAMPUS_TTS_LIMIT) return fail("Cloud narration unavailable", 503);
+      if (!(await env.CAMPUS_TTS_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "unknown" })).success) {
+        return fail("Campus speech limit reached. Try again in a minute.", 429, { "Retry-After": "60" });
+      }
+      try {
+        const audio = await synthesizeCampusSpeech(env.AI, input.text.trim());
+        return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Campus-TTS-Model": campusTtsModel } });
+      } catch {
+        return fail("Workers AI could not synthesize Mandarin narration", 502);
+      }
+    }
     if (path === "/api/campus/a2a") {
       if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
       if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
@@ -65,7 +88,10 @@ export default {
       let message;
       try { message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); }
       catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
-      return json(campusMessage(message, url.origin));
+      if (env.CAMPUS_PLAN_LIMIT && !(await env.CAMPUS_PLAN_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "unknown" })).success) {
+        return fail("Campus request limit reached. Try again in a minute.", 429, { "Retry-After": "60" });
+      }
+      return json(await campusMessage(message, url.origin, env.AI));
     }
     if (path === "/") {
       const editorParams = ["billing", "code", "state", "error", "error_description", "iss"];

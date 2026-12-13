@@ -89,7 +89,9 @@ test("MCP batch queues, isolates sources, aligns words, proposes and renders cut
   const draft = (await tool(own, "campus_generate_storyboard", { input: "等值分數" })).structuredContent;
   assert.equal(draft.audit[0].status, "verified");
   const edition = (await tool(own, "campus_adapt_platform", { storyboard: draft, platform: "bilibili" })).structuredContent;
-  const broadcast = (await tool(own, "campus_broadcast", { edition, presenter: "indigo" })).structuredContent;
+  assert.equal((await tool(own, "campus_broadcast", { edition, approved: false })).isError, true);
+  assert.equal((await tool(own, "campus_render_vertical", { broadcast: { edition } })).isError, true);
+  const broadcast = (await tool(own, "campus_broadcast", { edition, presenter: "indigo", approved: true })).structuredContent;
   const render = (await tool(own, "campus_render_vertical", { broadcast })).structuredContent;
   assert.deepEqual([render.width, render.height, render.edition.seconds, render.presenter], [720, 1280, 135, "indigo"]);
   assert.equal((await result(await own("prompts/list"))).prompts.length, 4);
