@@ -5,6 +5,8 @@ export const maxOriginalBytes = 12 * 1024 * 1024;
 export const videoUploadChunk = 2;
 export const maxVideoSeconds = 120;
 
+export const isVideoReviewSelected = (selection, id, index) => selection.id === id && selection.index === index;
+
 function token() {
   let value = localStorage.getItem(tokenKey);
   if (!/^tv_[0-9a-f]{64}$/u.test(value ?? "")) {

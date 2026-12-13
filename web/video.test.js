@@ -6,7 +6,7 @@ import { strFromU8, unzipSync } from "fflate";
 import worker from "../worker/index.js";
 import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "../worker/video-draft.js";
 import { readWav } from "../worker/voice-wav.js";
-import { pcmWave } from "./video-api.js";
+import { isVideoReviewSelected, pcmWave } from "./video-api.js";
 import { videoPptx, videoSrt, videoTimeline } from "./video-media.js";
 
 const words = [
@@ -14,6 +14,15 @@ const words = [
   { id: 2, text: "morning.", start: 0.3, end: 0.6 },
   { id: 3, text: "大家好。", start: 1.4, end: 1.9 },
 ];
+
+test("a review response belongs to the original project and recording", async () => {
+  let selection = { id: "first-batch", index: 0 };
+  const pending = Promise.resolve().then(() => isVideoReviewSelected(selection, "first-batch", 0));
+  selection = { id: "first-batch", index: 1 };
+  assert.equal(await pending, false);
+  assert.equal(isVideoReviewSelected(selection, "first-batch", 1), true);
+  assert.equal(isVideoReviewSelected({ id: "second-batch", index: 1 }, "first-batch", 1), false);
+});
 
 test("timed cues fit and template slides refer to real word ranges", async () => {
   assert.deepEqual(createVideoCues(words), [

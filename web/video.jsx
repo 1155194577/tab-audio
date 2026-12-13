@@ -7,7 +7,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { editorTheme } from "./theme.js";
-import { maxOriginalBytes, maxVideoFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
+import { isVideoReviewSelected, maxOriginalBytes, maxVideoFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 
 const theme = editorTheme("light");
@@ -95,7 +95,6 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
       const next = await videoRequest(rowPath(id, index, "draft"), { method: "POST", input: { action, revision: state.revision, ...args } });
       setSlides(next.current.slides);
       setCues(next.current.cues);
-      setDirty(false);
       setVersion("");
       if (action === "revise") setFeedback("");
       onState(next);
@@ -190,6 +189,7 @@ function Studio() {
   const [id, setId] = useState(() => localStorage.getItem(projectKey));
   const [project, setProject] = useState(null);
   const [index, setIndex] = useState(0);
+  const selection = useRef({ id, index });
   const [state, setState] = useState(null);
   const [dirty, setDirty] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -235,7 +235,9 @@ function Studio() {
     if (!id || !selected?.drafted) return;
     const cancel = new AbortController();
     videoRequest(rowPath(id, index, "draft"), { signal: cancel.signal }).then(next => {
-      if (!cancel.signal.aborted) setState(previous => previous?.revision === next.revision ? previous : next);
+      if (!cancel.signal.aborted && isVideoReviewSelected(selection.current, id, index)) {
+        setState(previous => previous?.revision >= next.revision ? previous : next);
+      }
     }).catch(error => { if (!cancel.signal.aborted) setError(error.message); });
     return () => cancel.abort();
   }, [id, index, selected?.drafted, refresh]);
@@ -260,6 +262,7 @@ function Studio() {
       if (!resume) {
         const next = await videoRequest("", { method: "POST", input: { names: files.map(file => file.name) } });
         projectId = next.id;
+        selection.current = { id: projectId, index: 0 };
         localStorage.setItem(projectKey, projectId);
         setState(null);
         setProject(null);
@@ -277,6 +280,7 @@ function Studio() {
 
   function select(i) {
     if (i === index || busy || (dirty && !window.confirm("Discard your unsaved changes?"))) return;
+    selection.current = { id, index: i };
     setState(null);
     setDirty(false);
     setIndex(i);
@@ -369,8 +373,13 @@ function Studio() {
         </Stack></CardContent></Card>
         {selected?.drafted && state ? <Review key={`${id}:${index}`} id={id} index={index} file={selected} state={state} setDirty={setDirty}
           locked={!!busy} onExport={exportFile} onState={next => {
-            setState(next);
-            setProject(previous => ({ ...previous, files: previous.files.map((file, i) => i === index ? { ...file, approved: next.approved } : file) }));
+            if (isVideoReviewSelected(selection.current, id, index)) {
+              setState(previous => previous?.revision >= next.revision ? previous : next);
+              setDirty(false);
+            }
+            setProject(previous => previous?.id === id ? { ...previous,
+              files: previous.files.map((file, i) => i === index ? { ...file, approved: next.approved } : file),
+            } : previous);
           }} /> : <Card sx={{ alignSelf: "start" }}><CardContent><Stack gap={1}>
           <Typography component="h2" variant="h2" sx={{ overflowWrap: "anywhere" }}>{selected?.name}</Typography>
           <Typography color="text.secondary">{selected?.status === "failed" ? "Transcription failed for this recording. Other recordings can still be reviewed." :
