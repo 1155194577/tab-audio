@@ -2,7 +2,8 @@
 /src-tauri/target/
 /src-tauri/gen/
 /node_modules/
-/web/generated/
+/web/generated/*
+!/web/generated/.gitkeep
 /web/desktop-dist/
 /dist/
 /.wrangler/
