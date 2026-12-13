@@ -81,7 +81,6 @@ export function useAccount(confirmNavigation, enabled = true) {
   const [user, setUser] = useState(null);
   const [usage, setUsage] = useState(null);
   const [ready, setReady] = useState(!enabled);
-  const [authResolved, setAuthResolved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const requestNumber = useRef(0);
@@ -109,7 +108,6 @@ export function useAccount(confirmNavigation, enabled = true) {
     initialize().then(profile => {
       if (!active) return;
       setUser(profile);
-      setAuthResolved(true);
       if (profile) void refreshUsage();
     }).catch(() => {
       if (active) setError("Could not complete sign-in. Try again.");
@@ -180,5 +178,5 @@ export function useAccount(confirmNavigation, enabled = true) {
     }
   };
 
-  return { user, usage, ready, authResolved, busy, error, refreshUsage, signIn, signOut, requestPlan, openBilling };
+  return { user, usage, ready, busy, error, refreshUsage, signIn, signOut, requestPlan, openBilling };
 }

@@ -122,7 +122,7 @@ function App({ engine, initial, initialTransport, startupError }) {
     : needsSave ? "dirty"
     : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
   const account = useAccount(() => confirmAccountNavigation(saveState, window.confirm.bind(window)), !desktop);
-  const logRequest = desktop || !account.authResolved ? null : account.user ? accountFetch : workspaceFetch;
+  const logRequest = desktop || !account.ready ? null : account.user ? accountFetch : workspaceFetch;
   const pendingSourceLog = useRef(null);
   const sourceLog = useRef(null);
   if (!sourceLog.current || sourceLog.current.revision !== session?.sourceRevision) {
