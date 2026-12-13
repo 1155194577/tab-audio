@@ -380,7 +380,10 @@ mod tests {
             out
         }
         for bits in [0u16, 64] {
-            assert!(Audio::read(Cursor::new(wav_with_bits(bits))).is_err(), "bits={bits}");
+            assert!(
+                Audio::read(Cursor::new(wav_with_bits(bits))).is_err(),
+                "bits={bits}"
+            );
         }
     }
 
