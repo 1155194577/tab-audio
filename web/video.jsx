@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createEditLog, fileMetadata, flowId } from "./edit-log.js";
 import { EditLogExport } from "./edit-log-export.jsx";
-import { editorTheme } from "./theme.js";
+import { editorTheme, linearity } from "./theme.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 
@@ -385,7 +385,7 @@ function Studio() {
     <Stack gap={2.5}>
       <Button href="/" startIcon={<ArrowBackRounded />} sx={{ alignSelf: "start" }}>Tab Audio</Button>
       <Box>
-        <Typography variant="overline" color="primary">Batch video studio</Typography>
+        <Typography variant="overline" sx={{ color: linearity.orangeInk }}>Batch video studio</Typography>
         <Typography component="h1" variant="h1">Audio to Video</Typography>
         <Typography color="text.secondary" sx={{ mt: 1 }}>Upload recordings to draft timed slides and subtitles. Review, revise, and export when ready.</Typography>
         <EditLogExport log={editLog} />
@@ -393,9 +393,9 @@ function Studio() {
       <Card onDragOver={event => { event.preventDefault(); if (!busy) setDragging(true); }} onDragLeave={() => setDragging(false)}
         onDrop={event => { event.preventDefault(); setDragging(false); void upload(event.dataTransfer.files); }}
         sx={{ borderStyle: "dashed", borderColor: "primary.main", bgcolor: dragging ? "action.hover" : "background.paper" }}>
-        <CardContent><Stack direction={{ xs: "column", sm: "row" }} gap={2} alignItems={{ sm: "center" }}>
+        <CardContent><Stack direction={{ xs: "column", sm: "row" }} spacing={2} alignItems={{ sm: "center" }}>
           <Box flex={1}>
-            <Typography component="h2" variant="h2">Drop recordings here</Typography>
+            <Typography component="h2" variant="h3">Drop recordings here</Typography>
             <Typography variant="body2" color="text.secondary">Up to 20 files · 2 minutes and 12 MiB each · no account required</Typography>
           </Box>
           {input(project ? "Start new batch" : "Choose audio files", false)}

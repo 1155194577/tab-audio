@@ -253,7 +253,8 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
           textDecoration: "line-through", color: linearity.ember, bgcolor: "rgba(255, 72, 0, 0.12)",
         },
         "& .tab-audio-cut-note": {
-          color: linearity.yellow, outline: "1px solid", outlineColor: linearity.carbon,
+          color: theme === "vs" ? linearity.amberInk : linearity.yellow,
+          outline: "1px solid", outlineColor: linearity.carbon,
           borderRadius: "9999px", px: 0.5, fontFamily: mono,
         },
         "& .ghost-text, & .ghost-text-decoration": { fontStyle: "italic", textDecoration: "underline dotted" },

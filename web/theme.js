@@ -13,9 +13,11 @@ export const linearity = {
   silver: "#bfbfbf",
   white: "#ffffff",
   orange: "#ff4800",
+  orangeInk: "#b83200",
   ember: "#ff5e23",
   burnt: "#ca4e17",
   yellow: "#ffd900",
+  amberInk: "#92400e",
 };
 
 const display = (size, weight = 400) => ({
@@ -30,13 +32,17 @@ export const editorTheme = (mode) => {
   const dark = mode === "dark";
   const canvas = dark ? linearity.void : "#fdfcfc";
   const surface = dark ? linearity.nearBlack : linearity.white;
+  const cut = {
+    main: dark ? linearity.yellow : linearity.amberInk,
+    contrastText: dark ? linearity.void : linearity.white,
+  };
   return createTheme({
     palette: {
       mode,
       primary: { main: linearity.orange, contrastText: "#000000" },
       secondary: { main: dark ? linearity.silver : linearity.carbon },
-      success: { main: linearity.yellow, contrastText: "#000000" },
-      warning: { main: linearity.yellow, contrastText: "#000000" },
+      success: { ...cut },
+      warning: { ...cut },
       error: { main: linearity.ember, contrastText: "#000000" },
       info: { main: dark ? linearity.silver : linearity.graphite },
       background: { default: canvas, paper: surface },
@@ -56,7 +62,7 @@ export const editorTheme = (mode) => {
       subtitle1: { fontSize: "0.95rem", fontWeight: 500 },
       body1: { fontSize: "0.9rem", lineHeight: 1.5 },
       body2: { fontSize: "0.8rem", lineHeight: 1.5 },
-      caption: { fontSize: "0.72rem", color: dark ? linearity.fog : linearity.ash },
+      caption: { fontSize: "0.72rem" },
       overline: {
         fontSize: "0.65rem",
         letterSpacing: "0.18em",
@@ -74,8 +80,23 @@ export const editorTheme = (mode) => {
       },
       MuiButton: {
         defaultProps: { disableElevation: true },
-        styleOverrides: { root: { borderRadius: 9999, paddingInline: 16 } },
+        styleOverrides: {
+          root: {
+            borderRadius: 9999, paddingInline: 16,
+            variants: dark ? [] : [
+              {
+                props: ({ color, variant }) => color === "primary" && (variant === "text" || variant === "outlined"),
+                style: { color: linearity.orangeInk },
+              },
+              {
+                props: { color: "primary", variant: "contained" },
+                style: { "@media (hover: hover)": { "&:hover:not(.Mui-disabled)": { backgroundColor: linearity.ember } } },
+              },
+            ],
+          },
+        },
       },
+      MuiLink: { defaultProps: { color: dark ? "primary" : linearity.orangeInk } },
       MuiIconButton: { styleOverrides: { root: { borderRadius: 9999 } } },
       MuiChip: { styleOverrides: { root: { borderRadius: 9999 } } },
       MuiToggleButton: {
