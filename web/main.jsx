@@ -125,10 +125,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   const logRequest = desktop || !account.ready ? null : account.user ? accountFetch : workspaceFetch;
   const pendingSourceLog = useRef(null);
   const sourceLog = useRef(null);
-  if (!sourceLog.current || sourceLog.current.revision !== session?.sourceRevision) {
-    sourceLog.current = { revision: session?.sourceRevision, id: pendingSourceLog.current ?? flowId(), plans: new Map(), last: null };
-    pendingSourceLog.current = null;
-  }
+  sourceLog.current ??= { id: flowId(), plans: new Map(), last: null };
   const logContext = sourceLog.current;
   const log = useCallback((kind, data, flow, field) => {
     if (!logRequest) return;
@@ -155,6 +152,10 @@ function App({ engine, initial, initialTransport, startupError }) {
     if (aligned === true || next.sourceRevision !== sourceRevision.current) {
       const document = await openDocument(engine, next);
       next = document.session;
+      if (next.sourceRevision !== sourceRevision.current) {
+        sourceLog.current = { id: pendingSourceLog.current ?? flowId(), plans: new Map(), last: null };
+        pendingSourceLog.current = null;
+      }
       sourceRevision.current = next.sourceRevision;
       reference.current = document.reference;
       applied.current = { text: document.draft, reference: document.reference,
