@@ -123,9 +123,11 @@ function App({ engine, initial, initialTransport, startupError }) {
     : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
   const account = useAccount(() => confirmAccountNavigation(saveState, window.confirm.bind(window)), !desktop);
   const logRequest = desktop || !account.authResolved ? null : account.user ? accountFetch : workspaceFetch;
+  const pendingSourceLog = useRef(null);
   const sourceLog = useRef(null);
   if (!sourceLog.current || sourceLog.current.revision !== session?.sourceRevision) {
-    sourceLog.current = { revision: session?.sourceRevision, id: flowId(), plans: new Map(), last: null };
+    sourceLog.current = { revision: session?.sourceRevision, id: pendingSourceLog.current ?? flowId(), plans: new Map(), last: null };
+    pendingSourceLog.current = null;
   }
   const logContext = sourceLog.current;
   const log = useCallback((kind, data, flow, field) => {
@@ -140,10 +142,14 @@ function App({ engine, initial, initialTransport, startupError }) {
   const feedbackIndex = useRef(null);
   useEffect(() => {
     if (!engine || desktop) return;
-    const onUpload = event => log("upload", event.detail);
+    const onUpload = event => {
+      const id = flowId();
+      pendingSourceLog.current = id;
+      if (logRequest) editLog.record("upload", id, event.detail, { contextId: id, request: logRequest });
+    };
     window.addEventListener("tab-audio:source-upload", onUpload);
     return () => window.removeEventListener("tab-audio:source-upload", onUpload);
-  }, [engine, desktop, log]);
+  }, [engine, desktop, logRequest]);
   const refresh = useCallback(async (aligned) => {
     let next = await engine.snapshot();
     if (aligned === true || next.sourceRevision !== sourceRevision.current) {
@@ -318,6 +324,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   };
 
   const command = useCallback(async (action) => {
+    if (action === "import" || action === "record") pendingSourceLog.current = null;
     log("action", { action }, logContext.last);
     if (action === "save") {
       if (session.source !== "idle" || !(await commit())) return;
