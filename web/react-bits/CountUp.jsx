@@ -1,7 +1,7 @@
 // Adapted from React Bits (reactbits.dev), CountUp.
 // The upstream component animates with `motion/react`; this version uses a
 // small requestAnimationFrame tween so the app keeps its zero-dependency
-// web build. Original license: MIT + Commons Clause.
+// web build. See ClickSpark.jsx for the React Bits license.
 import { useEffect, useRef, useState } from "react";
 
 const easeOut = t => 1 - Math.pow(1 - t, 3);

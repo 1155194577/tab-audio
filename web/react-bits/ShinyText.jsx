@@ -1,6 +1,6 @@
 // Adapted from React Bits (reactbits.dev), ShinyText.
 // The upstream CSS import is inlined here because the esbuild web build has no
-// CSS loader. Original license: MIT + Commons Clause.
+// CSS loader. See ClickSpark.jsx for the React Bits license.
 import { useEffect } from "react";
 
 const STYLE_ID = "react-bits-shiny-text";
@@ -19,6 +19,12 @@ const CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .tab-shiny { animation: none; }
+}
+@media (forced-colors: active) {
+  .tab-shiny {
+    -webkit-text-fill-color: currentColor;
+    animation: none;
+  }
 }
 `;
 

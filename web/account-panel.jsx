@@ -5,6 +5,7 @@ import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownR
 import LoginRoundedIcon from "@mui/icons-material/LoginRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
 import VpnKeyOutlinedIcon from "@mui/icons-material/VpnKeyOutlined";
+import { useTheme } from "@mui/material/styles";
 import { useEffect, useRef, useState } from "react";
 import { mcpKey } from "./account.js";
 import CountUp from "./react-bits/CountUp.jsx";
@@ -91,6 +92,8 @@ function McpKeyDialog({ close }) {
 
 export function AccountPanel({ account, open, setOpen }) {
   const { user, usage, ready, busy, error } = account;
+  const theme = useTheme();
+  const shineColor = theme.palette.mode === "light" ? theme.palette.text.primary : "#ffffff";
   const [anchor, setAnchor] = useState(null);
   const billing = open === "billing" && !!user;
   const menu = open === "menu" && !!user;
@@ -111,7 +114,9 @@ export function AccountPanel({ account, open, setOpen }) {
       }} sx={{ textAlign: "left", gap: 0.5, minWidth: 0 }}>
       <Box sx={{ display: { xs: "none", sm: "block" }, minWidth: 0, maxWidth: 180 }}>
         <Typography noWrap variant="body2" fontWeight={700}>{name}</Typography>
-        {usage && <Typography component="span" variant="caption" color="text.secondary"><ShinyText text={usage.plan} speed={4} /></Typography>}
+        {usage && <Typography component="span" variant="caption" color="text.secondary">
+          <ShinyText text={usage.plan} speed={4} color={theme.palette.text.secondary} shineColor={shineColor} />
+        </Typography>}
       </Box>
     </Button>}
     <Menu id="account-menu" anchorEl={anchor} open={menu} onClose={close}
