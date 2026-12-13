@@ -356,6 +356,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn malformed_bit_depth_is_rejected_without_panicking() {
+        use std::io::Cursor;
+        fn wav_with_bits(bits: u16) -> Vec<u8> {
+            let (channels, rate) = (1u16, 8000u32);
+            let block = channels * (bits / 8).max(1);
+            let data: &[u8] = &[0, 0];
+            let mut out = Vec::new();
+            out.extend_from_slice(b"RIFF");
+            out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+            out.extend_from_slice(b"WAVE");
+            out.extend_from_slice(b"fmt ");
+            out.extend_from_slice(&16u32.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&channels.to_le_bytes());
+            out.extend_from_slice(&rate.to_le_bytes());
+            out.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
+            out.extend_from_slice(&block.to_le_bytes());
+            out.extend_from_slice(&bits.to_le_bytes());
+            out.extend_from_slice(b"data");
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        for bits in [0u16, 64] {
+            assert!(Audio::read(Cursor::new(wav_with_bits(bits))).is_err(), "bits={bits}");
+        }
+    }
+
+    #[test]
     fn energy_speech_handles_excerpts_shorter_than_the_trim() {
         for (samples, expected) in [(0, false), (50, false), (60, false), (100, true)] {
             let audio = Audio::mono(vec![0.5; samples], 1000);
