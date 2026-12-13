@@ -128,7 +128,7 @@ function Studio({ job, onApply }) {
 
   return <Card sx={{ borderColor: "#D8DEE6", bgcolor: "#fff" }}>
     <CardContent sx={{ p: { xs: 2, md: 3 } }}>
-      <Stack gap={2.5}>
+      <Stack spacing={2.5} useFlexGap>
         <Box>
           <Typography variant="overline" color="primary.dark">02 / production studio</Typography>
           <Typography component="h2" variant="h2" lang={selected.edition.language} sx={{ fontFamily: fontFamily(selected.edition.language), overflowWrap: "anywhere" }}>
@@ -141,8 +141,8 @@ function Studio({ job, onApply }) {
             label={edition.name.split(" · ")[0]} disabled={Boolean(busy)} sx={{ fontFamily: bilingualFont }} />)}
         </Tabs>
         <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) minmax(200px, .68fr)" }, gap: 3 }}>
-          <Stack gap={2}>
-            <Stack direction="row" flexWrap="wrap" gap={0.8}>
+          <Stack spacing={2.5} useFlexGap>
+            <Stack direction="row" flexWrap="wrap" spacing={0.8} useFlexGap>
               <Chip size="small" label={`${selected.edition.seconds}s · 9:16`} />
               <Chip size="small" label={selected.edition.layout} variant="outlined" />
               <Chip size="small" label={selected.presenter + " · " + selected.voice} variant="outlined" />
@@ -166,7 +166,7 @@ function Studio({ job, onApply }) {
             <Divider />
             <Audit edition={selected.edition} />
           </Stack>
-          <Stack gap={1.5} alignItems="stretch">
+          <Stack spacing={1.5} useFlexGap alignItems="stretch">
             <Box component="canvas" ref={canvas} width={720} height={1280} aria-label="Vertical video preview"
               sx={{ alignSelf: "center", width: "100%", maxWidth: 250, height: "auto", aspectRatio: "9/16", bgcolor: "#142133", borderRadius: 3 }} />
             <Button variant="contained" disabled={Boolean(busy)} startIcon={playing ? <StopRounded /> : <PlayArrowRounded />}
@@ -174,7 +174,7 @@ function Studio({ job, onApply }) {
           </Stack>
         </Box>
         <Divider />
-        <Stack direction={{ xs: "column", sm: "row" }} gap={1} flexWrap="wrap">
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={1} useFlexGap flexWrap="wrap">
           <Button variant="contained" startIcon={<DownloadRounded />} disabled={Boolean(busy)}
             onClick={() => exportZip(job.renders)}>{job.renders.length > 1 ? "Export all platforms" : "Export package"}</Button>
           {job.renders.length > 1 && <Button variant="outlined" disabled={Boolean(busy)} onClick={() => exportZip([selected])}>Export current edition</Button>}
@@ -261,10 +261,10 @@ function Campus() {
     <Box sx={{ bgcolor: "#F4F7FB", minHeight: "66vh", py: { xs: 3, md: 4 } }}>
       <Container maxWidth="xl">
         <Box sx={{ display: "grid", alignItems: "start", gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "minmax(320px, .8fr) minmax(0, 1.55fr)" }, gap: 3 }}>
-          <Stack gap={2.5}>
+          <Stack spacing={2.5} useFlexGap>
             <Card sx={{ bgcolor: "#fff", borderColor: "#D8DEE6" }}>
               <CardContent sx={{ p: { xs: 2, md: 3 } }}>
-                <Stack gap={2}>
+                <Stack spacing={2.5} useFlexGap>
                   <Box>
                     <Typography variant="overline" color="primary.dark">01 / lesson input</Typography>
                     <Typography component="h2" variant="h2">{renderMode ? "Open an MCP render job" : "Start a new lesson"}</Typography>
@@ -276,11 +276,11 @@ function Campus() {
                       onChange={event => setInput(event.target.value)} helperText={`${input.length} / 1200 characters`}
                       slotProps={{ htmlInput: { maxLength: 1200, lang: settings.language } }}
                       sx={{ "& textarea": { fontFamily: fontFamily(settings.language) } }} />
-                    <Stack direction="row" gap={1.2}>
+                    <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 2.5, sm: 1.5 }} useFlexGap>
                       <Field label="Digital presenter" value={settings.presenter} choices={presenters.map(value => [value, value])} onChange={set("presenter")} />
                       <Field label="Mandarin voice" value={settings.voice} choices={voices.map(value => [value, value])} onChange={set("voice")} />
                     </Stack>
-                    <Stack direction="row" gap={1} flexWrap="wrap">
+                    <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
                       <Button variant="contained" disabled={!input.trim()} onClick={() => enqueue([{ ...settings, input }])}>Generate storyboard</Button>
                       <Button onClick={() => { set("kind")("knowledge"); setInput(starter[settings.language]); }}>Use a sample</Button>
                     </Stack>
