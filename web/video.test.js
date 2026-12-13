@@ -8,6 +8,7 @@ import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides 
 import { readWav } from "../worker/voice-wav.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
 import { videoPptx, videoSrt, videoTimeline } from "./video-media.js";
+import { videoOpenSlide } from "./video-open-slide.js";
 
 const words = [
   { id: 1, text: "Good", start: 0.08, end: 0.3 },
@@ -59,6 +60,40 @@ test("PPTX contains Unicode text and speaker notes; SRT uses the audio timeline"
   assert.match(strFromU8(deck["ppt/slides/slide1.xml"]), /簡報.*第 1 點/s);
   assert.match(strFromU8(deck["ppt/notesSlides/notesSlide1.xml"]), /你好，這是講者筆記。/);
   assert.equal(videoSrt(createVideoCues(words)), "1\n00:00:00,080 --> 00:00:00,600\nGood morning.\n\n2\n00:00:01,400 --> 00:00:01,900\n大家好。\n");
+});
+
+test("Open Slide ZIP preserves ordered pages and keeps slide text out of executable source", async () => {
+  const slides = [
+    { firstWord: 1, lastWord: 2, title: '簡報 ${alert(1)}', bullets: ["第一點", "<img src=x onerror=alert(1)>"], notes: "你好。\n第二行" },
+    { firstWord: 3, lastWord: 3, title: "Next", bullets: [], notes: "Speaker notes" },
+  ];
+  const blob = videoOpenSlide({ current: { slides, cues: [{ text: "private subtitle" }] }, words }, 2);
+  const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+  assert.equal(blob.type, "application/zip");
+  assert.deepEqual(Object.keys(files).sort(), [
+    "package.json", "slides/recording/deck.json", "slides/recording/index.jsx", "slides/recording/slide.css",
+  ]);
+  const manifest = JSON.parse(strFromU8(files["package.json"]));
+  assert.ok(manifest.dependencies["@open-slide/core"]);
+  assert.equal(manifest.scripts.build, "open-slide build");
+  const deck = JSON.parse(strFromU8(files["slides/recording/deck.json"]));
+  assert.deepEqual(deck, {
+    title: slides[0].title,
+    pages: slides.map(({ title, bullets, notes }, i) => ({
+      title, bullets, notes, duration: i === 0 ? words[1].end - words[0].start : words[2].end - words[2].start,
+    })),
+  });
+  const entry = strFromU8(files["slides/recording/index.jsx"]);
+  assert.match(entry, /import deck from "\.\/deck\.json"/);
+  assert.doesNotMatch(entry, /alert\(1\)|dangerouslySetInnerHTML/);
+});
+
+test("Open Slide omits the presenter time budget when no speech was detected", async () => {
+  const { slides } = await generateVideoSlides(undefined, [], "silence.wav");
+  const blob = videoOpenSlide({ current: { slides }, words: [] }, 2);
+  const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+  const { pages } = JSON.parse(strFromU8(files["slides/recording/deck.json"]));
+  assert.deepEqual(pages, [{ title: "silence.wav", bullets: [], notes: "" }]);
 });
 
 test("revision retries incomplete JSON and accepts a fenced response without moving slide timing", async () => {
