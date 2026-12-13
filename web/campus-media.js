@@ -4,7 +4,7 @@ import { strToU8, zipSync } from "fflate";
 import { alignBySpeech, sampleRate } from "./alignment.js";
 import { readPcm16 } from "./alignment-tts.js";
 import { trackCues } from "./campus-cues.js";
-import { collectCampusExports, fitNarration } from "./campus-timing.js";
+import { collectCampusExports, fitEditionNarration } from "./campus-timing.js";
 import { prepareRender } from "../worker/campus-agents.js";
 import { isTemplateNarration } from "../worker/campus-script.js";
 
@@ -57,6 +57,7 @@ export async function buildMedia(input, onProgress = () => {}) {
   const warnings = [];
   const fittedTracks = [];
   const fittedScenes = [];
+  const synthesized = [];
   let totalSeconds = 0;
   const claimStatus = new Map(edition.audit.map(claim => [claim.text, claim.status]));
   for (const [index, track] of tracks.entries()) {
@@ -71,16 +72,19 @@ export async function buildMedia(input, onProgress = () => {}) {
       const audio = await narration(line.text, voice);
       clips.push({ ...line, audio, duration: audio.length / sampleRate });
     }
-    const fit = fitNarration(clips, scene.seconds);
+    synthesized.push({ clips, seconds: scene.seconds });
+    onProgress((index + 1) / tracks.length);
+  }
+  for (const [index, fit] of fitEditionNarration(synthesized).entries()) {
+    const track = tracks[index], scene = edition.scenes[index];
     if (fit.omittedPrompts) warnings.push(`${edition.name} / ${track.title}: template prompts were omitted to make room for your lesson.`);
     if (fit.seconds > scene.seconds) warnings.push(`${edition.name} / ${track.title}: extended from ${scene.seconds}s to ${fit.seconds}s to include all lesson narration.`);
+    if (fit.seconds < scene.seconds) warnings.push(`${edition.name} / ${track.title}: shortened to make time for lesson narration in other scenes.`);
     fittedScenes.push({ ...scene, seconds: fit.seconds, ...(fit.omittedPrompts ? { narration: "" } : {}) });
     fittedTracks.push({ ...track, start: totalSeconds, end: totalSeconds + fit.seconds, fit });
     totalSeconds += fit.seconds;
-    if (totalSeconds > 180) throw new Error("Lesson narration cannot fit in a 3-minute video. Shorten the script and try again.");
-    onProgress((index + 1) / tracks.length);
   }
-  const voiceBuffer = new Float32Array(totalSeconds * sampleRate);
+  const voiceBuffer = new Float32Array(Math.round(totalSeconds * sampleRate));
   for (const track of fittedTracks) {
     const { speed, clips } = track.fit;
     let cursor = Math.round((track.start + 0.1) * sampleRate);

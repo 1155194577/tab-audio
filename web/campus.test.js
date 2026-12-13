@@ -4,7 +4,7 @@ import { callCampusTool, prepareRender, produceEditions } from "../worker/campus
 import worker from "../worker/index.js";
 import { lineCues, trackCues } from "./campus-cues.js";
 import { parseCampusCsv } from "./campus-csv.js";
-import { collectCampusExports, fitNarration } from "./campus-timing.js";
+import { collectCampusExports, fitEditionNarration, fitNarration } from "./campus-timing.js";
 
 test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
   const { sources } = callCampusTool("campus_search_curriculum", { query: "分数" });
@@ -108,4 +108,16 @@ test("export keeps fitting platforms when another edition cannot encode", async 
   }, () => {});
   assert.deepEqual(outputs.map(output => output.name), ["Douyin", "Bilibili"]);
   assert.deepEqual(warnings, ["Xiaohongshu: export failed — encoder failed"]);
+});
+
+test("Bilibili reclaims chapter slack before rejecting lesson narration over the limit", () => {
+  const prompt = { duration: 8, template: true };
+  const claim = { duration: 250 };
+  const scenes = [15, 64, 17, 22, 17].map((seconds, index) =>
+    ({ seconds, clips: [index === 1 ? claim : prompt] }));
+  const fits = fitEditionNarration(scenes);
+  assert.equal(fits.reduce((sum, fit) => sum + fit.seconds, 0), 180);
+  assert.equal(fits[1].seconds, 117);
+  assert.deepEqual(fits.flatMap(fit => fit.clips), scenes.flatMap(scene => scene.clips));
+  assert.throws(() => fitEditionNarration([{ seconds: 64, clips: [{ duration: 400 }] }]), /cannot fit/);
 });

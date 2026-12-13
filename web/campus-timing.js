@@ -1,15 +1,41 @@
 const maxNarrationSpeed = 2.15;
+const padding = 0.2;
+const duration = clips => clips.reduce((sum, clip) => sum + clip.duration, 0);
+const minimum = clips => Math.max(1, duration(clips) / maxNarrationSpeed + padding);
+const speedFor = (clips, seconds) => Math.max(1, duration(clips) / (seconds - padding));
 
 export function fitNarration(clips, seconds) {
-  const room = seconds - 0.2;
-  const duration = items => items.reduce((sum, clip) => sum + clip.duration, 0);
-  const kept = duration(clips) <= room * maxNarrationSpeed ? clips : clips.filter(clip => !clip.template);
-  const speechTime = duration(kept);
-  const fittedSeconds = Math.max(seconds, Math.ceil(speechTime / maxNarrationSpeed + 0.2));
+  const kept = minimum(clips) <= seconds ? clips : clips.filter(clip => !clip.template);
+  const fittedSeconds = Math.max(seconds, Math.ceil(minimum(kept)));
   return {
-    clips: kept, seconds: fittedSeconds, speed: Math.max(1, speechTime / (fittedSeconds - 0.2)),
+    clips: kept, seconds: fittedSeconds, speed: speedFor(kept, fittedSeconds),
     omittedPrompts: clips.length - kept.length,
   };
+}
+
+export function fitEditionNarration(scenes, cap = 180) {
+  const fits = scenes.map(({ clips, seconds }) => fitNarration(clips, seconds));
+  let excess = fits.reduce((sum, fit) => sum + fit.seconds, 0) - cap;
+  if (excess <= 0) return fits;
+  const reclaimSlack = () => {
+    for (const fit of fits) {
+      const reclaimed = Math.min(excess, Math.max(0, fit.seconds - minimum(fit.clips)));
+      fit.seconds -= reclaimed;
+      excess -= reclaimed;
+      if (excess <= 0) break;
+    }
+  };
+  reclaimSlack();
+  if (excess > 0) {
+    for (const fit of fits) {
+      const lesson = fit.clips.filter(clip => !clip.template);
+      fit.omittedPrompts += fit.clips.length - lesson.length;
+      fit.clips = lesson;
+    }
+    reclaimSlack();
+  }
+  if (excess > 1e-9) throw new Error("Lesson narration cannot fit in a 3-minute video. Shorten the script and try again.");
+  return fits.map(fit => ({ ...fit, speed: speedFor(fit.clips, fit.seconds) }));
 }
 
 export async function collectCampusExports(renders, encode, onProgress) {
