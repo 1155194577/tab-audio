@@ -1,5 +1,6 @@
 import { authenticate } from "./auth.js";
 import { campusAgentCard, campusMessage } from "./campus-a2a.js";
+import { campusSpeechProvider, validCampusSpeech } from "./campus-tts.js";
 import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
 import { planEdits, plannerInput } from "./planner.js";
 import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
@@ -50,10 +51,45 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/campus") {
-      return env.ASSETS.fetch(new Request(new URL("/campus.html", url), request));
+      const page = new Request(new URL("/campus.html", url), request);
+      if (!campusSpeechProvider(env)) return env.ASSETS.fetch(page);
+      page.headers.delete("If-None-Match");
+      page.headers.delete("If-Modified-Since");
+      const asset = await env.ASSETS.fetch(page);
+      if (!asset.ok || !asset.body) return asset;
+      const response = new HTMLRewriter().on("head", { element(head) {
+        head.prepend('<meta name="campus-server-tts" content="enabled">', { html: true });
+      } }).transform(asset);
+      const headers = new Headers(response.headers);
+      headers.set("Cache-Control", "no-store");
+      headers.delete("ETag");
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
     }
     if (path === "/.well-known/agent-card.json") {
       return request.method === "GET" ? json(campusAgentCard(url.origin)) : fail("Method not allowed", 405, { Allow: "GET" });
+    }
+    if (path === "/api/campus/tts") {
+      if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
+      if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+        return fail("Use application/json", 415);
+      }
+      const raw = await readBody(request, 8192);
+      if (!raw) return fail("Campus speech request exceeds 8 KB", 413);
+      let input;
+      try { input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); } catch { return fail("Invalid JSON", 400); }
+      if (input?.approved !== true) return fail("Approve the script before narration.", 403);
+      if (!validCampusSpeech(input)) return fail("Enter 1–1200 characters and choose a Chinese script.", 400);
+      const provider = campusSpeechProvider(env);
+      if (!provider) return fail("Server narration is not configured", 503);
+      if (!(await env.CAMPUS_TTS_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "unknown" })).success) {
+        return fail("Campus speech limit reached. Try again in a minute.", 429, { "Retry-After": "60" });
+      }
+      try {
+        const audio = await provider.speak(input.text.trim());
+        return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Campus-TTS-Model": provider.model } });
+      } catch {
+        return fail("Server could not synthesize Mandarin narration", 502);
+      }
     }
     if (path === "/api/campus/a2a") {
       if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
@@ -65,7 +101,10 @@ export default {
       let message;
       try { message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); }
       catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
-      return json(campusMessage(message, url.origin));
+      if (env.CAMPUS_PLAN_LIMIT && !(await env.CAMPUS_PLAN_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "unknown" })).success) {
+        return fail("Campus request limit reached. Try again in a minute.", 429, { "Retry-After": "60" });
+      }
+      return json(await campusMessage(message, url.origin, env.AI));
     }
     if (path === "/") {
       const editorParams = ["billing", "code", "state", "error", "error_description", "iss"];

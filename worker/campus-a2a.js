@@ -1,4 +1,5 @@
-import { callCampusTool, campusTools, produceEditions } from "./campus-agents.js";
+import { campusTools, produceEditions } from "./campus-agents.js";
+import { runCampusTool } from "./campus-ai.js";
 import { CampusError } from "./campus-script.js";
 
 const stages = new Set([...campusTools.map(tool => tool.name), "campus_produce_edited"]);
@@ -17,7 +18,7 @@ export function campusAgentCard(origin) {
   };
 }
 
-export function campusMessage(rpc, origin) {
+export async function campusMessage(rpc, origin, ai) {
   const id = typeof rpc?.id === "string" || Number.isInteger(rpc?.id) ? rpc.id : null;
   const fail = (code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
   if (id === null || rpc.jsonrpc !== "2.0") return fail(-32600, "Invalid JSON-RPC request.");
@@ -30,7 +31,7 @@ export function campusMessage(rpc, origin) {
   const { skill, args } = message.parts[0].data ?? {};
   if (!stages.has(skill) || !args || typeof args !== "object" || Array.isArray(args)) return fail(-32602, "Invalid Campus skill or arguments.");
   try {
-    const data = skill === "campus_produce_edited" ? produceEditions(args, origin) : callCampusTool(skill, args, origin);
+    const data = skill === "campus_produce_edited" ? produceEditions(args, origin) : await runCampusTool(skill, args, origin, ai);
     return { jsonrpc: "2.0", id, result: { kind: "message", role: "agent", messageId: crypto.randomUUID(), parts: [{ kind: "data", data }] } };
   } catch (error) {
     return error instanceof CampusError ? fail(-32602, error.message) : fail(-32603, "Campus production could not finish.");

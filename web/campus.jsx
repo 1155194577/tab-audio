@@ -10,10 +10,10 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { prepareRender } from "../worker/campus-agents.js";
+import { prepareRender, reviewRender } from "../worker/campus-agents.js";
 import { platformIDs, presenters, profiles, voices } from "../worker/campus-script.js";
 import { parseCampusCsv } from "./campus-csv.js";
-import { buildMedia, createPreview, exportCampus, fontFamily, paintCampus } from "./campus-media.js";
+import { buildMedia, createPreview, exportCampus, fontFamily, paintCampus, serverVoiceEnabled } from "./campus-media.js";
 import { editorTheme } from "./theme.js";
 
 const defaultSettings = { language: "zh-Hant", kind: "knowledge", presenter: "jade", voice: "calm" };
@@ -71,7 +71,7 @@ function Audit({ edition }) {
   </Stack>;
 }
 
-function Studio({ job, onApply }) {
+function Studio({ job, onApply, onApprove, onInvalidate }) {
   const [platform, setPlatform] = useState(job.renders[0].edition.platform);
   const [script, setScript] = useState(() => job.storyboard?.scenes.find(scene => scene.id === "lesson").claims.join("\n") ?? "");
   const [busy, setBusy] = useState(null);
@@ -83,6 +83,10 @@ function Studio({ job, onApply }) {
   const media = useRef(null);
   const stop = useRef(null);
   const selected = job.renders.find(render => render.edition.platform === platform) ?? job.renders[0];
+  const savedScript = job.storyboard?.scenes.find(scene => scene.id === "lesson").claims.join("\n");
+  const dirty = Boolean(job.storyboard && script !== savedScript);
+  const approved = job.approvalRequired === false && !dirty;
+  const mediaLocked = Boolean(busy) || !approved;
 
   useEffect(() => {
     let live = true;
@@ -153,13 +157,25 @@ function Studio({ job, onApply }) {
               <Chip size="small" label={selected.presenter + " · " + selected.voice} variant="outlined" />
             </Stack>
             {job.storyboard && <>
-              <TextField label="Lesson script" helperText="One claim per line. Saving rebuilds the editions and rechecks citations."
-                value={script} onChange={event => setScript(event.target.value)} multiline minRows={3} maxRows={9}
+              <TextField label="Lesson script" helperText="One claim per line. Apply edits to recheck citations before approving."
+                value={script} onChange={event => { setScript(event.target.value); onInvalidate(); stopPlayback(); }} multiline minRows={3} maxRows={9}
                 disabled={Boolean(busy)} slotProps={{ htmlInput: { lang: selected.edition.language, maxLength: 1400 } }}
                 sx={{ "& textarea": { fontFamily: fontFamily(selected.edition.language) } }} />
-              <Button sx={{ alignSelf: "start" }} disabled={Boolean(busy) || !script.trim()}
-                onClick={() => doWork("Rechecking script", () => onApply(script))} variant="outlined">Apply script edits</Button>
+              <Button sx={{ alignSelf: "start" }} disabled={Boolean(busy) || !dirty || !script.trim()}
+                onClick={() => doWork("Rechecking script", async () => setScript(await onApply(script)))} variant="outlined">Apply script edits</Button>
             </>}
+            <Box lang={selected.edition.language}>
+              <Typography component="h3" variant="subtitle2">Spoken narration · {selected.edition.name}</Typography>
+              <Stack spacing={1} sx={{ mt: 0.75, fontFamily: fontFamily(selected.edition.language), overflowWrap: "anywhere" }}>
+                {selected.tracks.map(track => <Box key={track.start}>
+                  <Typography variant="body2" sx={{ fontFamily: "inherit", fontWeight: 700 }}>{track.title}</Typography>
+                  <Stack component="ol" spacing={0.25} sx={{ m: 0, pl: 3 }}>
+                    {track.lines.map((line, index) => <Typography component="li" variant="body2" key={index}
+                      sx={{ fontFamily: "inherit", whiteSpace: "pre-wrap" }}>{line}</Typography>)}
+                  </Stack>
+                </Box>)}
+              </Stack>
+            </Box>
             <Box component="details">
               <Typography component="summary" variant="body2" sx={{ cursor: "pointer", fontWeight: 700 }}>Storyboard · {selected.edition.scenes.length} scenes</Typography>
               <Stack component="ol" gap={0.6} lang={selected.edition.language} sx={{ pl: 3, fontFamily: fontFamily(selected.edition.language) }}>
@@ -170,19 +186,29 @@ function Studio({ job, onApply }) {
             </Box>
             <Divider />
             <Audit edition={selected.edition} />
+            {job.storyboard?.generation && <Typography variant="caption" color="text.secondary">
+              {job.storyboard.generation === "workers-ai" ? "Drafted with Workers AI" : "Drafted using the lesson template"}
+            </Typography>}
+            <Alert severity={approved ? "success" : "info"}>{approved ? "Script approved." :
+              "Review the spoken narration and citations on each platform tab, then approve to enable preview and export."}</Alert>
+            <Button variant="contained" sx={{ alignSelf: "start" }} disabled={Boolean(busy) || dirty || approved}
+              onClick={() => doWork("Approving script", onApprove)}>Approve script</Button>
           </Stack>
           <Stack spacing={1.5} useFlexGap alignItems="stretch">
             <Box component="canvas" ref={canvas} width={720} height={1280} aria-label="Vertical video preview"
               sx={{ alignSelf: "center", width: "100%", maxWidth: 250, height: "auto", aspectRatio: "9/16", bgcolor: "#142133", borderRadius: 3 }} />
-            <Button variant="contained" disabled={Boolean(busy)} startIcon={playing ? <StopRounded /> : <PlayArrowRounded />}
+            <Button variant="contained" disabled={mediaLocked} startIcon={playing ? <StopRounded /> : <PlayArrowRounded />}
               onClick={playing ? stopPlayback : preview}>{playing ? "Stop preview" : "Play video preview"}</Button>
+            {!serverVoiceEnabled() && <Typography variant="caption" color="text.secondary" textAlign="center">
+              Local voice · Mandarin audio is generated on this device.
+            </Typography>}
           </Stack>
         </Box>
         <Divider />
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1} useFlexGap flexWrap="wrap">
-          <Button variant="contained" startIcon={<DownloadRounded />} disabled={Boolean(busy)}
+          <Button variant="contained" startIcon={<DownloadRounded />} disabled={mediaLocked}
             onClick={() => exportZip(job.renders)}>{job.renders.length > 1 ? "Export all platforms" : "Export package"}</Button>
-          {job.renders.length > 1 && <Button variant="outlined" disabled={Boolean(busy)} onClick={() => exportZip([selected])}>Export current edition</Button>}
+          {job.renders.length > 1 && <Button variant="outlined" disabled={mediaLocked} onClick={() => exportZip([selected])}>Export current edition</Button>}
           <Button onClick={audit} disabled={Boolean(busy)}>Download citation audit</Button>
         </Stack>
         {busy && <Box role="status"><Typography variant="body2">{busy} · {Math.round(progress * 100)}%</Typography>
@@ -234,8 +260,8 @@ function Campus() {
       const source = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
       if (renderMode) {
         const manifest = JSON.parse(source);
-        const render = prepareRender({ broadcast: manifest });
-        const job = { id: crypto.randomUUID(), status: "ready", title: render.edition.title, renders: [render] };
+        const render = reviewRender(manifest);
+        const job = { id: crypto.randomUUID(), status: "ready", title: render.edition.title, renders: [render], approvalRequired: true };
         setJobs([job]);
         setJobID(job.id);
         setError("");
@@ -247,6 +273,18 @@ function Campus() {
     const storyboard = { ...selected.storyboard, scenes: selected.storyboard.scenes.map(scene =>
       scene.id === "lesson" ? { ...scene, claims: script.split("\n").map(line => line.trim()).filter(Boolean) } : scene) };
     const result = await agent("campus_produce_edited", { storyboard, presenter: selected.args.presenter, voice: selected.args.voice });
+    update(selected.id, result);
+    return result.storyboard.scenes.find(scene => scene.id === "lesson").claims.join("\n");
+  }
+
+  async function approve() {
+    if (!selected.storyboard) {
+      const renders = selected.renders.map(render => prepareRender({ broadcast: { ...render, approved: true } }));
+      update(selected.id, { renders, approvalRequired: false });
+      return;
+    }
+    const result = await agent("campus_produce", { storyboard: selected.storyboard, approved: true,
+      presenter: selected.args.presenter, voice: selected.args.voice });
     update(selected.id, result);
   }
 
@@ -320,7 +358,8 @@ function Campus() {
               </CardContent>
             </Card>}
           </Stack>
-          {ready ? <Studio key={jobID} job={selected} onApply={save} /> : <Card sx={{ bgcolor: "#ECF2F9", borderColor: "#D8DEE6" }}>
+          {ready ? <Studio key={jobID} job={selected} onApply={save} onApprove={approve}
+            onInvalidate={() => update(selected.id, { approvalRequired: true })} /> : <Card sx={{ bgcolor: "#ECF2F9", borderColor: "#D8DEE6" }}>
             <CardContent sx={{ p: 4 }}>
               <Typography variant="overline" color="primary.dark">02 / production studio</Typography>
               <Typography component="h2" variant="h2" sx={{ mt: 0.6 }}>{selected ? "Preparing this lesson" : "Four cuts from one lesson"}</Typography>

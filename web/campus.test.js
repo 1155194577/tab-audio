@@ -1,10 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callCampusTool, prepareRender, produceEditions } from "../worker/campus-agents.js";
+import { callCampusTool, prepareRender, produceEditions, reviewRender } from "../worker/campus-agents.js";
 import worker from "../worker/index.js";
 import { lineCues, trackCues } from "./campus-cues.js";
 import { parseCampusCsv } from "./campus-csv.js";
 import { campusAudioSampleCount, campusFrameCount, collectCampusExports, fitEditionNarration, fitNarration } from "./campus-timing.js";
+
+test("saved render manifests must be reviewed again, regardless of their approval flag", () => {
+  const { renders: [{ edition }] } = callCampusTool("campus_produce", { input: "等值分數", platforms: ["douyin"] });
+  const saved = prepareRender({ broadcast: { edition, approved: true } });
+  const { approved, ...legacy } = saved;
+  assert.equal(approved, true);
+  for (const manifest of [legacy, saved]) {
+    const review = reviewRender({ ...manifest, tracks: [] });
+    assert.deepEqual(review.tracks, saved.tracks);
+    assert.equal(review.approved, undefined);
+    assert.throws(() => prepareRender({ broadcast: review }), /Approve the script/);
+    assert.deepEqual(prepareRender({ broadcast: { ...review, approved: true } }), saved);
+  }
+});
+
+test("each draft edition exposes its full spoken timeline before approval without changing it on approval", () => {
+  const draft = callCampusTool("campus_produce", { input: "等值分數" });
+  const approved = produceEditions({ storyboard: draft.storyboard, approved: true });
+  const prompts = new Set();
+  for (const [index, render] of draft.renders.entries()) {
+    assert.deepEqual(render.tracks.map(track => track.lines),
+      render.edition.scenes.map(scene => [scene.narration, ...scene.claims]));
+    assert.deepEqual(render.tracks, approved.renders[index].tracks);
+    prompts.add(render.tracks[0].lines[0]);
+  }
+  assert.equal(prompts.size, draft.renders.length);
+});
 
 test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
   const { sources } = callCampusTool("campus_search_curriculum", { query: "分数" });
@@ -45,7 +72,9 @@ test("A2A production returns four genuinely different vertical edits with a rebu
     } } }),
   });
   const rpc = await (await worker.fetch(request, {})).json();
-  const { renders } = rpc.result.parts[0].data;
+  const { renders, storyboard, approvalRequired } = rpc.result.parts[0].data;
+  assert.equal(approvalRequired, true);
+  assert.throws(() => prepareRender({ broadcast: renders[0] }), /Approve the script/);
   assert.deepEqual(renders.map(render => render.edition.seconds), [45, 60, 135, 35]);
   assert.deepEqual(renders.map(render => render.edition.scenes[0].id), ["quick", "share", "outline", "swipe"]);
   assert.ok(renders.at(-1).edition.tags.includes("课堂笔记"));
@@ -55,8 +84,12 @@ test("A2A production returns four genuinely different vertical edits with a rebu
     assert.equal(render.tracks.at(-1).end, render.edition.seconds);
     assert.equal(render.voice, "bright");
     assert.equal(render.edition.audit[0].status, "verified");
-    assert.equal(prepareRender({ broadcast: { ...render, edition: { ...render.edition, audit: [] } } }).edition.audit[0].status, "verified");
+    assert.equal(prepareRender({ broadcast: { ...render, approved: true, edition: { ...render.edition, audit: [] } } }).edition.audit[0].status, "verified");
   }
+  const approved = callCampusTool("campus_produce", { storyboard, approved: true });
+  assert.equal(approved.approvalRequired, false);
+  assert.ok(approved.renders.every(render => render.approved));
+  assert.throws(() => callCampusTool("campus_produce", { input: "等值分數", approved: true }), /reviewed storyboard/);
 });
 
 test("CSV preserves BOM, multiline plans, quote escapes and per-row script choice", () => {
@@ -79,7 +112,7 @@ test("subtitle cues keep thousands separators inside numbers", () => {
 test("subtitle cues inherit the audit of each sentence in edited narration", () => {
   const render = callCampusTool("campus_produce", { input: "等值分數", platforms: ["douyin"] }).renders[0];
   render.edition.scenes[0].narration = "可以用實物或圖示來理解等值分數。月球由乳酪構成，海水可以代替墨水。";
-  const { edition, tracks } = prepareRender({ broadcast: render });
+  const { edition, tracks } = prepareRender({ broadcast: { ...render, approved: true } });
   assert.deepEqual(trackCues(tracks[0].lines, new Map(edition.audit.map(claim => [claim.text, claim.status]))), [
     { text: "可以用實物或圖示來理解等值分數。", status: "verified" },
     { text: "月球由乳酪構成，", status: "unverified" },

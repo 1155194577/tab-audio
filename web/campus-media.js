@@ -22,7 +22,7 @@ function words(text, language) {
 }
 
 let engineModule;
-async function narration(text, voice) {
+async function localNarration(text, voice) {
   engineModule ??= import(new URL("/espeak-ng.js", location.origin).href).then(async ({ default: espeak }) => {
     const response = await fetch("/espeak-ng.wasm", { cache: "force-cache" });
     if (!response.ok) throw new Error("Could not load the Mandarin voice engine.");
@@ -41,7 +41,20 @@ async function narration(text, voice) {
   return readPcm16(output.FS.readFile("/narration.wav"));
 }
 
+async function cloudNarration(text, language, approved) {
+  const response = await fetch("/api/campus/tts", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, language, approved }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!response.ok) throw new Error("Server narration unavailable");
+  const context = new OfflineAudioContext(1, 1, sampleRate);
+  const audio = await context.decodeAudioData(await response.arrayBuffer());
+  return audio.getChannelData(0);
+}
+
 export const fontFamily = language => language === "zh-Hans" ? '"Noto Sans SC", sans-serif' : '"Noto Sans TC", sans-serif';
+export const serverVoiceEnabled = () => Boolean(document.querySelector('meta[name="campus-server-tts"][content="enabled"]'));
 
 export async function buildMedia(input, onProgress = () => {}) {
   const render = prepareRender({ broadcast: input });
@@ -58,6 +71,8 @@ export async function buildMedia(input, onProgress = () => {}) {
   const fittedTracks = [];
   const fittedScenes = [];
   const synthesized = [];
+  const speechCache = new Map();
+  let useCloud = serverVoiceEnabled();
   let totalSeconds = 0;
   const claimStatus = new Map(edition.audit.map(claim => [claim.text, claim.status]));
   for (const [index, track] of tracks.entries()) {
@@ -69,7 +84,18 @@ export async function buildMedia(input, onProgress = () => {}) {
     ];
     const clips = [];
     for (const line of lines) {
-      const audio = await narration(line.text, voice);
+      let audio = speechCache.get(line.text);
+      if (!audio) {
+        if (useCloud) {
+          try { audio = await cloudNarration(line.text, edition.language, render.approved); }
+          catch {
+            useCloud = false;
+            warnings.push(`${edition.name}: Server narration was unavailable; using the local Mandarin voice for the remaining lines.`);
+          }
+        }
+        audio ??= await localNarration(line.text, voice);
+        speechCache.set(line.text, audio);
+      }
       clips.push({ ...line, audio, duration: audio.length / sampleRate });
     }
     synthesized.push({ clips, seconds: scene.seconds });

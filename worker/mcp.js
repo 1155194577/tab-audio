@@ -1,5 +1,6 @@
 import { authenticateMcp } from "./mcp-keys.js";
-import { callCampusTool, campusTools } from "./campus-agents.js";
+import { campusTools } from "./campus-agents.js";
+import { runCampusTool } from "./campus-ai.js";
 import { CampusError } from "./campus-script.js";
 import { callVoiceTool } from "./voice-service.js";
 import { maxBatchBytes, maxFileBytes, maxFiles, maxSeconds, VoiceError } from "./voice-wav.js";
@@ -83,6 +84,9 @@ function validate(schema, value, path) {
       valid = record(value) && (!schema.properties || (schema.required.every(key => Object.hasOwn(value, key)) &&
         Object.keys(value).every(key => Object.hasOwn(schema.properties, key))));
       if (valid && schema.properties) for (const [key, item] of Object.entries(value)) validate(schema.properties[key], item, `${path}.${key}`);
+      break;
+    case "boolean":
+      valid = typeof value === "boolean";
       break;
     case "array":
       valid = Array.isArray(value) && value.length >= schema.minItems && value.length <= schema.maxItems;
@@ -193,7 +197,7 @@ async function dispatch(message, env, account, origin) {
       const args = params.arguments ?? {};
       try {
         validate(definition.inputSchema, args, "arguments");
-        const result = campusTools.includes(definition) ? callCampusTool(definition.name, args, origin) :
+        const result = campusTools.includes(definition) ? await runCampusTool(definition.name, args, origin, env.AI) :
           await callVoiceTool(env, account, origin, definition.name, args);
         return success(id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result });
       } catch (error) {
