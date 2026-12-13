@@ -10,7 +10,7 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { prepareRender } from "../worker/campus-agents.js";
+import { prepareRender, reviewRender } from "../worker/campus-agents.js";
 import { platformIDs, presenters, profiles, voices } from "../worker/campus-script.js";
 import { parseCampusCsv } from "./campus-csv.js";
 import { buildMedia, createPreview, exportCampus, fontFamily, paintCampus, serverVoiceEnabled } from "./campus-media.js";
@@ -252,7 +252,7 @@ function Campus() {
       const source = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
       if (renderMode) {
         const manifest = JSON.parse(source);
-        const render = prepareRender({ broadcast: manifest });
+        const render = reviewRender(manifest);
         const job = { id: crypto.randomUUID(), status: "ready", title: render.edition.title, renders: [render], approvalRequired: true };
         setJobs([job]);
         setJobID(job.id);
@@ -271,7 +271,8 @@ function Campus() {
 
   async function approve() {
     if (!selected.storyboard) {
-      update(selected.id, { approvalRequired: false });
+      const renders = selected.renders.map(render => prepareRender({ broadcast: { ...render, approved: true } }));
+      update(selected.id, { renders, approvalRequired: false });
       return;
     }
     const result = await agent("campus_produce", { storyboard: selected.storyboard, approved: true,

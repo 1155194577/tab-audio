@@ -74,6 +74,11 @@ export function prepareRender({ broadcast }, origin = "") {
   return renderManifest(prepareBroadcast(broadcast), origin);
 }
 
+export function reviewRender(broadcast, origin = "") {
+  assert(broadcast && typeof broadcast === "object", "Invalid render manifest.");
+  return renderManifest(broadcastTimeline(broadcast), origin);
+}
+
 export function callCampusTool(name, args, origin = "") {
   switch (name) {
     case "campus_search_curriculum":
@@ -102,7 +107,7 @@ export function produceEditions({ storyboard, platforms = platformIDs, presenter
     const edition = adaptPlatform({ storyboard, platform });
     return approved === true
       ? prepareRender({ broadcast: { edition, presenter, voice, approved } }, origin)
-      : renderManifest(broadcastTimeline({ edition, presenter, voice }), origin);
+      : reviewRender({ edition, presenter, voice }, origin);
   });
   return { storyboard: { ...storyboard, audit: renders[0].edition.audit }, renders, approvalRequired: approved !== true };
 }

@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callCampusTool, prepareRender, produceEditions } from "../worker/campus-agents.js";
+import { callCampusTool, prepareRender, produceEditions, reviewRender } from "../worker/campus-agents.js";
 import worker from "../worker/index.js";
 import { lineCues, trackCues } from "./campus-cues.js";
 import { parseCampusCsv } from "./campus-csv.js";
 import { campusAudioSampleCount, campusFrameCount, collectCampusExports, fitEditionNarration, fitNarration } from "./campus-timing.js";
+
+test("saved render manifests must be reviewed again, regardless of their approval flag", () => {
+  const { renders: [{ edition }] } = callCampusTool("campus_produce", { input: "等值分數", platforms: ["douyin"] });
+  const saved = prepareRender({ broadcast: { edition, approved: true } });
+  const { approved, ...legacy } = saved;
+  assert.equal(approved, true);
+  for (const manifest of [legacy, saved]) {
+    const review = reviewRender({ ...manifest, tracks: [] });
+    assert.deepEqual(review.tracks, saved.tracks);
+    assert.equal(review.approved, undefined);
+    assert.throws(() => prepareRender({ broadcast: review }), /Approve the script/);
+    assert.deepEqual(prepareRender({ broadcast: { ...review, approved: true } }), saved);
+  }
+});
 
 test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
   const { sources } = callCampusTool("campus_search_curriculum", { query: "分数" });
