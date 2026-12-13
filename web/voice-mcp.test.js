@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import worker from "../worker/index.js";
 import { manageKey } from "../worker/mcp-keys.js";
+import { proposeCuts } from "../worker/voice-transcript.js";
 import { readWav, renderWavs } from "../worker/voice-wav.js";
 
 function fixture() {
@@ -116,6 +117,47 @@ test("MCP batch queues, isolates sources, aligns words, proposes and renders cut
   await manageKey(env.DB, "editor", "DELETE");
   assert.equal((await client(env, rotated.key)("tools/list")).status, 401);
   sqlite.close();
+});
+
+test("propose_cuts mirrors the desktop detector: retakes, extended fillers, contextual patterns", () => {
+  const words = [
+    { id: 1, text: "So,", start: 0.0, end: 0.3, confidence: null },
+    { id: 2, text: "like,", start: 0.31, end: 0.5, confidence: 0.9 },
+    { id: 3, text: "this", start: 0.51, end: 0.8, confidence: null },
+    { id: 4, text: "like", start: 1.0, end: 1.2, confidence: null },
+    { id: 5, text: "this", start: 1.21, end: 1.5, confidence: null },
+    { id: 6, text: "er", start: 1.6, end: 1.7, confidence: 0.8 },
+    { id: 7, text: "Fine.", start: 1.71, end: 1.95, confidence: null },
+    { id: 8, text: "you", start: 1.96, end: 2.06, confidence: null },
+    { id: 9, text: "know,", start: 2.07, end: 2.2, confidence: null },
+  ];
+  const transcript = { words, pauses: [] };
+  const retake = { audio_id: "a", edits: proposeCuts(transcript, ["retakes"], 0.75, 0.25, []) }.edits;
+  assert.deepEqual(retake.map(edit => [edit.first_word_id, edit.last_word_id]), [[2, 3]]);
+  assert.match(retake[0].reason, /retake/);
+  assert.equal(retake[0].end, 1.0, "removes through the second attempt's start");
+
+  const both = proposeCuts(transcript, ["fillers", "retakes"], 0.75, 0.25, []);
+  assert.deepEqual(both.map(edit => [edit.first_word_id, edit.last_word_id, edit.reason]),
+    [[2, 3, both[0].reason], [6, 6, both[1].reason], [8, 9, both[2].reason]],
+    "retake takes precedence over the 'like' filler pattern");
+
+  const fillers = proposeCuts(transcript, ["fillers"], 0.75, 0.25, []);
+  assert.deepEqual(fillers.map(edit => edit.first_word_id), [6, 8], "'er' recognized; retake halves skipped");
+  assert.equal(fillers[1].last_word_id, 9, "'you know,' removed as one edit");
+
+  const pauses = proposeCuts({ words, pauses: [{ start: 1.5, end: 1.6 }] }, ["pauses"], 0.05, 0.0, []);
+  assert.equal(pauses.length, 1);
+  assert.match(pauses[0].reason, /Gap between/);
+
+  const protectedFillers = proposeCuts(transcript, ["fillers"], 0.75, 0.25, [6]);
+  assert.deepEqual(protectedFillers.map(edit => edit.first_word_id), [8]);
+
+  assert.deepEqual(proposeCuts(transcript, ["retakes"], 0.75, 0.25, [2]), [], "a protected word blocks the retake");
+
+  const cjk = ["我们", "今天", "去", "公园"].map((text, index) => ({ id: index + 1, text, start: index * 0.5, end: index * 0.5 + 0.4, confidence: null }));
+  assert.deepEqual(proposeCuts({ words: cjk, pauses: [] }, ["retakes"], 0.75, 0.25, []).map(edit => edit.first_word_id), [],
+    "distinct non-Latin words are not treated as empty, identical tokens");
 });
 
 test("WAV edits merge overlapping ranges, support ordered joins, and reject total deletion", () => {

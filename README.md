@@ -108,7 +108,7 @@ For Claude Code: `claude mcp add --transport http tab-audio https://tab-audio.11
 
 1. Upload 1–4 mono/stereo 16-bit PCM WAVs at 8–48 kHz, at most 120 seconds and 8 MiB per file, 16 MiB per request after decoding. From a checkout, run `python3 scripts/upload_voice_batch.py --glossary Authgear intro.wav interview.wav` and give the agent the resulting job ID. The helper sends the bytes directly, without putting base64 audio in chat. Programmatic MCP clients can call `upload_audio_batch` with `files: [{name, wav_base64}, …]` and optional `glossary` terms. Audio is sent to the Worker and transcribed by Workers AI, unlike the local editor.
 2. Poll `get_job_status` with the returned `job_id`. Find earlier source files with `list_audio` and inspect a file with `get_audio`.
-3. Call `get_transcript` with a ready file's `audio_id`. It returns stable word IDs, estimated alignment in original seconds, confidence (or null when unavailable), and candidate pauses. Check ambiguous words and possible ASR omissions before cutting. `propose_cuts` suggests fillers and long gaps; a gap between words is not necessarily silence.
+3. Call `get_transcript` with a ready file's `audio_id`. It returns stable word IDs, estimated alignment in original seconds, confidence (or null when unavailable), and candidate pauses. Check ambiguous words and possible ASR omissions before cutting. `propose_cuts` suggests fillers, repeated retakes (first attempt removed, restart kept), and long gaps — the same detection rules as the desktop editor; a gap between words is not necessarily silence.
 4. Use `cut_words` for confirmed word IDs, `cut_audio` for confirmed original-time ranges, or `merge_audio` for an ordered set of compatible WAVs. Source WAVs are never overwritten. Save the rendered WAV from the returned link within 15 minutes; anyone with the link can download it until it expires. Each accepted source file and render charges one shared plan credit. Discovery, polling, transcript reads, and cut suggestions are free.
 
 Use the MCP prompts below in clients that surface them, or paste the examples into your agent chat:
@@ -153,6 +153,26 @@ cargo run --locked -- export interview.wav cuts.json interview-edited.wav
 ```
 
 `cuts.json` is an array such as `[{"start":1.5,"end":2.1}]`. Times are in source seconds; overlapping cuts are merged. The output uses the same short crossfades as preview playback.
+
+### Render a word-synced video
+
+The transcript's word timings drive a deterministic video render — word-synced captions over a token-timeline visualization, muxed with the voice track by ffmpeg:
+
+```sh
+cargo run --locked -- video interview.wav interview.json interview-pitch.mp4
+```
+
+Scenes are planned automatically from pauses of 0.4 s or longer; pass a JSON array of `{"start":..,"end":..}` ranges as a fourth argument to set them by hand. A scene may carry `"background": "frames/f%03d.ppm"` (binary P6 PPM frames, any size, cover-cropped to the output, `"background_fps"` defaults to 30) — render scene visuals with any tool, such as an agent-adapted style from [cpp-3d-styles](https://github.com/petergpt/cpp-3d-styles), and the captions and token timeline composite over them. Captions need a bold sans font; the render looks for DejaVu Sans Bold and common macOS fonts, or set `TAB_AUDIO_FONT`. Set `FFMPEG_BIN` if `ffmpeg` is not on `PATH`. See `docs/voice-to-video.md` for the design.
+
+### Produce educational short videos from a lesson plan
+
+The `lesson` subcommand turns a knowledge point into finished, multi-platform short video packages. An agent authors a `lesson.json` storyboard — narration, on-screen titles, textbook citations, and explicit `unverified` marks for anything not covered by the sources — and Tab Audio deterministically renders everything else:
+
+```sh
+cargo run --locked --release -- lesson lesson.json out --tts fish --platforms douyin,bilibili
+```
+
+Each platform directory gets `video.mp4` (word-synced captions and scene titles over the background, narration plus ducked BGM), `subtitles.srt` (sentence-level cues), `cover.png` (title card from the first frame), and `post.txt` (title, description, sources, unverified notes, hashtags) — a ready-to-upload package per platform. Douyin, Shipinhao, Weixin, Xiaohongshu, TikTok, and Reels render 1080×1920 portrait; Bilibili and YouTube render 1280×720 landscape. Audio is normalized to −14 LUFS / −1 dBTP with a two-pass loudnorm and titles clear the platforms' top UI band. TTS is Fish Audio when `FISH_API_KEY` is set (`--tts fish`), with `espeak-ng` as the offline fallback (`--tts espeak`). See `docs/lesson-template.md` for the storyboard schema and the agent prompt that fills it. For post-production on the rendered packages, pair Tab Audio with the [ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill) agent skill.
 
 ## Ask the editing agent
 
