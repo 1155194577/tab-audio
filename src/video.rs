@@ -105,7 +105,8 @@ fn lerp(a: u8, b: u8, t: f64) -> u8 {
 
 pub fn font_file() -> Option<std::path::PathBuf> {
     if let Some(font) = std::env::var_os("TAB_AUDIO_FONT") {
-        return Some(std::path::PathBuf::from(font));
+        let path = std::path::PathBuf::from(font);
+        return path.is_file().then_some(path);
     }
     [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -118,23 +119,42 @@ pub fn font_file() -> Option<std::path::PathBuf> {
     .find(|path| path.is_file())
 }
 
-/// Escape text for ffmpeg's `drawtext` filter. drawtext re-parses its own
-/// options after the filtergraph does, so `:` and `%` must be escaped even
-/// inside single quotes, and a literal quote would end the quoted value.
-pub fn escape_drawtext(text: &str) -> String {
-    text.replace('\\', "")
-        .replace('\'', "\u{2019}")
-        .replace('%', "\\%")
-        .replace(':', "\\:")
+pub(crate) fn drawtext_options(text: &str, font: &Path) -> String {
+    fn escape(value: &str, special: &str) -> String {
+        let mut escaped = String::new();
+        for ch in value.chars() {
+            if special.contains(ch) {
+                escaped.push('\\');
+            }
+            escaped.push(ch);
+        }
+        escaped
+    }
+    let option = |value: &str| escape(&escape(value, "\\': \t\r\n"), "\\'[],; \t\r\n");
+    format!(
+        "drawtext=fontfile={}:text={}:expansion=none",
+        option(&font.to_string_lossy()),
+        option(text)
+    )
+}
+
+fn frame_at_or_after(time: f64) -> u64 {
+    let frame = (time * f64::from(FPS)) as u64;
+    frame.saturating_add(u64::from(frame as f64 / f64::from(FPS) < time))
+}
+
+fn enable_frames(start: f64, end: f64) -> String {
+    let start = frame_at_or_after(start);
+    let end = frame_at_or_after(end);
+    format!("enable='gte(n,{start})*lt(n,{end})'")
 }
 
 fn drawtext_word(text: &str, start: f64, end: f64, font: &Path) -> String {
-    let text = escape_drawtext(text);
-    let font = escape_drawtext(&font.display().to_string());
     format!(
-        "drawtext=fontfile='{font}':text='{text}':expansion=none:fontsize=120:fontcolor=0xf3eef7:borderw=4:\
-         bordercolor=black@0.5:x=(w-text_w)/2:y=0.42*(h-text_h):\
-         enable='between(t,{start:.3},{end:.3})'"
+        "{}:fontsize=120:fontcolor=0xf3eef7:borderw=4:\
+         bordercolor=black@0.5:x=(w-text_w)/2:y=0.42*(h-text_h):{}",
+        drawtext_options(text, font),
+        enable_frames(start, end)
     )
 }
 
@@ -167,7 +187,14 @@ fn parse_loudnorm_json(stderr: &str) -> Option<LoudnessMeasure> {
     let json = stderr.rfind('{')?;
     let end = stderr[json..].find('}')? + json;
     let value: serde_json::Value = serde_json::from_str(&stderr[json..=end]).ok()?;
-    let num = |key: &str| value.get(key)?.as_str()?.parse::<f64>().ok();
+    let num = |key: &str| {
+        value
+            .get(key)?
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+    };
     Some(LoudnessMeasure {
         input_i: num("input_i")?,
         input_tp: num("input_tp")?,
@@ -218,16 +245,16 @@ fn loudnorm_filter(measure: Option<LoudnessMeasure>) -> String {
 }
 
 fn drawtext_on_screen(scene: &Scene, font: &Path, title_y: &str) -> Option<String> {
-    let text = escape_drawtext(&scene.on_screen.join("  \u{b7}  "));
+    let text = scene.on_screen.join("  \u{b7}  ");
     if text.is_empty() {
         return None;
     }
-    let font = escape_drawtext(&font.display().to_string());
     Some(format!(
-        "drawtext=fontfile='{font}':text='{text}':expansion=none:fontsize=90:fontcolor=0xd0bcff:borderw=4:\
-         bordercolor=black@0.5:x=(w-text_w)/2:y={title_y}:\
-         enable='between(t,{:.3},{:.3})'",
-        scene.start, scene.end
+        "{}:fontsize=90:fontcolor=0xd0bcff:borderw=4:\
+         bordercolor=black@0.5:x=(w-text_w)/2:y={}:{}",
+        drawtext_options(&text, font),
+        title_y,
+        enable_frames(scene.start, scene.end)
     ))
 }
 
@@ -270,7 +297,7 @@ pub fn render(
         eprintln!("warning: this ffmpeg has no drawtext filter; rendering without captions");
         None
     };
-    let frames = (duration * FPS as f64).ceil() as u64;
+    let frames = frame_at_or_after(duration);
 
     let mut filters: Vec<String> = Vec::new();
     let title_y = title_y(size);
@@ -281,11 +308,12 @@ pub fn render(
             }
         }
         for (i, word) in words.iter().enumerate() {
-            let end = words
-                .get(i + 1)
-                .map_or(duration.min(word.end + 0.4), |next| next.start)
-                .max(word.end);
-            filters.push(drawtext_word(&word.text, word.start, end, font));
+            filters.push(drawtext_word(
+                &word.text,
+                word.start,
+                word_end(words, i, duration),
+                font,
+            ));
         }
     }
     let mut filter_complex = if filters.is_empty() {
@@ -295,12 +323,13 @@ pub fn render(
     };
     let audio_map = "[a]";
     let loudnorm = loudnorm_filter(measure_loudness(wav, bgm));
+    let audio_format = "aformat=sample_rates=48000:channel_layouts=mono|stereo";
     if bgm.is_some() {
         filter_complex.push_str(&format!(
-            ";[2:a]volume=0.15[bg];[1:a][bg]amix=inputs=2:duration=first[amix];[amix]{loudnorm},aresample=48000[a]"
+            ";[2:a]volume=0.15[bg];[1:a][bg]amix=inputs=2:duration=first[amix];[amix]{loudnorm},{audio_format}[a]"
         ));
     } else {
-        filter_complex.push_str(&format!(";[1:a]{loudnorm},aresample=48000[a]"));
+        filter_complex.push_str(&format!(";[1:a]{loudnorm},{audio_format}[a]"));
     }
 
     let bgm_paths: Vec<String> = bgm
@@ -360,7 +389,7 @@ pub fn render(
     let mut stdin = child.stdin.take().ok_or("cannot pipe frames to ffmpeg")?;
 
     let mut frame = vec![0u8; (size.width * size.height * 3) as usize];
-    let mut cache: Option<(u64, Vec<u8>)> = None;
+    let mut cache = None;
     let written = (|| -> crate::AnyResult<()> {
         for f in 0..frames {
             let t = f as f64 / FPS as f64;
@@ -372,15 +401,7 @@ pub fn render(
                 }
                 None => None,
             };
-            paint_frame(
-                &mut frame,
-                size,
-                words,
-                scenes,
-                duration,
-                t,
-                background.as_deref(),
-            );
+            paint_frame(&mut frame, size, words, scenes, duration, t, background);
             stdin
                 .write_all(&frame)
                 .map_err(|e| format!("cannot pipe frames to ffmpeg: {e}"))?;
@@ -407,32 +428,34 @@ fn background_index(scene: &Scene, t: f64) -> u64 {
 
 /// Load background frame `index` of a P6 PPM pattern, cover-cropped to the
 /// output size. Missing high indices fall back to the last existing frame.
-fn load_background(
-    pattern: &str,
+fn load_background<'a, 'p>(
+    pattern: &'p str,
     index: u64,
     size: RenderSize,
-    cache: &mut Option<(u64, Vec<u8>)>,
-) -> crate::AnyResult<Vec<u8>> {
-    if let Some((cached, data)) = cache
-        && *cached == index
+    cache: &'a mut Option<(&'p str, u64, Vec<u8>)>,
+) -> crate::AnyResult<&'a [u8]> {
+    if !cache
+        .as_ref()
+        .is_some_and(|(cached_pattern, cached_index, _)| {
+            *cached_pattern == pattern && *cached_index == index
+        })
     {
-        return Ok(data.clone());
+        let mut candidate = index;
+        let path = loop {
+            let path =
+                std::path::PathBuf::from(pattern.replace("%03d", &format!("{candidate:03}")));
+            if path.is_file() {
+                break path;
+            }
+            if candidate == 0 {
+                return Err(format!("no background frame found for pattern {pattern}").into());
+            }
+            candidate -= 1;
+        };
+        let (width, height, data) = read_ppm(&path)?;
+        *cache = Some((pattern, index, cover_crop(size, width, height, &data)));
     }
-    let mut index = index;
-    let path = loop {
-        let path = std::path::PathBuf::from(pattern.replace("%03d", &format!("{index:03}")));
-        if path.is_file() {
-            break path;
-        }
-        if index == 0 {
-            return Err(format!("no background frame found for pattern {pattern}").into());
-        }
-        index -= 1;
-    };
-    let (width, height, data) = read_ppm(&path)?;
-    let cropped = cover_crop(size, width, height, &data);
-    *cache = Some((index, cropped.clone()));
-    Ok(cropped)
+    Ok(&cache.as_ref().unwrap().2)
 }
 
 /// Parse a binary P6 PPM into (width, height, RGB bytes).
@@ -514,16 +537,19 @@ fn cover_crop(size: RenderSize, width: u32, height: u32, data: &[u8]) -> Vec<u8>
     out
 }
 
+fn word_end(words: &[Word], index: usize, duration: f64) -> f64 {
+    words
+        .get(index + 1)
+        .map_or(duration.min(words[index].end + 0.4), |next| next.start)
+}
+
 fn active_word(words: &[Word], duration: f64, t: f64) -> usize {
-    let mut current = words.partition_point(|w| w.start <= t);
-    current = current.saturating_sub(1);
-    let active_until = words
-        .get(current + 1)
-        .map_or(duration.min(words[current].end + 0.4), |next| next.start);
-    if t > active_until {
-        return usize::MAX;
+    if let Some(current) = words.partition_point(|w| w.start <= t).checked_sub(1)
+        && t < word_end(words, current, duration)
+    {
+        return current;
     }
-    current
+    usize::MAX
 }
 
 fn paint_frame(
@@ -695,6 +721,7 @@ mod tests {
         assert_eq!(m.input_thresh, -36.67);
         assert_eq!(m.target_offset, 2.07);
         assert!(parse_loudnorm_json("no json here").is_none());
+        assert!(parse_loudnorm_json(&stderr.replace("-26.25", "-inf")).is_none());
     }
 
     #[test]
@@ -757,6 +784,67 @@ mod tests {
     }
 
     #[test]
+    fn caption_and_timeline_switch_at_the_same_frame() {
+        let boundary = 31.0 / f64::from(FPS);
+        let words = [word("a", 0.2, 1.1), word("b", boundary, 1.5)];
+        assert_eq!(active_word(&words, 2.0, 0.0), usize::MAX);
+        assert_eq!(active_word(&words, 2.0, 1.0), 0);
+        assert_eq!(active_word(&words, 2.0, boundary), 1);
+        assert_eq!(
+            enable_frames(words[0].start, word_end(&words, 0, 2.0)),
+            "enable='gte(n,6)*lt(n,31)'"
+        );
+        assert_eq!(frame_at_or_after(boundary + 0.0001), 32);
+    }
+
+    #[test]
+    fn drawtext_escapes_both_parser_layers_and_disables_expansion() {
+        let options = drawtext_options(r"C:\x:[a],;' %{pts}", Path::new("my:font.ttf"));
+        assert_eq!(
+            options,
+            r"drawtext=fontfile=my\\:font.ttf:text=C\\:\\\\x\\:\[a\]\,\;\\\'\\\ %{pts}:expansion=none"
+        );
+    }
+
+    #[test]
+    fn renders_mono_audio_with_ffmpeg_when_available() {
+        let ffmpeg = std::env::var_os("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into());
+        match Command::new(ffmpeg).arg("-version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            result => assert!(result.unwrap().status.success()),
+        }
+
+        let dir = std::env::temp_dir().join(format!("tab-audio-render-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("silent.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for _ in 0..8000 {
+            writer.write_sample(0_i16).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let words = [word("50%: [test],", 0.0, 0.5)];
+        let scenes = plan_scenes(&words, 0.5, 0.4);
+        let out = dir.join("silent.mp4");
+        let size = RenderSize {
+            width: 320,
+            height: 240,
+        };
+        render(&wav, &words, &scenes, size, None, &out).unwrap();
+        assert!(std::fs::metadata(&out).unwrap().len() > 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn background_index_advances_with_scene_fps() {
         let scene = Scene {
             start: 1.0,
@@ -789,15 +877,41 @@ mod tests {
 
     #[test]
     fn drawtext_text_escapes_filter_metacharacters() {
+        let font = Path::new("/tmp/font.ttf");
         assert_eq!(
-            escape_drawtext("10:30 it's 50%"),
-            "10\\:30 it\u{2019}s 50\\%"
+            drawtext_options("10:30 it's 50%", font),
+            r"drawtext=fontfile=/tmp/font.ttf:text=10\\:30\\\ it\\\'s\\\ 50%:expansion=none"
         );
-        assert_eq!(escape_drawtext("back\\slash"), "backslash");
+        assert!(drawtext_options(r"back\slash", font).contains(r"text=back\\\\slash:"));
         let filter = drawtext_word("Remember: 10:30", 0.0, 1.0, Path::new("/tmp/font.ttf"));
-        assert!(filter.contains("text='Remember\\: 10\\:30'"), "{filter}");
-        assert!(filter.contains("fontfile='/tmp/font.ttf'"), "{filter}");
+        assert!(filter.contains(r"text=Remember\\:\\\ 10\\:30:"), "{filter}");
+        assert!(filter.contains("fontfile=/tmp/font.ttf:"), "{filter}");
         assert!(filter.contains("expansion=none"), "{filter}");
+    }
+
+    #[test]
+    fn scene_backgrounds_with_the_same_frame_index_use_their_own_pattern() {
+        let dir =
+            std::env::temp_dir().join(format!("tab-audio-backgrounds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("red000.ppm"), b"P6\n1 1\n255\n\xff\x00\x00").unwrap();
+        std::fs::write(dir.join("blue000.ppm"), b"P6\n1 1\n255\n\x00\x00\xff").unwrap();
+        let red = dir.join("red%03d.ppm");
+        let blue = dir.join("blue%03d.ppm");
+        let mut cache = None;
+        let size = RenderSize {
+            width: 1,
+            height: 1,
+        };
+        assert_eq!(
+            load_background(red.to_str().unwrap(), 0, size, &mut cache).unwrap(),
+            [255, 0, 0]
+        );
+        assert_eq!(
+            load_background(blue.to_str().unwrap(), 0, size, &mut cache).unwrap(),
+            [0, 0, 255]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
