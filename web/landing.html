@@ -399,6 +399,7 @@
           <a href="#editor">Editor</a>
           <a href="https://github.com/1155194577/tab-audio">GitHub</a>
           <a href="/campus">Campus Studio</a>
+          <a href="/video">Audio to Video</a>
           <a href="/app">Open editor</a>
         </nav>
       </header>
@@ -585,24 +586,23 @@
         </section>
 
         <section class="section" id="roadmap">
-          <p class="overline">Roadmap</p>
+          <p class="overline">Audio to Video</p>
           <h2>Your voice becomes the video, then the deck</h2>
           <p class="lede">
-            Every medium you ship starts from the same edited voice track. Next, Tab Audio turns
-            that track into the visuals around it: a pitch video made from your own voice, and the
-            pitch deck to match — one recording, every medium. The agent plans the scenes; Tab
-            Audio renders them against the word timings it already has, so the sync is exact by
-            construction. The approach is written up in the
-            <a href="https://github.com/1155194577/tab-audio/blob/main/docs/voice-to-video.md">voice-to-video RFC</a>.
+            Upload a batch of recordings to create slides and subtitles timed to your own voice.
+            Preview, edit, or revise the drafts, then approve each recording to export a video,
+            PowerPoint deck, and subtitle file. See the
+            <a href="https://github.com/1155194577/tab-audio/blob/main/docs/voice-to-video.md">voice-to-video workflow</a>.
+            <a href="/video">Open Audio to Video</a>.
           </p>
           <div class="cards">
             <div class="card">
               <h3>1 · The voice track</h3>
-              <p>It starts where it does today: your recording, cut and polished in token space. The transcript, the word timings, and the clean WAV are the source of truth for everything downstream.</p>
+              <p>Upload your recordings. Cloud transcription gives each file a timed transcript for its slides and subtitles.</p>
             </div>
             <div class="card">
               <h3>2 · The pitch video</h3>
-              <p>From the finished voice track, generate a matching video — scenes and kinetic captions aligned word by word to what you actually said, rendered straight from the edited audio.</p>
+              <p>Render your approved slides and subtitles as a video with the original recording as its soundtrack.</p>
             </div>
             <div class="card">
               <h3>3 · The pitch deck</h3>
@@ -610,7 +610,7 @@
             </div>
             <div class="card">
               <h3>One source, every medium</h3>
-              <p>Because audio, video, and deck all derive from one edited voice track, a change upstream — a re-cut line, a new take — flows into every deliverable.</p>
+              <p>Review and revise your slides and subtitles together, then export the files separately or as one ZIP.</p>
             </div>
           </div>
         </section>
@@ -695,7 +695,7 @@
             </div>
             <div class="card">
               <h3>Uploaded audio expires in 7 days</h3>
-              <p>Files sent to the MCP voice service live in a private bucket with a seven-day expiry, and rendered WAVs are downloadable through an expiring link only. After that, they're gone.</p>
+              <p>Files sent to the MCP voice service or Audio to Video live in a private bucket with a seven-day expiry. The Audio to Video workspace is private to your browser token; rendered MCP WAV links expire separately.</p>
             </div>
             <div class="card">
               <h3>The original is never touched</h3>
@@ -759,7 +759,7 @@
                 <li><a href="https://github.com/1155194577/tab-audio#readme">Documentation</a></li>
                 <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/codec-comparison.md">Codec comparison</a></li>
                 <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/edit-feedback.md">Edit feedback</a></li>
-                <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/voice-to-video.md">Voice-to-video RFC</a></li>
+                <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/voice-to-video.md">Voice-to-video workflow</a></li>
               </ul>
             </div>
           </div>

@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { strFromU8, unzipSync } from "fflate";
+import worker from "../worker/index.js";
+import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "../worker/video-draft.js";
+import { readWav } from "../worker/voice-wav.js";
+import { pcmWave } from "./video-api.js";
+import { videoPptx, videoSrt, videoTimeline } from "./video-media.js";
+
+const words = [
+  { id: 1, text: "Good", start: 0.08, end: 0.3 },
+  { id: 2, text: "morning.", start: 0.3, end: 0.6 },
+  { id: 3, text: "大家好。", start: 1.4, end: 1.9 },
+];
+
+test("timed cues fit and template slides refer to real word ranges", async () => {
+  assert.deepEqual(createVideoCues(words), [
+    { start: 0.08, end: 0.6, text: "Good morning." },
+    { start: 1.4, end: 1.9, text: "大家好。" },
+  ]);
+  const cjk = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, text: "音", start: i / 10, end: (i + 1) / 10 }));
+  const cues = createVideoCues(cjk);
+  assert.ok(validVideoCues(cues, 10));
+  assert.equal(cues.map(cue => cue.text.replaceAll("\n", "")).join(""), "音".repeat(100));
+  assert.ok(cues.some(cue => cue.text.includes("\n")));
+  assert.equal(validVideoCues([{ start: 1, end: 2, text: "字".repeat(43) }], 3), false);
+  const draft = await generateVideoSlides({ run: async () => ({ response: '{"slides":[]}' }) }, words, "example.m4a");
+  assert.equal(draft.generation, "template");
+  assert.ok(validVideoSlides(draft.slides, words));
+  assert.deepEqual(videoTimeline(draft.slides, words, 2).map(({ start, end }) => [start, end]), [[0.08, 1.9]]);
+  assert.equal(validVideoSlides([{ ...draft.slides[0], firstWord: 100 }], words), false);
+});
+
+test("PPTX contains Unicode text and speaker notes; SRT uses the audio timeline", async () => {
+  const deck = unzipSync(await videoPptx([{ title: "簡報", bullets: ["第 1 點"], notes: "你好，這是講者筆記。" }]));
+  assert.match(strFromU8(deck["ppt/slides/slide1.xml"]), /簡報.*第 1 點/s);
+  assert.match(strFromU8(deck["ppt/notesSlides/notesSlide1.xml"]), /你好，這是講者筆記。/);
+  assert.equal(videoSrt(createVideoCues(words)), "1\n00:00:00,080 --> 00:00:00,600\nGood morning.\n\n2\n00:00:01,400 --> 00:00:01,900\n大家好。\n");
+});
+
+function fixture() {
+  const sqlite = new DatabaseSync(":memory:");
+  for (const name of ["0001_accounts", "0002_voice_mcp", "0003_voice_refund_cycle"]) {
+    sqlite.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
+  }
+  const objects = new Map();
+  let etag = 0;
+  const jobs = [];
+  const prompts = [];
+  return { jobs, prompts, env: {
+    DB: {
+      prepare(sql) {
+        const statement = sqlite.prepare(sql);
+        return { bind(...values) {
+          const args = sql.includes("?1") ? [Object.fromEntries(values.map((value, i) => [String(i + 1), value]))] : values;
+          return { first: async () => statement.get(...args), run: async () => statement.run(...args), all: async () => ({ results: statement.all(...args) }) };
+        } };
+      },
+      batch: async statements => Promise.all(statements.map(statement => statement.run())),
+    },
+    VOICE: {
+      async put(key, data, options) {
+        const current = objects.get(key);
+        const conditional = options?.onlyIf;
+        if (current && (conditional?.etagDoesNotMatch === "*" || conditional?.get?.("If-None-Match") === "*")) return null;
+        if (conditional?.etagMatches && conditional.etagMatches !== current?.etag) return null;
+        const result = { etag: String(++etag), response: new Response(data) };
+        objects.set(key, result);
+        return result;
+      },
+      async get(key) {
+        const object = objects.get(key);
+        if (!object) return null;
+        const response = object.response.clone();
+        return { body: response.body, json: () => response.json(), etag: object.etag };
+      },
+    },
+    VOICE_JOBS: { sendBatch: async items => jobs.push(...items) },
+    AI: { run: async (model, options) => {
+      if (model.includes("whisper")) {
+        assert.equal(options.audio.contentType, "audio/wav");
+        return { text: "Good morning. 大家好。", segments: [{ words: words.map(({ text, start, end }) => ({ word: text, start, end })) }] };
+      }
+      const input = JSON.parse(options.messages[1].content);
+      prompts.push(input);
+      return { response: { title_1: input.feedback ? "Revised" : "Draft deck", bullets_1: ["Hello"], notes_1: "Notes" } };
+    } },
+  } };
+}
+
+test("anonymous project owns uploaded originals, queues existing ASR, and persists edits, revisions and approval", async () => {
+  const { env, jobs, prompts } = fixture();
+  const request = (path = "", input, bearer = `tv_${"a".repeat(64)}`) => worker.fetch(new Request(`https://app.test/api/video${path}`, {
+    method: input === undefined ? "GET" : "POST",
+    headers: { Authorization: `Bearer ${bearer}`, ...(input instanceof FormData ? {} : { "Content-Type": "application/json" }) },
+    body: input instanceof FormData || input === undefined ? input : JSON.stringify(input),
+  }), env);
+  assert.equal((await request("", { names: ["audio.wav"] }, "wrong")).status, 401);
+  assert.equal((await request("", { names: Array(21).fill("audio.wav") })).status, 400);
+  const created = await request("", { names: ["original.m4a", "next.wav", "last.wav"] });
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const project = `/${id}`;
+  assert.equal((await request(project, undefined, `tv_${"b".repeat(64)}`)).status, 404);
+  const original = new Blob(["original bytes"], { type: "audio/mp4" });
+  const wave = pcmWave(new Float32Array(32000).fill(0.25));
+  assert.deepEqual((( { rate, channels, duration }) => [rate, channels, duration])(readWav(await wave.arrayBuffer())), [16000, 1, 2]);
+  const form = offset => {
+    const data = new FormData();
+    data.append("offset", String(offset));
+    for (let i = offset; i < Math.min(offset + 2, 3); i++) { data.append("original", original); data.append("wave", wave); }
+    return data;
+  };
+  assert.equal((await request(`${project}/upload`, form(2))).status, 409);
+  assert.equal((await request(`${project}/upload`, form(0))).status, 201);
+  assert.equal((await request(`${project}/upload`, form(0))).status, 409);
+  assert.equal((await request(`${project}/upload`, form(2))).status, 201);
+  assert.equal(jobs.length, 3);
+  const review = `${project}/0/draft`;
+  assert.equal((await request(review, { action: "draft" })).status, 409);
+  assert.equal(await (await request(`${project}/0/original`)).text(), "original bytes");
+  assert.equal((await request(`${project}/0/original`, undefined, `tv_${"b".repeat(64)}`)).status, 404);
+  let acked = 0;
+  await worker.queue({ messages: jobs.map(({ body }) => ({ body, attempts: 1, ack: () => acked++, retry: () => assert.fail("unexpected retry") })) }, env);
+  assert.equal(acked, jobs.length);
+  const post = async (input, status = 200) => {
+    const response = await request(review, input);
+    assert.equal(response.status, status, await response.clone().text());
+    return response.json();
+  };
+  const base = await post({ action: "draft" });
+  assert.equal(base.current.slides[0].title, "Draft deck");
+  assert.deepEqual(base.current.cues, createVideoCues(words));
+  const edit = await post({ action: "edit", revision: base.revision,
+    slides: [{ ...base.current.slides[0], title: "Reviewed", firstWord: 2 }], cues: [{ start: 0.2, end: 0.7, text: "Hello" }] });
+  assert.equal(edit.current.slides[0].firstWord, 2);
+  const approved = await post({ action: "approval", revision: edit.revision, approved: true });
+  assert.equal(approved.approved, true);
+  await post({ action: "revise", revision: edit.revision, feedback: "Too old" }, 409);
+  const revised = await post({ action: "revise", revision: approved.revision, feedback: "Tighten it" });
+  assert.equal(revised.approved, false);
+  assert.equal(revised.current.slides[0].title, "Revised");
+  assert.equal(prompts.at(-1).current[0].title, "Reviewed");
+  assert.equal(prompts.at(-1).feedback, "Tighten it");
+  assert.deepEqual(revised.current.cues, edit.current.cues);
+  const restored = await post({ action: "restore", revision: revised.revision, version: edit.current.id });
+  const saved = await post({ action: "approval", revision: restored.revision, approved: true });
+  assert.deepEqual(await (await request(review)).json(), saved);
+  assert.deepEqual(saved.current.slides, edit.current.slides);
+  assert.deepEqual((await (await request(project)).json()).files.map(({ status, approved }) => [status, approved]),
+    [["ready", true], ["ready", false], ["ready", false]]);
+});

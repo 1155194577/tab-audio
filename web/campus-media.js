@@ -1,10 +1,9 @@
-import { registerAacEncoder } from "@mediabunny/aac-encoder";
-import { AudioBufferSource, BufferTarget, canEncodeAudio, canEncodeVideo, CanvasSource, Mp4OutputFormat, Output } from "mediabunny";
 import { strToU8, zipSync } from "fflate";
 import { alignBySpeech, sampleRate } from "./alignment.js";
 import { readPcm16 } from "./alignment-tts.js";
 import { trackCues } from "./campus-cues.js";
 import { campusAudioSampleCount, campusFrameCount, collectCampusExports, fitEditionNarration } from "./campus-timing.js";
+import { encodeCanvasMp4 } from "./mp4-encode.js";
 import { prepareRender } from "../worker/campus-agents.js";
 import { isTemplateNarration } from "../worker/campus-script.js";
 
@@ -301,37 +300,11 @@ const imageBytes = canvas => new Promise((resolve, reject) => canvas.toBlob(blob
 }, "image/png"));
 
 async function mp4(media, canvas, onProgress) {
-  if (!(await canEncodeVideo("avc", { width: media.width, height: media.height, frameRate: media.fps }))) {
-    throw new Error("This browser cannot encode H.264. Use an up-to-date Chrome or Edge to export MP4.");
-  }
-  if (!(await canEncodeAudio("aac", { sampleRate, numberOfChannels: 1 }))) registerAacEncoder();
-  const target = new BufferTarget();
-  const output = new Output({ format: new Mp4OutputFormat(), target });
-  const picture = new CanvasSource(canvas, { codec: "avc", bitrate: 1_600_000, keyFrameInterval: 2 });
-  const sound = new AudioBufferSource({ codec: "aac", bitrate: 64_000 });
-  output.addVideoTrack(picture, { frameRate: media.fps });
-  output.addAudioTrack(sound);
   const audio = new AudioBuffer({ length: campusAudioSampleCount(media.audio.length, sampleRate), sampleRate, numberOfChannels: 1 });
   audio.copyToChannel(media.audio, 0);
-  await output.start();
   const frameCount = campusFrameCount(media.edition.seconds, media.fps);
-  try {
-    await Promise.all([
-      sound.add(audio),
-      (async () => {
-        for (let frame = 0; frame < frameCount; frame++) {
-          paintCampus(canvas, media, frame / media.fps);
-          await picture.add(frame / media.fps, 1 / media.fps);
-          if (frame % media.fps === 0) onProgress(frame / frameCount);
-        }
-      })(),
-    ]);
-    await output.finalize();
-  } catch (error) {
-    await output.cancel();
-    throw error;
-  }
-  return new Uint8Array(target.buffer);
+  return encodeCanvasMp4({ canvas, audio, fps: media.fps, seconds: frameCount / media.fps, frameCount, onProgress,
+    paint: time => paintCampus(canvas, media, time) });
 }
 
 export async function exportCampus(renders, getMedia, onProgress = () => {}) {

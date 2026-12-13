@@ -1,0 +1,78 @@
+export const projectKey = "tab-audio-video-project";
+const tokenKey = "tab-audio-video-workspace";
+export const maxVideoFiles = 20;
+export const maxOriginalBytes = 12 * 1024 * 1024;
+export const videoUploadChunk = 2;
+export const maxVideoSeconds = 120;
+
+function token() {
+  let value = localStorage.getItem(tokenKey);
+  if (!/^tv_[0-9a-f]{64}$/u.test(value ?? "")) {
+    value = `tv_${Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("")}`;
+    localStorage.setItem(tokenKey, value);
+  }
+  return value;
+}
+
+export async function videoRequest(path = "", { method = "GET", input, binary = false, signal } = {}) {
+  const headers = { Authorization: `Bearer ${token()}` };
+  const multipart = input instanceof FormData;
+  if (input !== undefined && !multipart) headers["Content-Type"] = "application/json";
+  const response = await fetch(`/api/video${path}`, {
+    method, headers, body: multipart || input === undefined ? input : JSON.stringify(input), signal,
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(detail.error || "The video workspace request failed."), { status: response.status });
+  }
+  return binary ? response.blob() : response.json();
+}
+
+export async function decodeVideoAudio(file, sampleRate, maxChannels) {
+  const context = new OfflineAudioContext(1, 1, sampleRate);
+  const audio = await context.decodeAudioData(await file.arrayBuffer());
+  if (audio.duration > maxVideoSeconds || !audio.length) throw new Error("Recordings must be no longer than 2 minutes.");
+  if (audio.numberOfChannels <= maxChannels) return audio;
+  const mix = new OfflineAudioContext(maxChannels, audio.length, audio.sampleRate);
+  const input = mix.createBufferSource();
+  input.buffer = audio;
+  input.connect(mix.destination);
+  input.start();
+  return mix.startRendering();
+}
+
+export function pcmWave(samples, sampleRate = 16_000) {
+  const bytes = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(bytes);
+  view.setUint32(0, 0x52494646);
+  view.setUint32(4, bytes.byteLength - 8, true);
+  view.setUint32(8, 0x57415645);
+  view.setUint32(12, 0x666d7420);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  view.setUint32(36, 0x64617461);
+  view.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const sample = Math.min(1, Math.max(-1, samples[i]));
+    view.setInt16(44 + i * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+  }
+  return new Blob([bytes], { type: "audio/wav" });
+}
+
+export async function uploadVideoChunk(id, offset, files) {
+  const form = new FormData();
+  form.append("offset", String(offset));
+  for (const file of files) {
+    let audio;
+    try { audio = await decodeVideoAudio(file, 16_000, 1); }
+    catch (error) { throw new Error(`${file.name}: ${error.name === "EncodingError" ? "This browser cannot decode the file." : error.message}`); }
+    form.append("original", file, "audio.bin");
+    form.append("wave", pcmWave(audio.getChannelData(0)), "asr.wav");
+  }
+  return videoRequest(`/${id}/upload`, { method: "POST", input: form });
+}

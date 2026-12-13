@@ -1,6 +1,17 @@
-# Voice to video to deck
+# Audio to Video
 
-A roadmap RFC for deriving a pitch video and a pitch deck from an edited Tab Audio voice track. The load-bearing fact: Tab Audio already holds word-level timestamps (`edit::Word { text, start, end }`) for every surviving word of the rendered WAV. Media synchronization — the hard part of "generate a video from a voice" — is therefore a deterministic rendering problem, not a generative one.
+Open [Audio to Video](/video) on the Tab Audio Worker. No account is required. Each recording becomes its own editable presentation, subtitle track, and video.
+
+1. **Upload a batch.** Pick or drop up to 20 recordings in formats your browser can decode (for example WAV, MP3, or M4A), up to 2 minutes and 12 MiB per file. The browser resamples a mono 16 kHz WAV for transcription and uploads the unchanged original for playback and export. The existing voice queue runs Whisper on each file independently and detects its language automatically.
+2. **Review the drafts.** Workers AI drafts slides with a title, bullets, and notes for each word range. If it is unavailable or returns an invalid deck, the Worker uses a transcript-based template. The same word timings produce subtitle cues of up to two lines, up to 42 characters per line.
+3. **Validate and revise.** Play the synced preview to check the slides and subtitles against the original audio. Edit slide text and word ranges or subtitle text and times, then save. Use **Revise slides** to send the saved deck and feedback to the model; if it is unavailable, you can keep editing manually. Use **Version history** to restore an earlier draft. Edits and revisions clear approval.
+4. **Export.** Mark each finished recording **Approved**. Export its MP4 (slides and burned-in subtitles, with the original recording as the soundtrack), PPTX (slides and speaker notes), or SRT. **Export all** puts the three artifacts for each approved recording in a separate folder in one ZIP. MP4 encoding runs in the browser and needs H.264 WebCodecs support (current Chrome or Edge recommended). Keep the tab open until exports finish.
+
+The Worker stores the batch and up to 20 revisions per file in private R2; reopening the page in the same browser resumes the current batch for seven days. Clearing browser storage removes the workspace token needed to access it. Starting a new batch replaces the current batch in the workspace UI. The IP rate limit and a 50-file monthly workspace allowance apply to anonymous uploads. Configure the existing `voice/` seven-day R2 lifecycle rule as described in the README.
+
+## Design: from voice to video to deck
+
+The sections below describe the original RFC for deriving a pitch video and pitch deck from an edited voice track, including possible future surfaces. The cloud studio uses the same timing principle, but starts from uploaded recordings and runs the final MP4 encoding in the browser.
 
 ## Principle
 

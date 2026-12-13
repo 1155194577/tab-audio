@@ -9,7 +9,7 @@
     "binding": "ASSETS",
     "html_handling": "none",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/", "/api/*", "/mcp", "/campus", "/.well-known/agent-card.json"]
+    "run_worker_first": ["/", "/api/*", "/mcp", "/campus", "/video", "/.well-known/agent-card.json"]
   },
   "d1_databases": [
     {
@@ -22,7 +22,8 @@
   "ai": { "binding": "AI" },
   "ratelimits": [
     { "name": "CAMPUS_PLAN_LIMIT", "namespace_id": "1201", "simple": { "limit": 30, "period": 60 } },
-    { "name": "CAMPUS_TTS_LIMIT", "namespace_id": "1202", "simple": { "limit": 120, "period": 60 } }
+    { "name": "CAMPUS_TTS_LIMIT", "namespace_id": "1202", "simple": { "limit": 120, "period": 60 } },
+    { "name": "VIDEO_LIMIT", "namespace_id": "1203", "simple": { "limit": 60, "period": 60 } }
   ],
   "queues": {
     "producers": [{ "binding": "VOICE_JOBS", "queue": "tab-audio-voice-jobs" }],
