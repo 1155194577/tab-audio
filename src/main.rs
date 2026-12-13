@@ -31,9 +31,26 @@ fn run() -> AnyResult<()> {
             println!(
                 "tab-audio [open <wav> [transcript.json] [--model whisper.bin]]\n\
                 tab-audio export <in.wav> <cuts.json> <out.wav>\n\
+                tab-audio video <in.wav> <words.json> [scenes.json] <out.mp4>\n\
                 tab-audio codec <mimi|speechtokenizer> <in.wav> <cuts.json> <new-output-dir>"
             );
             return Ok(());
+        }
+        [cmd, input, words, output] if cmd == "video" => {
+            return tab_audio::video::render_file(
+                Path::new(input),
+                Path::new(words),
+                None,
+                Path::new(output),
+            );
+        }
+        [cmd, input, words, plan, output] if cmd == "video" => {
+            return tab_audio::video::render_file(
+                Path::new(input),
+                Path::new(words),
+                Some(Path::new(plan)),
+                Path::new(output),
+            );
         }
         [cmd, input, edits, output] if cmd == "export" => {
             let audio = Audio::read_wav(Path::new(input))?;

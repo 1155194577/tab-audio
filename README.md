@@ -154,6 +154,16 @@ cargo run --locked -- export interview.wav cuts.json interview-edited.wav
 
 `cuts.json` is an array such as `[{"start":1.5,"end":2.1}]`. Times are in source seconds; overlapping cuts are merged. The output uses the same short crossfades as preview playback.
 
+### Render a word-synced video
+
+The transcript's word timings drive a deterministic video render — word-synced captions over a token-timeline visualization, muxed with the voice track by ffmpeg:
+
+```sh
+cargo run --locked -- video interview.wav interview.json interview-pitch.mp4
+```
+
+Scenes are planned automatically from pauses of 0.4 s or longer; pass a JSON array of `{"start":..,"end":..}` ranges as a fourth argument to set them by hand. Captions need a bold sans font; the render looks for DejaVu Sans Bold and common macOS fonts, or set `TAB_AUDIO_FONT`. Set `FFMPEG_BIN` if `ffmpeg` is not on `PATH`. See `docs/voice-to-video.md` for the design.
+
 ## Ask the editing agent
 
 Press **Ctrl+I** (**Cmd+I** on macOS), describe the edit, and press **Enter**. With a transcript selection the agent only plans inside those words; otherwise it considers the whole clip. It proposes non-destructive cuts and checks a short preview around each join with the current engine. **Tab** accepts, **Esc** skips. Flagged joins stay in the queue with a warning so you can listen and decide.
