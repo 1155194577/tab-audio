@@ -145,7 +145,10 @@
       }
       .hero-shot img {
         display: block;
+        /* The asset is 1160 px wide; cap it so it stays sharp at 2x. */
         width: 100%;
+        max-width: 36.25rem;
+        margin: 0 auto;
         height: auto;
         border-radius: 24px;
         border: 1px solid var(--faint);
@@ -671,7 +674,7 @@
             </div>
             <div class="slider-controls">
               <button type="button" class="arrow" id="review-prev" aria-label="Previous review">‹</button>
-              <div class="dots" id="review-dots" role="tablist" aria-label="Choose review"></div>
+              <div class="dots" id="review-dots" role="group" aria-label="Choose review"></div>
               <button type="button" class="arrow" id="review-next" aria-label="Next review">›</button>
             </div>
           </div>
