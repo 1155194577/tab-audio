@@ -37,6 +37,21 @@ Inputs to `render_video` are the scene plan and the same artifacts the editor al
 | Browser | Canvas/WebCodecs frame drawing, `ffmpeg.wasm` for muxing | Pure client-side, consistent with the privacy story |
 | Desktop (Rust) | Software rasterization for frames, shell out to ffmpeg for muxing | Reuses the native engine's word list |
 
+### Visual sources for scene backgrounds
+
+The gradient backgrounds of phase one can be replaced by richer procedural looks without
+changing the pipeline: the agent adapts a style's code to the scene, renders background
+frames for the scene's time range, and `render_video` composites captions and the token
+timeline over them before muxing the voice track.
+
+[petergpt/cpp-3d-styles](https://github.com/petergpt/cpp-3d-styles) is a working catalogue of
+this approach: 630 styles, each a self-contained C++20 CPU renderer with a recipe (JSON)
+describing the look, plus a skill that walks an agent through choosing, adapting and
+reviewing a style. A composite proof rendered one style at 30 fps (0.5 s per 1024×576 frame)
+and overlaid word-synced captions and a voice track with the same ffmpeg filter chain
+`render_video` uses — the agent-side creative decision (style choice and adaptation) stays
+text, and the render stays deterministic code.
+
 ## Pitch deck pipeline
 
 1. Structure the transcript into slides: sentence and paragraph boundaries become slides, bullets, and speaker notes (verbatim). Word timings define the beat of each slide.
@@ -48,7 +63,7 @@ Inputs to `render_video` are the scene plan and the same artifacts the editor al
 1. **MVP demo.** Three scenes over the `docs/audio/` before/after pair: gradient backgrounds, word-synced captions, ffmpeg mux, ~10 s mp4. Demonstrates the whole loop with no new model dependencies.
 2. **MCP surface.** `plan_scenes` + `render_video` tools; the agent drafts the plan, the service renders and returns a download link like cut renders do today.
 3. **Deck export.** Slide JSON -> template -> PDF/PPTX, with optional per-slide narration.
-4. **Richer visuals.** Stock or generated scene images, waveform/token animations, brand templates.
+4. **Richer visuals.** Stock or generated scene images, waveform/token animations, brand templates; procedural C++ styles (see *Visual sources* above) as agent-adaptable scene backgrounds.
 
 ## Non-goals (for now)
 
