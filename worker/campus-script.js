@@ -110,11 +110,17 @@ export function adaptPlatform({ storyboard, platform }) {
   const claims = draft.claims.flatMap(text => splitClaims(text));
   const edited = draft.narration.trim() !== words.lesson[1] ? splitClaims(draft.narration) : [];
   const imported = storyboard.scenes.flatMap(scene => {
-    if (!scene || !["start", "practice"].includes(scene.id) || typeof scene.narration !== "string" || scene.narration.length > 300) return [];
-    return scene.narration.trim() !== words[scene.id][1] ? splitClaims(scene.narration) : [];
+    if (!scene || !["start", "practice"].includes(scene.id)) return [];
+    const { claims = [], narration } = scene;
+    if (typeof narration !== "string" || narration.length > 300 || !Array.isArray(claims) ||
+        claims.length > 100 || claims.some(text => typeof text !== "string" || text.length > 1200)) {
+      throw new CampusError("Invalid storyboard narration or claims.");
+    }
+    return [...claims.flatMap(splitClaims), ...(narration.trim() !== words[scene.id][1] ? splitClaims(narration) : [])];
   });
   // Canonical teaching prompts contain no factual assertions. All user-edited lines are audited.
   const audited = [...new Set([...claims, ...edited, ...imported])];
+  if (audited.length > 100 || audited.join("").length > 1600) throw new CampusError("Too many storyboard claims to adapt.");
   const body = ["beat", "lesson", "detail", "visual"];
   const coverCopy = `${storyboard.title}｜${words[sequences[platform][0][0]][0]}`;
   return {

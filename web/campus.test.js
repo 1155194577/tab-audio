@@ -17,6 +17,19 @@ test("curriculum retrieval reports the source passage and does not cite a mislea
   }
 });
 
+test("MCP adaptation keeps claims from the opening and practice scenes", () => {
+  const storyboard = callCampusTool("campus_generate_storyboard", { input: "等值分數" });
+  const claims = ["月球由乳酪構成。", "海水可以代替墨水。"];
+  storyboard.scenes[0].claims.push(claims[0]);
+  storyboard.scenes[2].claims.push(claims[1]);
+  for (const { edition, tracks } of produceEditions({ storyboard }).renders) {
+    for (const text of claims) {
+      assert.ok(tracks.some(track => track.lines.includes(text)));
+      assert.deepEqual(edition.audit.find(claim => claim.text === text), { text, status: "unverified", sources: [] });
+    }
+  }
+});
+
 test("A2A production returns four genuinely different vertical edits with a rebuilt manifest", async () => {
   const origin = "https://campus.test";
   const card = await (await worker.fetch(new Request(origin + "/.well-known/agent-card.json"), {})).json();
