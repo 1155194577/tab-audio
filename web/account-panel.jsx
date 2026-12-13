@@ -5,8 +5,11 @@ import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownR
 import LoginRoundedIcon from "@mui/icons-material/LoginRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
 import VpnKeyOutlinedIcon from "@mui/icons-material/VpnKeyOutlined";
+import { useTheme } from "@mui/material/styles";
 import { useEffect, useRef, useState } from "react";
 import { mcpKey } from "./account.js";
+import CountUp from "./react-bits/CountUp.jsx";
+import ShinyText from "./react-bits/ShinyText.jsx";
 
 function Usage({ usage }) {
   if (!usage) return <Typography color="text.secondary" variant="body2">Account usage is not available yet.</Typography>;
@@ -14,11 +17,11 @@ function Usage({ usage }) {
   return <Stack spacing={1} sx={{ p: 1.5, borderRadius: 2, bgcolor: "action.hover" }}>
     <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "baseline" }}>
       <Typography fontWeight={700}>{usage.plan}</Typography>
-      <Typography variant="body2">{usage.percent}% used</Typography>
+      <Typography variant="body2"><CountUp to={usage.percent} suffix="%" duration={0.8} /> used</Typography>
     </Stack>
     <LinearProgress aria-label="Monthly plan credit usage" variant="determinate" value={usage.percent} sx={{ borderRadius: 1 }} />
     <Typography color="text.secondary" variant="caption">
-      {usage.used} / {usage.limit} credits · Resets {resets}
+      <CountUp to={usage.used} separator="," /> / <CountUp to={usage.limit} separator="," /> credits · Resets {resets}
     </Typography>
   </Stack>;
 }
@@ -89,6 +92,8 @@ function McpKeyDialog({ close }) {
 
 export function AccountPanel({ account, open, setOpen }) {
   const { user, usage, ready, busy, error } = account;
+  const theme = useTheme();
+  const shineColor = theme.palette.mode === "light" ? theme.palette.text.primary : "#ffffff";
   const [anchor, setAnchor] = useState(null);
   const billing = open === "billing" && !!user;
   const menu = open === "menu" && !!user;
@@ -109,7 +114,9 @@ export function AccountPanel({ account, open, setOpen }) {
       }} sx={{ textAlign: "left", gap: 0.5, minWidth: 0 }}>
       <Box sx={{ display: { xs: "none", sm: "block" }, minWidth: 0, maxWidth: 180 }}>
         <Typography noWrap variant="body2" fontWeight={700}>{name}</Typography>
-        {usage && <Typography component="span" variant="caption" color="text.secondary">{usage.plan}</Typography>}
+        {usage && <Typography component="span" variant="caption" color="text.secondary">
+          <ShinyText text={usage.plan} speed={4} color={theme.palette.text.secondary} shineColor={shineColor} />
+        </Typography>}
       </Box>
     </Button>}
     <Menu id="account-menu" anchorEl={anchor} open={menu} onClose={close}
