@@ -209,6 +209,31 @@ test("a failed job refunds the cycle it was charged in, not the account's curren
   sqlite.close();
 });
 
+test("a transcript saved after a duplicate delivery failed the job is still published and re-charged", async () => {
+  const { env, sqlite, jobs } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at) VALUES (?, ?)").run("editor", new Date().toISOString());
+  const own = client(env, (await manageKey(env.DB, "editor", "POST")).key);
+  const call = async (name, args) => result(await own("tools/call", { name, arguments: args }));
+  const used = () => sqlite.prepare("SELECT used FROM accounts WHERE subject = 'editor'").get().used;
+  const { audio: [first] } = (await call("upload_audio_batch", { files: [{ name: "part.wav", wav_base64: base64 }], glossary: ["Authgear"] })).structuredContent;
+  assert.equal(used(), 1);
+  const transcribe = env.AI.run;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  env.AI.run = async (...args) => { await gate; return transcribe(...args); };
+  const slow = worker.queue({ messages: [{ body: jobs[0].body, attempts: 1, retry: () => assert.fail("unexpected retry"), ack: () => {} }] }, env);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  env.AI.run = async () => { throw new Error("transcription unavailable"); };
+  await worker.queue({ messages: [{ body: jobs[0].body, attempts: 3, retry: () => assert.fail("unexpected retry"), ack: () => {} }] }, env);
+  assert.equal(used(), 0, "the failed duplicate refunds");
+  release();
+  await slow;
+  const row = sqlite.prepare("SELECT status, refunded FROM voice_audio WHERE id = ?").get(first.audio_id);
+  assert.deepEqual({ ...row }, { status: "ready", refunded: 0 });
+  assert.equal(used(), 1, "publishing the transcript re-charges the refund");
+  sqlite.close();
+});
+
 test("overlapping queue deliveries cannot change published word IDs", async () => {
   const { env, sqlite, jobs } = fixture();
   sqlite.prepare("INSERT INTO accounts (subject, created_at) VALUES (?, ?)").run("editor", new Date().toISOString());

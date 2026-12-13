@@ -1,5 +1,5 @@
 [watch]
-ignore = ["web/generated/**", "node_modules/**", "dist/**", "target/**"]
+ignore = ["web/generated", "node_modules"]
 
 [[hooks]]
 stage = "pre_build"
