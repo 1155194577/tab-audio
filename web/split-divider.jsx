@@ -20,10 +20,10 @@ export function SplitDivider({ grid, ratio, onResize, onJumpToPreview, onJumpToE
         {...splitResizeHandlers(pointer, ratio, trackWidth, onResize)}
         sx={{
           display: { xs: "none", md: "grid" }, position: "absolute", inset: 0, placeItems: "center",
-          cursor: "col-resize", touchAction: "none", userSelect: "none", borderRadius: 1,
+          cursor: "col-resize", touchAction: "none", userSelect: "none", borderRadius: 9999,
           "&::before": {
-            content: '""', position: "absolute", insetBlock: 0, width: 4,
-            bgcolor: "divider", borderRadius: 2,
+            content: '""', position: "absolute", insetBlock: 0, width: 2,
+            bgcolor: "divider", borderRadius: 9999,
           },
           "&:hover::before, &:active::before, &:focus-visible::before": { bgcolor: "primary.main" },
           "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: -2 },
@@ -31,13 +31,14 @@ export function SplitDivider({ grid, ratio, onResize, onJumpToPreview, onJumpToE
       >
         <Box aria-hidden="true" sx={{
           zIndex: 1, width: 16, height: 30, bgcolor: "background.paper", border: 1,
-          borderColor: "divider", borderRadius: 2, display: "grid", placeItems: "center",
+          borderColor: "divider", borderRadius: 9999, display: "grid", placeItems: "center",
           "&::before": { content: '""', width: 6, height: 12, borderInline: "1px solid", borderColor: "text.secondary" },
         }} />
       </Box>
       <Stack direction={{ xs: "row", md: "column" }} sx={{
         position: "relative", justifyContent: "center", mt: { md: 2 },
-        bgcolor: { md: "background.paper" }, borderRadius: 4,
+        bgcolor: { md: "background.paper" }, borderRadius: 9999, border: { md: 1 },
+        borderColor: "divider",
       }}>
         <Tooltip title="Jump audio to editor cursor">
           <IconButton aria-label="Jump audio to editor cursor" onClick={onJumpToPreview}><ArrowForwardRoundedIcon /></IconButton>

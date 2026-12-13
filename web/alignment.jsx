@@ -65,7 +65,9 @@ export function Alignment({ engine, session, onAligned, log }) {
   return <Stack spacing={1} sx={{ mt: 2 }}>
     {!session.hasTranscript && (session.duration > maxAlignmentSeconds
       ? <Alert severity="info">Transcript alignment supports recordings up to 10 minutes.</Alert>
-      : <Stack component="form" spacing={1} onSubmit={align}>
+      : <Stack component="form" spacing={1} onSubmit={align} sx={{
+        p: 2, border: 1, borderColor: "divider", borderRadius: 2.5, bgcolor: "background.paper",
+      }}>
         <TextField label="Transcript text" multiline minRows={3} value={text} disabled={!!progress}
           onChange={(event) => {
             log("input", { value: event.target.value }, undefined, "alignment transcript");
@@ -77,7 +79,7 @@ export function Alignment({ engine, session, onAligned, log }) {
         <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
           <Button type="submit" variant="contained" disabled={!!progress || !text.trim()}>Align</Button>
           {!!progress && <Button onClick={stop}>Cancel</Button>}
-          {!!progress && <Typography role="status">{progress}</Typography>}
+          {!!progress && <Typography role="status" variant="body2" sx={{ color: "text.secondary" }}>{progress}</Typography>}
         </Stack>
       </Stack>)}
     {notice && <Alert severity={notice.severity}>{notice.text}</Alert>}

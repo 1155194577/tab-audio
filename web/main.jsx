@@ -27,7 +27,7 @@ import { RecordingFeedback } from "./recording-feedback.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { SplitDivider } from "./split-divider.jsx";
 import { defaultSplit, readSplit, splitStorageKey } from "./split-resize.js";
-import { editorTheme } from "./theme.js";
+import { editorTheme, linearity } from "./theme.js";
 import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -42,6 +42,25 @@ const saveLabels = {
 const codecHints = {
   mimi: "Build with --features mimi and set MIMI_MODEL",
   speechtokenizer: "Set SPEECHTOKENIZER_CONFIG and SPEECHTOKENIZER_MODEL",
+};
+const ghostButton = {
+  borderColor: "divider",
+  color: "text.primary",
+  "&:hover": { borderColor: "text.secondary", bgcolor: "action.hover" },
+};
+const pillGroup = {
+  "& .MuiToggleButton-root": {
+    borderColor: "divider",
+    color: "text.secondary",
+    px: 1.75,
+    py: 0.25,
+    textTransform: "none",
+  },
+  "& .MuiToggleButton-root.Mui-selected": {
+    bgcolor: "text.primary",
+    color: "background.default",
+    "&:hover": { bgcolor: "text.primary" },
+  },
 };
 const preferredMode = () => {
   try {
@@ -462,26 +481,32 @@ function App({ engine, initial, initialTransport, startupError }) {
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <AppBar position="static" color="transparent" elevation={0}
-        sx={{ bgcolor: "background.paper", borderBottom: 1, borderColor: "divider", backgroundImage: "none" }}>
-        <Toolbar disableGutters sx={{ width: "100%", maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, gap: 1 }}>
+        sx={{ bgcolor: "background.default", borderBottom: 1, borderColor: "divider", backgroundImage: "none" }}>
+        <Toolbar disableGutters sx={{ width: "100%", maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, gap: 1.5, minHeight: 64 }}>
           <Box sx={{
-            width: 36, height: 36, borderRadius: 2, display: "grid", placeItems: "center",
-            bgcolor: "primary.main", color: "primary.contrastText",
-          }}><GraphicEqRoundedIcon /></Box>
-          <Typography variant="h3" component="div" sx={{ fontWeight: 700, whiteSpace: "nowrap" }}>Tab Audio</Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ display: { xs: "none", sm: "block" }, ml: 1 }}>
+            width: 34, height: 34, borderRadius: "50%", display: "grid", placeItems: "center",
+            border: 1, borderColor: "divider", color: "text.primary", bgcolor: "transparent",
+          }}><GraphicEqRoundedIcon fontSize="small" /></Box>
+          <Typography variant="h3" component="div"
+            sx={{ fontWeight: 400, letterSpacing: "-0.02em", whiteSpace: "nowrap" }}>Tab Audio</Typography>
+          <Typography variant="caption" color="text.secondary" sx={{ display: { xs: "none", sm: "block" }, ml: 0.5 }}>
             Local audio studio
           </Typography>
           <Box sx={{ flexGrow: 1 }} />
           <Tooltip title={`Switch to ${mode === "dark" ? "light" : "dark"} theme`}>
-            <IconButton aria-label={`Switch to ${mode === "dark" ? "light" : "dark"} theme`} onClick={toggleMode}>
-              {mode === "dark" ? <LightModeOutlinedIcon /> : <DarkModeOutlinedIcon />}
+            <IconButton aria-label={`Switch to ${mode === "dark" ? "light" : "dark"} theme`} onClick={toggleMode}
+              sx={{ border: 1, borderColor: "divider", borderRadius: 9999, color: "text.secondary",
+                "&:hover": { color: "text.primary", borderColor: "text.secondary", bgcolor: "action.hover" } }}>
+              {mode === "dark" ? <LightModeOutlinedIcon fontSize="small" /> : <DarkModeOutlinedIcon fontSize="small" />}
             </IconButton>
           </Tooltip>
           <Button variant="contained" startIcon={<DownloadRoundedIcon />} disabled={!session || session.canPreview === false}
             aria-haspopup="menu" aria-controls={menu ? "exports" : undefined} aria-expanded={Boolean(menu)}
-            onClick={(event) => setMenu(event.currentTarget)}>Export</Button>
-          <Menu id="exports" anchorEl={menu} open={Boolean(menu)} onClose={() => setMenu(null)}>
+            onClick={(event) => setMenu(event.currentTarget)}
+            sx={{ px: 2.5, borderRadius: 9999, boxShadow: `0 0 0 1px ${linearity.orange}33, 0 0 22px ${linearity.orange}26`,
+              "&:hover": { bgcolor: linearity.ember, boxShadow: `0 0 0 1px ${linearity.yellow}44, 0 0 26px ${linearity.orange}40` } }}>Export</Button>
+          <Menu id="exports" anchorEl={menu} open={Boolean(menu)} onClose={() => setMenu(null)}
+            sx={{ "& .MuiPaper-root": { mt: 1, minWidth: 220, borderRadius: 3, border: 1, borderColor: "divider", boxShadow: "none" } }}>
             <MenuItem onClick={() => { setMenu(null); void command("export"); }}>
               <ListItemIcon><AudioFileOutlinedIcon fontSize="small" /></ListItemIcon>Export WAV
             </MenuItem>
@@ -504,20 +529,20 @@ function App({ engine, initial, initialTransport, startupError }) {
           <Stack direction={{ xs: "column", md: "row" }} spacing={2}
             sx={{ alignItems: { xs: "start", md: "end" }, justifyContent: "space-between" }}>
             <Box>
-              <Typography variant="overline" color="primary.main">Editing session</Typography>
-              <Typography variant="h1" sx={{ mt: 0.5, overflowWrap: "anywhere" }}>{session.title}</Typography>
+              <Typography variant="overline" color="text.secondary">Editing session</Typography>
+              <Typography variant="h1" sx={{ mt: 0.5, overflowWrap: "anywhere", fontWeight: 400 }}>{session.title}</Typography>
             </Box>
             <Stack direction="row" useFlexGap sx={{ alignItems: "center", flexWrap: "wrap", flexShrink: 0 }} spacing={1}>
               {session.source === "recording" ? <>
-                {desktop ? <Chip color="error" label="Recording" /> :
+                {desktop ? <Chip color="error" variant="outlined" label="Recording" /> :
                   <RecordingFeedback engine={engine} onEnded={refresh} />}
                 <Button ref={sourceButton} color="error" variant="outlined" startIcon={<StopCircleOutlinedIcon />}
-                  onClick={() => void command("stopRecording")}>Stop recording</Button>
+                  onClick={() => void command("stopRecording")} sx={ghostButton}>Stop recording</Button>
               </> : <>
                 <Button ref={sourceButton} variant="outlined" startIcon={<AudioFileOutlinedIcon />}
-                  disabled={session.source !== "idle"} onClick={() => void command("import")}>Import audio file</Button>
+                  disabled={session.source !== "idle"} onClick={() => void command("import")} sx={ghostButton}>Import audio file</Button>
                 <Button variant="outlined" startIcon={<MicNoneRoundedIcon />}
-                  disabled={session.source !== "idle"} onClick={() => void command("record")}>Record voice</Button>
+                  disabled={session.source !== "idle"} onClick={() => void command("record")} sx={ghostButton}>Record voice</Button>
               </>}
             </Stack>
           </Stack>
@@ -526,19 +551,20 @@ function App({ engine, initial, initialTransport, startupError }) {
           <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
             <Button variant="contained" startIcon={<SaveOutlinedIcon />}
               disabled={session.source !== "idle" || (!needsRender && !session.canSave && !needsSave)}
-              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => void command("save")}>Save edits</Button>
+              aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => void command("save")}
+              sx={{ borderRadius: 9999, px: 2.5 }}>Save edits</Button>
             <FormControlLabel control={<Switch size="small" checked={autoRender}
               onChange={(event) => {
                 log("input", { field: "auto-render", value: event.target.checked });
                 setAutoRender(event.target.checked);
               }} />} label="Auto-render" />
             <Tooltip title={textError ?? session.saveError ?? ""}>
-              <Chip role="status" size="small" label={saveLabels[saveState]}
+              <Chip role="status" size="small" variant="outlined" label={saveLabels[saveState]}
                 color={saveState === "failed" ? "warning" : saveState === "saved" ? "success" : "default"} />
             </Tooltip>
             {session.codecs?.length > 1 && <Stack direction="row" spacing={1} sx={{ alignItems: "center", ml: { sm: "auto" } }}>
               <Typography variant="caption" color="text.secondary">Preview engine</Typography>
-              <ToggleButtonGroup exclusive size="small" value={session.codec} onChange={selectCodec} aria-label="Preview engine">
+              <ToggleButtonGroup exclusive size="small" value={session.codec} onChange={selectCodec} aria-label="Preview engine" sx={pillGroup}>
                 {session.codecs.map((item) => (
                   <Tooltip key={item.id} title={item.available ? item.label : (codecHints[item.id] ?? `${item.label} unavailable`)}>
                     <span>
@@ -554,13 +580,13 @@ function App({ engine, initial, initialTransport, startupError }) {
           </Stack>
           {textError && <Alert severity="warning">{textError}</Alert>}
           <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
-            <ToggleButtonGroup exclusive value={layout} onChange={selectLayout} aria-label="Layout" size="small">
+            <ToggleButtonGroup exclusive value={layout} onChange={selectLayout} aria-label="Layout" size="small" sx={pillGroup}>
               <ToggleButton value="split" disabled={!session.hasTranscript}>Split</ToggleButton>
               <ToggleButton value="editor" disabled={!session.hasTranscript}>Editor</ToggleButton>
               <ToggleButton value="preview">Preview</ToggleButton>
             </ToggleButtonGroup>
             {editing && <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />}
-              disabled={session.agentBusy} onClick={() => setGoal("")}>
+              disabled={session.agentBusy} onClick={() => setGoal("")} sx={ghostButton}>
               {session.agentBusy ? "Planning…" : "Ask agent"}
             </Button>}
           </Stack>
@@ -628,7 +654,7 @@ function App({ engine, initial, initialTransport, startupError }) {
           if (error) setFeedbackError(error);
           else { await closeFeedback(); await refresh(); }
         }}>
-          <DialogTitle id="feedback-title">Suggestion feedback</DialogTitle>
+          <DialogTitle id="feedback-title" sx={{ fontWeight: 400, letterSpacing: "-0.01em" }}>Suggestion feedback</DialogTitle>
           <DialogContent>
             <TextField autoFocus fullWidth multiline label="Feedback" value={feedback ?? ""}
               onChange={(event) => {
@@ -686,7 +712,7 @@ function App({ engine, initial, initialTransport, startupError }) {
             if (count !== 0) setGoal(null);
           }
         }}>
-          <DialogTitle id="agent-title"><Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+          <DialogTitle id="agent-title" sx={{ fontWeight: 400, letterSpacing: "-0.01em" }}><Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <AutoAwesomeIcon color="primary" /><span>Plan edits with the agent</span>
           </Stack></DialogTitle>
           <DialogContent>
