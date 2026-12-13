@@ -2801,6 +2801,7 @@ impl Editor {
                 .unwrap_or_else(|| {
                     let i = self.suggestions.len();
                     self.suggestions.push(Suggestion {
+                        takes: None,
                         kind: Kind::Agent,
                         cut: edit.cut,
                     });
@@ -4304,6 +4305,7 @@ mod tests {
                     i as f64 * 0.5
                 };
                 Suggestion {
+                    takes: None,
                     kind,
                     cut: Cut {
                         start: cut.start + shift,
@@ -4511,6 +4513,7 @@ mod tests {
             end: 0.77,
         };
         editor.suggestions.push(Suggestion {
+            takes: None,
             kind: Kind::Filler,
             cut: wider,
         });
@@ -4572,6 +4575,7 @@ mod tests {
     fn suggestion_button_decision_leaves_the_typing_draft_open() {
         let mut editor = editor_with_wrapped_transcript();
         editor.suggestions.push(Suggestion {
+            takes: None,
             kind: Kind::Filler,
             cut: Cut {
                 start: 0.25,
@@ -4705,6 +4709,7 @@ mod tests {
             .words
             .iter()
             .map(|word| Suggestion {
+                takes: None,
                 cut: Cut {
                     start: word.start,
                     end: word.end,
@@ -4890,6 +4895,7 @@ mod tests {
     fn undoing_a_typed_edit_returns_tab_to_the_visible_suggestion() {
         let mut editor = editor_with_wrapped_transcript();
         editor.suggestions.push(Suggestion {
+            takes: None,
             kind: Kind::Filler,
             cut: Cut {
                 start: 2.25,
@@ -4917,6 +4923,7 @@ mod tests {
     fn gutter_jumps_before_accepting_and_snooze_blocks_decisions() {
         let mut editor = editor_with_wrapped_transcript();
         editor.suggestions.push(Suggestion {
+            takes: None,
             kind: Kind::Filler,
             cut: Cut {
                 start: 2.25,
@@ -4976,6 +4983,7 @@ mod tests {
         let mut editor = editor_with_wrapped_transcript();
         let ctx = Context::default();
         editor.suggestions.push(Suggestion {
+            takes: None,
             kind: Kind::Filler,
             cut: Cut {
                 start: 0.25,
@@ -4999,6 +5007,7 @@ mod tests {
         let mut editor = editor_with_wrapped_transcript();
         let ctx = Context::default();
         let pause = Suggestion {
+            takes: None,
             kind: Kind::Pause,
             cut: Cut {
                 start: 0.8,
@@ -5403,14 +5412,17 @@ mod tests {
         };
         let suggestions = [
             Suggestion {
+                takes: None,
                 kind: Kind::Agent,
                 cut,
             },
             Suggestion {
+                takes: None,
                 kind: Kind::Filler,
                 cut,
             },
             Suggestion {
+                takes: None,
                 kind: Kind::Agent,
                 cut,
             },

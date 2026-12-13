@@ -24,6 +24,7 @@ const json = (body, status = 200, headers) => Response.json(body, { status, head
 const fail = (error, status, headers) => json({ error }, status, headers);
 const maxWebhookBytes = 64 * 1024;
 const maxPlannerBytes = 128 * 1024;
+const maxScoreBytes = 30 * 16_000 * 2 + 4096;
 
 async function readBody(request, maxBytes) {
   if (Number(request.headers.get("Content-Length")) > maxBytes) return null;
@@ -52,6 +53,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/api/score") return scoreAudio(request, env, url);
     if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
     if (path === "/video") return env.ASSETS.fetch(new Request(new URL("/video.html", url), request));
     if (path === "/api/video" || path.startsWith("/api/video/")) return handleVideo(request, env, url, readBody);
@@ -187,3 +189,54 @@ export default {
     }
   },
 };
+
+async function scoreAudio(request, env, url) {
+  if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
+  let upstream;
+  try {
+    upstream = new URL(env.JEV_SCORER_URL);
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(upstream.hostname);
+    if ((upstream.protocol !== "https:" && !(local && upstream.protocol === "http:")) ||
+        upstream.username || upstream.password) throw new Error();
+  } catch {
+    return fail("Jev scoring is not configured.", 503);
+  }
+  if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "audio/wav") {
+    return fail("Use audio/wav.", 415);
+  }
+  const question = url.searchParams.get("question");
+  const scale = url.searchParams.get("scale");
+  if (question?.length > 300 || scale?.length > 120) return fail("Score options are too long.", 400);
+  try {
+    if (!(await authenticate(request))) return fail("Sign in to score audio.", 401);
+  } catch {
+    return fail("Account service unavailable.", 503);
+  }
+  const wav = await readBody(request, maxScoreBytes);
+  if (!wav) return fail("WAV exceeds the size limit.", 413);
+  if (!wav.length) return fail("Include a mono 16 kHz PCM16 WAV.", 400);
+  for (const [key, value] of [["question", question], ["scale", scale]]) {
+    if (value !== null) upstream.searchParams.set(key, value);
+  }
+  const headers = { "Content-Type": "audio/wav" };
+  if (env.JEV_SCORER_TOKEN) headers.Authorization = `Bearer ${env.JEV_SCORER_TOKEN}`;
+  try {
+    const response = await fetch(upstream.href, {
+      method: "POST", headers, body: wav, redirect: "error", signal: AbortSignal.timeout(30_000),
+    });
+    if (response.status === 422) return fail("Jev rejected the audio or score options.", 422);
+    if (!response.ok) return fail("Jev scorer unavailable.", 502);
+    const data = await readBody(response, 4096);
+    if (!data) return fail("Invalid Jev score response.", 502);
+    const { probs, expected, rating } = JSON.parse(new TextDecoder().decode(data));
+    if (!Array.isArray(probs) || probs.length !== 5 ||
+        !probs.every(p => Number.isFinite(p) && p >= 0 && p <= 1) ||
+        Math.abs(probs.reduce((sum, p) => sum + p, 0) - 1) > 1e-5 ||
+        !Number.isFinite(expected) || !Number.isFinite(rating)) {
+      return fail("Invalid Jev score response.", 502);
+    }
+    return json({ probs, expected, rating });
+  } catch {
+    return fail("Jev scorer unavailable.", 502);
+  }
+}

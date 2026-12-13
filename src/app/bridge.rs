@@ -16,6 +16,19 @@ pub struct UiEditor {
     ctx: Context,
 }
 
+fn score_join(audio: &Audio, cut: Cut) -> Option<(Plan, [Cut; 2])> {
+    let plan = Plan::build(audio, &[cut], &[]);
+    let ranges = plan.join_context(audio, audio.at(cut.start))?;
+    if ranges.iter().any(std::ops::Range::is_empty) {
+        return None;
+    }
+    let context = ranges.map(|range| Cut {
+        start: audio.time(range.start),
+        end: audio.time(range.end),
+    });
+    Some((plan, context))
+}
+
 impl UiEditor {
     pub fn new() -> Result<Self, String> {
         let (audio, words, title) = crate::demo().map_err(|error| error.to_string())?;
@@ -172,6 +185,8 @@ impl UiEditor {
                     "kind": if agent.is_some() { Kind::Agent } else { s.kind },
                     "label": if agent.is_some() { Kind::Agent.label() } else { s.kind.label() },
                     "cut": e.display_cut(s.cut),
+                    "takes": s.takes,
+                    "joinContext": score_join(&e.audio, s.cut).map(|(_, context)| context),
                     "timelineCuts": e.timeline.as_ref().map_or_else(
                         || vec![e.display_cut(s.cut)],
                         |timeline| timeline.cuts(&e.audio, &[s.cut], false),
@@ -424,6 +439,47 @@ impl UiEditor {
                 mean
             })
             .collect())
+    }
+
+    pub fn score_audio(
+        &self,
+        revision: u32,
+        index: usize,
+        clip: usize,
+    ) -> Result<Vec<f32>, String> {
+        let editor = &self.editor;
+        if revision != self.source_revision || !matches!(editor.source_input, AudioInput::Idle) {
+            return Err("This recording changed before scoring.".into());
+        }
+        let suggestion = editor
+            .suggestions
+            .get(index)
+            .ok_or("Suggestion no longer exists.")?;
+        let audio = &editor.audio;
+        let excerpt = if clip == 2 {
+            let (plan, _) = score_join(audio, suggestion.cut).ok_or("This cut has no join.")?;
+            plan.join_excerpt(audio, audio.at(suggestion.cut.start))
+                .ok_or("This cut has no join.")?
+                .0
+        } else {
+            let take = suggestion
+                .takes
+                .and_then(|takes| takes.get(clip).copied())
+                .ok_or("This suggestion has no matching take.")?;
+            if take.duration() > 30.0 {
+                return Err("Jev only scores clips up to 30 seconds.".into());
+            }
+            Audio {
+                frames: audio.frames[audio.at(take.start)..audio.at(take.end)].to_vec(),
+                rate: audio.rate,
+                channels: audio.channels,
+            }
+        };
+        let samples = excerpt.mono_at(16_000);
+        if !(201..=480_000).contains(&samples.len()) {
+            return Err("Jev needs at least 201 samples and at most 30 seconds per clip.".into());
+        }
+        Ok(samples)
     }
 
     pub fn apply_alignment(&mut self, revision: u32, json: &str) -> Result<(), String> {
@@ -714,6 +770,27 @@ impl UiEditor {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoring_uses_source_retakes_and_a_crossfaded_join() {
+        let mut ui = UiEditor::new().unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&ui.snapshot()).unwrap();
+        let (index, retake) = snapshot["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .find(|(_, suggestion)| suggestion["kind"] == "retake")
+            .unwrap();
+        let takes: [Cut; 2] = serde_json::from_value(retake["takes"].clone()).unwrap();
+        assert!(takes[0].end <= takes[1].start);
+        let join: [Cut; 2] = serde_json::from_value(retake["joinContext"].clone()).unwrap();
+        assert!(join[0].end < join[1].start);
+        for clip in 0..=2 {
+            assert!(ui.score_audio(0, index, clip).unwrap().len() >= 201);
+        }
+        assert!(ui.score_audio(1, index, 0).is_err());
+    }
 
     #[test]
     fn desktop_ui_editor_exposes_snapshot_transport_and_codecs() {

@@ -384,10 +384,12 @@ mod tests {
         };
         let suggestions = [
             Suggestion {
+                takes: None,
                 kind: Kind::Filler,
                 cut,
             },
             Suggestion {
+                takes: None,
                 kind: Kind::Agent,
                 cut,
             },
@@ -421,10 +423,12 @@ mod tests {
         };
         let suggestions = [
             Suggestion {
+                takes: None,
                 kind: Kind::Filler,
                 cut,
             },
             Suggestion {
+                takes: None,
                 kind: Kind::Pause,
                 cut: other_cut,
             },

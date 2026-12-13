@@ -1010,6 +1010,7 @@ mod tests {
         let mut request = demo("tighten to 58s");
         request.audio = Arc::new(Audio::mono(vec![0.0; 60_000], 1000));
         let suggestion = |start, end| Suggestion {
+            takes: None,
             kind: Kind::Pause,
             cut: Cut { start, end },
         };
@@ -1040,6 +1041,7 @@ mod tests {
         }];
         request.suggestions = vec![
             Suggestion {
+                takes: None,
                 kind: Kind::Pause,
                 cut: Cut {
                     start: 10.0,
@@ -1047,6 +1049,7 @@ mod tests {
                 },
             },
             Suggestion {
+                takes: None,
                 kind: Kind::Pause,
                 cut: Cut {
                     start: 35.0,
@@ -1054,6 +1057,7 @@ mod tests {
                 },
             },
             Suggestion {
+                takes: None,
                 kind: Kind::Filler,
                 cut: Cut {
                     start: 40.0,
@@ -1075,6 +1079,7 @@ mod tests {
         let mut request = demo("tighten to 57s");
         request.audio = Arc::new(Audio::mono(vec![0.0; 6000], 100));
         let suggestion = |start, end| Suggestion {
+            takes: None,
             kind: Kind::Pause,
             cut: Cut { start, end },
         };
