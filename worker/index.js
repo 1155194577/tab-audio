@@ -3,7 +3,7 @@ import { campusAgentCard, campusMessage } from "./campus-a2a.js";
 import { campusSpeechProvider, validCampusSpeech } from "./campus-tts.js";
 import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
 import { planEdits, plannerInput } from "./planner.js";
-import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
+import { describeUsage, ensureAccount, getAccount, increment, refund } from "./usage.js";
 import { manageKey } from "./mcp-keys.js";
 import { handleMcp } from "./mcp.js";
 import { exportPath, handleEditLog } from "./edit-log.js";
@@ -242,10 +242,12 @@ async function scoreAudio(request, env, url) {
     if (clips.some(clip => clip.size > maxScoreBytes)) return fail("WAV exceeds the size limit.", 413);
     if (joins.length) joinIndex = takes.length;
   }
+  let charged;
   try {
     const now = new Date();
     const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
-    if (!(await increment(env.DB, account, now, clips.length))) {
+    charged = await increment(env.DB, account, now, clips.length);
+    if (!charged) {
       const usage = describeUsage(await getAccount(env.DB, user.sub), now, billingEnabled(env));
       return json({ ...usage, error: "Monthly allowance reached for planning and Jev scoring." }, 429);
     }
@@ -261,7 +263,17 @@ async function scoreAudio(request, env, url) {
   for (const [index, clip] of clips.entries()) {
     if (index === joinIndex) upstream.searchParams.set("question", joinScoreQuestion);
     const score = await fetchJevScore(upstream, headers, clip);
-    if (score instanceof Response) return score;
+    if (score instanceof Response) {
+      const unsent = clips.length - index - 1;
+      if (unsent) {
+        try {
+          await refund(env.DB, charged, unsent);
+        } catch {
+          return fail("Account service unavailable.", 503);
+        }
+      }
+      return score;
+    }
     scores.push(score);
   }
   return json(batch ? { scores } : scores[0]);

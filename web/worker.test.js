@@ -139,6 +139,11 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
         account.used += count;
         return { ...account };
       },
+      run: async () => {
+        assert.match(sql, /^UPDATE accounts SET used = MAX/);
+        assert.deepEqual(args, [2, account.subject, account.cycle]);
+        account.used -= args[0];
+      },
     }) }) },
   };
   const request = (body = input, padding = 0) => worker.fetch(new Request("https://app.test/api/plan", {
@@ -206,6 +211,15 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.deepEqual(scoreUsage.slice(0, 2), [[50, "Rate this clip"], [50, "Rate this clip"]]);
   assert.equal(scoreUsage[2][0], 50);
   assert.match(scoreUsage[2][1], /natural and continuous/);
+
+  scoreRedirect = true;
+  scoreUsage.length = 0;
+  account.used = 47;
+  const failedBatch = await scoreRequest(batch);
+  assert.equal(failedBatch.status, 502);
+  assert.deepEqual(await failedBatch.json(), { error: "Jev scorer unavailable." });
+  assert.deepEqual(scoreUsage, [[50, "Rate this clip"]]);
+  assert.equal(account.used, 48);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {
