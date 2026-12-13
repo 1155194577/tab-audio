@@ -14,11 +14,11 @@ function rangeAt(model, { start, end }) {
 }
 
 export function MonacoTranscript({ visible, text, reference: initialReference, theme, readOnly,
-  onChange, onSave, onReview, onReviewHistory, onProposal, onRewrite, onFeedback, completion, words, suggestions, actions, mac }) {
+  onChange, onSave, onReview, onReviewDone, onReviewHistory, onProposal, onRewrite, onRewriteDraft, onFeedback, completion, words, suggestions, actions, mac }) {
   const host = useRef(null);
   const editor = useRef(null);
   const current = useRef(null);
-  current.current = { onChange, onSave, onReview, onReviewHistory, onProposal, onRewrite, onFeedback,
+  current.current = { onChange, onSave, onReview, onReviewDone, onReviewHistory, onProposal, onRewrite, onRewriteDraft, onFeedback,
     completion, words, suggestions, visible, readOnly };
   useEffect(() => {
     const model = monaco.editor.createModel(text, "plaintext");
@@ -78,6 +78,7 @@ export function MonacoTranscript({ visible, text, reference: initialReference, t
       }
       instance.pushUndoStop();
       reviews.set(version, { before, beforeReference, afterReference: reference, beforePlannerRanges });
+      current.current.onReviewDone(index, accept, model.getValue());
       typedVersion = undefined;
       inline.watchCaret();
     };

@@ -23,6 +23,7 @@
   "ratelimits": [
     { "name": "CAMPUS_PLAN_LIMIT", "namespace_id": "1201", "simple": { "limit": 30, "period": 60 } },
     { "name": "CAMPUS_TTS_LIMIT", "namespace_id": "1202", "simple": { "limit": 120, "period": 60 } },
+    { "name": "EDIT_LOG_LIMIT", "namespace_id": "1204", "simple": { "limit": 600, "period": 60 } },
     { "name": "VIDEO_LIMIT", "namespace_id": "1203", "simple": { "limit": 60, "period": 60 } }
   ],
   "queues": {

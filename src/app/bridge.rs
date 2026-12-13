@@ -177,6 +177,7 @@ impl UiEditor {
                         |timeline| timeline.cuts(&e.audio, &[s.cut], false),
                     ),
                     "reason": reason,
+                    "proposalId": e.agent_edits.get(&i).map(|review| review.proposal_id),
                     "warning": agent.and_then(|edit| edit.warning),
                     "decision": match decision {
                         Decision::Pending if pending[i] => "pending",

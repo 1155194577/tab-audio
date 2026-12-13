@@ -49,7 +49,7 @@ function initialize() {
   return initialized;
 }
 
-async function api(path, method = "GET", options = {}) {
+export async function accountFetch(path, options = {}) {
   await authgear.refreshAccessTokenIfNeeded();
   let idToken = authgear.getIDTokenHint();
   let expiresAt;
@@ -62,7 +62,11 @@ async function api(path, method = "GET", options = {}) {
   }
   const headers = { Authorization: `Bearer ${authgear.accessToken}`, "X-Authgear-ID-Token": idToken, ...options.headers };
   if (options.signal?.aborted) throw options.signal.reason;
-  const response = await fetch(path, { ...options, method, headers });
+  return fetch(path, { ...options, headers });
+}
+
+async function api(path, method = "GET", options = {}) {
+  const response = await accountFetch(path, { ...options, method });
   const body = await response.json();
   return { ok: response.ok, status: response.status, body };
 }

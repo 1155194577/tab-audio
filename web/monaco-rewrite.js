@@ -27,6 +27,7 @@ export function installRewrite(monaco, editor, model, current, reference, mac, o
     const input = control("input", "Rewrite selected words");
     input.placeholder = "Rewrite selected words";
     input.maxLength = 1000;
+    input.oninput = () => current().onRewriteDraft(input.value);
     control("button", "Send instruction", "↑").type = "submit";
     const dismiss = control("button", "Close Modify", "×");
     dismiss.type = "button";

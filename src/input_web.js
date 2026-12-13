@@ -41,7 +41,12 @@ export async function importAudio() {
             if (picker.showPicker) picker.showPicker();
             else picker.click();
         });
-        return file ? decode(file, file.name) : null;
+        if (file) {
+            const { name, size, type } = file;
+            window.dispatchEvent(new CustomEvent("tab-audio:source-upload", { detail: { name, size, type } }));
+            return decode(file, name);
+        }
+        return null;
     } finally {
         picker.remove();
     }
@@ -117,6 +122,9 @@ export async function recordVoice() {
                 if (recorder.state !== "inactive") recorder.stop();
                 const blob = await result;
                 if (!blob.size) throw new Error("No audio was recorded. Try recording a longer clip.");
+                window.dispatchEvent(new CustomEvent("tab-audio:source-upload", {
+                    detail: { name: "Voice recording", size: blob.size, type: blob.type },
+                }));
                 return decode(blob, "Voice recording");
             },
         };

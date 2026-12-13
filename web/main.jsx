@@ -12,11 +12,13 @@ import StopCircleOutlinedIcon from "@mui/icons-material/StopCircleOutlined";
 import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { useAccount } from "./account.js";
+import { accountFetch, useAccount } from "./account.js";
 import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
 import { planSuggestion } from "./agent-plan.js";
 import { Alignment } from "./alignment.jsx";
+import { createEditLog, flowId, workspaceFetch } from "./edit-log.js";
+import { EditLogExport } from "./edit-log-export.jsx";
 import { Suggestions, Transport } from "./editor.jsx";
 import ClickSpark from "./react-bits/ClickSpark.jsx";
 import { createTauriEngine, createWasmEngine, isTauri } from "./engine.js";
@@ -29,6 +31,7 @@ import { editorTheme } from "./theme.js";
 import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+const editLog = createEditLog("audio", null);
 const saveLabels = {
   clean: "No unsaved changes",
   dirty: "Unsaved changes",
@@ -113,6 +116,34 @@ function App({ engine, initial, initialTransport, startupError }) {
     words: initial?.session.editWords, cuts: JSON.stringify(initial?.session.sourceCuts) });
   const workspace = useRef(null);
   const sourceButton = useRef(null);
+  const desktop = Boolean(engine?.isDesktop);
+  const needsSave = transcriptChanged(savedDraft, draft, reference.current);
+  const saveState = textError ? "failed" : session?.saveState === "saving" ? "saving"
+    : needsSave ? "dirty"
+    : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
+  const account = useAccount(() => confirmAccountNavigation(saveState, window.confirm.bind(window)), !desktop);
+  const logRequest = desktop ? null : account.user ? accountFetch : workspaceFetch;
+  const sourceLog = useRef(null);
+  if (!sourceLog.current || sourceLog.current.revision !== session?.sourceRevision) {
+    sourceLog.current = { revision: session?.sourceRevision, id: flowId(), plans: new Map(), last: null };
+  }
+  const logContext = sourceLog.current;
+  const log = useCallback((kind, data, flow, field) => {
+    if (!logRequest) return;
+    const options = { contextId: logContext.id, request: logRequest };
+    const id = flow ?? logContext.id;
+    if (field) editLog.draft(field, kind, id, data, options);
+    else editLog.record(kind, id, data, options);
+  }, [logContext, logRequest]);
+  const promptFlow = useRef(null);
+  const rewriteFlow = useRef(null);
+  const feedbackIndex = useRef(null);
+  useEffect(() => {
+    if (!engine || desktop) return;
+    const onUpload = event => log("upload", event.detail);
+    window.addEventListener("tab-audio:source-upload", onUpload);
+    return () => window.removeEventListener("tab-audio:source-upload", onUpload);
+  }, [engine, desktop, log]);
   const refresh = useCallback(async (aligned) => {
     let next = await engine.snapshot();
     if (aligned === true || next.sourceRevision !== sourceRevision.current) {
@@ -130,6 +161,7 @@ function App({ engine, initial, initialTransport, startupError }) {
     }
     setSession(next);
     setPlayback(await engine.transport());
+    return next;
   }, [engine]);
 
   useEffect(() => {
@@ -219,7 +251,6 @@ function App({ engine, initial, initialTransport, startupError }) {
   const suggestionInEditor = useMemo(() =>
     suggestionHasWords && suggestionEdits(session.editWords, draft, [suggestion], reference.current).length > 0
   , [draft, session, suggestion, suggestionHasWords]);
-  const needsSave = transcriptChanged(savedDraft, draft, reference.current);
   const needsRender = !!session && (transcriptChanged(applied.current, draft, reference.current) ||
     JSON.stringify(session.sourceCuts) !== applied.current.cuts);
 
@@ -232,18 +263,36 @@ function App({ engine, initial, initialTransport, startupError }) {
   }, [autoRender, commit, needsRender, refresh, session?.source]);
 
   const review = async (index, accept, draftOnly) => {
+    log("action", { action: "review", index, accept }, logContext.plans.get(index));
     if (!(await engine.reviewSuggestion(index, accept, draftOnly))) return false;
     await refresh();
     return true;
   };
+  const reviewDone = (index, accepted, text) => {
+    log(accepted ? "approval" : "rejection", { index, text, suggestion: session.suggestions[index] }, logContext.plans.get(index));
+  };
   const rewrite = async (sources, instruction) => {
+    const flow = rewriteFlow.current ?? flowId();
+    rewriteFlow.current = null;
+    log("input", { action: "rewrite", sources, instruction }, flow);
+    const before = session.suggestions;
     const error = await engine.rewrite(sources, instruction);
-    await refresh();
+    const next = await refresh();
+    if (!error && logRequest) {
+      const suggestions = next.suggestions.flatMap((suggestion, index) => {
+        if (suggestion.proposalId == null || suggestion.proposalId === before[index]?.proposalId) return [];
+        logContext.plans.set(index, flow);
+        return [{ index, ...suggestion }];
+      });
+      logContext.last = flow;
+      log("output", { action: "rewrite", suggestions }, flow);
+    }
     if (error && instruction == null) setTextError(error);
     return error;
   };
   const openFeedback = async (index) => {
     if (await engine.openFeedback(index)) {
+      feedbackIndex.current = index;
       setFeedback("");
       setFeedbackError(null);
     }
@@ -253,6 +302,7 @@ function App({ engine, initial, initialTransport, startupError }) {
     setFeedback(null);
   };
   const reviewHistory = async (action, before, beforeReference, text, alignment) => {
+    log("edit", { action, text }, logContext.last);
     await engine.command(action);
     if (applied.current.text === before && applied.current.reference === beforeReference) {
       const next = await engine.snapshot();
@@ -268,6 +318,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   };
 
   const command = useCallback(async (action) => {
+    log("action", { action }, logContext.last);
     if (action === "save") {
       if (session.source !== "idle" || !(await commit())) return;
       if (needsSave) {
@@ -294,11 +345,15 @@ function App({ engine, initial, initialTransport, startupError }) {
     } else {
       await engine.command(action);
     }
-    await refresh();
-  }, [commit, draft, editing, engine, needsSave, proposal, refresh, session, suggestion]);
+    const saved = await refresh();
+    if (action === "save" && logRequest) {
+      log("edit", { action, text: draft, cuts: saved.sourceCuts }, logContext.last);
+    }
+  }, [commit, draft, editing, engine, log, logContext, logRequest, needsSave, proposal, refresh, session, suggestion]);
 
   const selectCodec = async (_, next) => {
     if (!next || next === session?.codec) return;
+    log("input", { field: "preview engine", value: next });
     try {
       await engine.setCodec(next);
       setTextError(null);
@@ -309,6 +364,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   };
 
   const selectLayout = async (_, next) => {
+    if (next) log("input", { field: "layout", value: next });
     if (!next || (next !== "editor" && !(await commit()))) return;
     if (next === "editor") await engine.pause();
     setLayout(next);
@@ -340,7 +396,7 @@ function App({ engine, initial, initialTransport, startupError }) {
 
   const prompting = goal !== null;
   useEffect(() => {
-    if (!prompting) setPlanError(null);
+    if (!prompting) { setPlanError(null); promptFlow.current = null; }
     else setPlanCount(null);
   }, [prompting]);
 
@@ -387,14 +443,10 @@ function App({ engine, initial, initialTransport, startupError }) {
 
   const toggleMode = () => {
     const next = mode === "dark" ? "light" : "dark";
+    log("input", { field: "theme", value: next });
     setMode(next);
     try { localStorage.setItem("tab-audio-theme", next); } catch { /* Nonessential preference. */ }
   };
-  const saveState = textError ? "failed" : session?.saveState === "saving" ? "saving"
-    : needsSave ? "dirty" : session?.saveState === "clean" && textSaved ? "saved" : session?.saveState;
-  const desktop = Boolean(engine?.isDesktop);
-  const account = useAccount(() => confirmAccountNavigation(saveState, window.confirm.bind(window)), !desktop);
-
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
@@ -432,6 +484,7 @@ function App({ engine, initial, initialTransport, startupError }) {
       <Container maxWidth={false} component="main" tabIndex={-1} ref={workspace} aria-label="Editing workspace"
         sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 3, md: 4 }, outline: "none" }}>
         {!desktop && !account.user && account.error && <Alert severity="warning" sx={{ mb: 2 }}>{account.error}</Alert>}
+        {!desktop && session && <EditLogExport log={editLog} request={logRequest} scope={account.user ? "your signed-in account" : "this browser"} />}
         {startupError && <Alert severity="error">Could not start Tab Audio: {startupError}</Alert>}
         {!startupError && !session && <Stack role="status" direction="row" spacing={2} sx={{ alignItems: "center" }}>
           <CircularProgress size={20} /><Typography>Loading Tab Audio…</Typography>
@@ -464,7 +517,10 @@ function App({ engine, initial, initialTransport, startupError }) {
               disabled={session.source !== "idle" || (!needsRender && !session.canSave && !needsSave)}
               aria-keyshortcuts={mac ? "Meta+S" : "Control+S"} onClick={() => void command("save")}>Save edits</Button>
             <FormControlLabel control={<Switch size="small" checked={autoRender}
-              onChange={(event) => setAutoRender(event.target.checked)} />} label="Auto-render" />
+              onChange={(event) => {
+                log("input", { field: "auto-render", value: event.target.checked });
+                setAutoRender(event.target.checked);
+              }} />} label="Auto-render" />
             <Tooltip title={textError ?? session.saveError ?? ""}>
               <Chip role="status" size="small" label={saveLabels[saveState]}
                 color={saveState === "failed" ? "warning" : saveState === "saved" ? "success" : "default"} />
@@ -512,22 +568,36 @@ function App({ engine, initial, initialTransport, startupError }) {
                 <MonacoTranscript key={session.sourceRevision} visible={editing} text={draft} theme={mode === "dark" ? "vs-dark" : "vs"}
                   readOnly={session.source !== "idle"}
                   reference={reference.current} onChange={(text, alignment) => {
+                    log("edit", { text }, logContext.last, "transcript");
                     reference.current = alignment;
                     setDraft(text);
-                  }} onSave={() => void command("save")} onReview={review} onReviewHistory={reviewHistory} words={session.editWords}
+                  }} onSave={() => void command("save")} onReview={review} onReviewDone={reviewDone} onReviewHistory={reviewHistory} words={session.editWords}
                   suggestions={session.suggestions} actions={monacoActions} mac={mac}
                   onProposal={setProposal} onRewrite={rewrite} onFeedback={openFeedback}
-                  completion={(text) => engine.completion(text)} />
+                  onRewriteDraft={(text) => log("input", { value: text }, rewriteFlow.current ??= flowId(), "rewrite instruction")}
+                  completion={async (text) => {
+                    const result = await engine.completion(text);
+                    if (result) {
+                      const flow = flowId();
+                      log("input", { action: "completion", text }, flow);
+                      log("output", { action: "completion", text: result }, flow);
+                    }
+                    return result;
+                  }} />
               </CardContent>
             </Card>}
-            {layout === "split" && <SplitDivider grid={splitGrid} ratio={splitRatio} onResize={setSplitRatio}
+            {layout === "split" && <SplitDivider grid={splitGrid} ratio={splitRatio} onResize={value => {
+              log("input", { value }, logContext.id, "split size");
+              setSplitRatio(value);
+            }}
               onJumpToPreview={jumpToPreview} onJumpToEditor={jumpToEditor} />}
             {previewing && playback && <Stack spacing={1.5} sx={{ minWidth: 0 }}>
               <Transport session={session} transport={playback} root={playbackCard} onCommand={command} onSeek={async (time) => {
+                log("input", { time }, logContext.id, "seek");
                 await engine.seek(time);
                 await refresh();
               }} />
-              <Alignment key={session.sourceRevision} engine={engine} session={session} onAligned={() => refresh(true)} />
+              <Alignment key={session.sourceRevision} engine={engine} session={session} onAligned={() => refresh(true)} log={log} />
             </Stack>}
           </Box>
           {editing && <Suggestions session={session} focus={proposal} onCommand={command} mac={mac}
@@ -541,6 +611,7 @@ function App({ engine, initial, initialTransport, startupError }) {
       <Dialog open={feedback !== null} onClose={closeFeedback} aria-labelledby="feedback-title" fullWidth maxWidth="sm">
         <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
+          log("input", { action: "suggestion feedback", index: feedbackIndex.current, feedback }, logContext.plans.get(feedbackIndex.current));
           const error = await engine.saveFeedback(feedback);
           if (error) setFeedbackError(error);
           else { await closeFeedback(); await refresh(); }
@@ -548,7 +619,10 @@ function App({ engine, initial, initialTransport, startupError }) {
           <DialogTitle id="feedback-title">Suggestion feedback</DialogTitle>
           <DialogContent>
             <TextField autoFocus fullWidth multiline label="Feedback" value={feedback ?? ""}
-              onChange={(event) => setFeedback(event.target.value)} error={Boolean(feedbackError)} helperText={feedbackError} />
+              onChange={(event) => {
+                log("input", { value: event.target.value, index: feedbackIndex.current }, logContext.plans.get(feedbackIndex.current), "suggestion feedback");
+                setFeedback(event.target.value);
+              }} error={Boolean(feedbackError)} helperText={feedbackError} />
           </DialogContent>
           <DialogActions><Button onClick={closeFeedback}>Cancel</Button>
             <Button type="submit" disabled={!feedback?.trim()}>Save feedback</Button></DialogActions>
@@ -558,6 +632,9 @@ function App({ engine, initial, initialTransport, startupError }) {
         <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
           if (!goal?.trim() || planning) return;
+          const flow = promptFlow.current ?? flowId();
+          promptFlow.current = null;
+          log("input", { action: "plan", goal, scope: monacoActions.current?.planningScope() }, flow);
           setPlanning(true);
           setPlanError(null);
           setPlanCount(null);
@@ -568,12 +645,20 @@ function App({ engine, initial, initialTransport, startupError }) {
               error = await engine.plan(goal);
             } else {
               let scope;
-              const indexes = await planSuggestion(engine, goal, account.user ? account.requestPlan : null,
+              const indexes = await planSuggestion(engine, goal, account.user ? async (input, signal) => {
+                const result = await account.requestPlan(input, signal);
+                if (Array.isArray(result?.edits)) log("output", { action: "workers plan", edits: result.edits }, flow);
+                return result;
+              } : null,
                 () => (scope = monacoActions.current?.planningScope()));
+              const next = await refresh();
+              for (const index of indexes) logContext.plans.set(index, flow);
+              logContext.last = flow;
+              log("output", { action: "plan", suggestions: indexes.map(index => ({ index, ...next.suggestions[index] })) }, flow);
               monacoActions.current?.trackPlan(indexes, scope?.span);
               count = indexes.length;
             }
-            await refresh();
+            if (desktop) await refresh();
           } catch (reason) {
             error = String(reason);
           } finally {
@@ -603,6 +688,7 @@ function App({ engine, initial, initialTransport, startupError }) {
             </Alert>}
             <TextField fullWidth autoFocus disabled={planning} label="Editing goal" placeholder="Remove filler words and tighten long pauses"
               value={goal ?? ""} onChange={(event) => {
+                log("input", { value: event.target.value }, promptFlow.current ??= flowId(), "editing goal");
                 setPlanCount(null);
                 setPlanError(null);
                 setGoal(event.target.value);

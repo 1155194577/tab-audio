@@ -10,6 +10,8 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { createEditLog, fileMetadata, flowId } from "./edit-log.js";
+import { EditLogExport } from "./edit-log-export.jsx";
 import { prepareRender, reviewRender } from "../worker/campus-agents.js";
 import { platformIDs, presenters, profiles, voices } from "../worker/campus-script.js";
 import { parseCampusCsv } from "./campus-csv.js";
@@ -70,6 +72,8 @@ function Audit({ edition }) {
     {counts.unverified > 0 && <Alert severity="warning" variant="outlined">Review unverified statements before publishing.</Alert>}
   </Stack>;
 }
+
+const editLog = createEditLog("campus");
 
 function Studio({ job, onApply, onApprove, onInvalidate }) {
   const [platform, setPlatform] = useState(job.renders[0].edition.platform);
@@ -145,7 +149,10 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
           </Typography>
         </Box>
         <Tabs value={selected.edition.platform} variant="scrollable" scrollButtons="auto" aria-label="Platform editions"
-          onChange={(_, next) => { stopPlayback(); setError(""); setPlatform(next); }}>
+          onChange={(_, next) => {
+            editLog.record("input", job.id, { field: "platform", value: next });
+            stopPlayback(); setError(""); setPlatform(next);
+          }}>
           {job.renders.map(({ edition }) => <Tab key={edition.platform} value={edition.platform}
             label={edition.name.split(" · ")[0]} disabled={Boolean(busy)} sx={{ fontFamily: bilingualFont }} />)}
         </Tabs>
@@ -158,7 +165,10 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
             </Stack>
             {job.storyboard && <>
               <TextField label="Lesson script" helperText="One claim per line. Apply edits to recheck citations before approving."
-                value={script} onChange={event => { setScript(event.target.value); onInvalidate(); stopPlayback(); }} multiline minRows={3} maxRows={9}
+                value={script} onChange={event => {
+                  editLog.draft("script", "edit", job.id, { value: event.target.value });
+                  setScript(event.target.value); onInvalidate(); stopPlayback();
+                }} multiline minRows={3} maxRows={9}
                 disabled={Boolean(busy)} slotProps={{ htmlInput: { lang: selected.edition.language, maxLength: 1400 } }}
                 sx={{ "& textarea": { fontFamily: fontFamily(selected.edition.language) } }} />
               <Button sx={{ alignSelf: "start" }} disabled={Boolean(busy) || !dirty || !script.trim()}
@@ -230,21 +240,28 @@ function Campus() {
   const [jobID, setJobID] = useState(null);
   const [error, setError] = useState("");
   const queue = useRef(Promise.resolve());
+  const lesson = useRef(null);
+  const lessonFlow = () => (lesson.current ??= flowId());
   const selected = jobs.find(job => job.id === jobID);
   const ready = selected?.status === "ready";
   const update = (id, fields) => setJobs(current => current.map(job => job.id === id ? { ...job, ...fields } : job));
-  const set = field => value => setSettings(current => ({ ...current, [field]: value }));
+  const set = field => value => {
+    editLog.record("input", lessonFlow(), { field, value });
+    setSettings(current => ({ ...current, [field]: value }));
+  };
 
-  function enqueue(lessons) {
-    const batch = lessons.map(args => ({ id: crypto.randomUUID(), status: "queued", title: args.input.slice(0, 52), args }));
+  function enqueue(lessons, contextId) {
+    const batch = lessons.map(args => ({ id: flowId(), status: "queued", title: args.input.slice(0, 52), args }));
     setJobs(current => [...current, ...batch]);
     setJobID(batch[0].id);
     setError("");
     for (const job of batch) {
+      editLog.record("input", job.id, job.args, { contextId });
       queue.current = queue.current.then(async () => {
         update(job.id, { status: "planning" });
         try {
           const result = await agent("campus_produce", job.args);
+          editLog.record("output", job.id, result, { contextId });
           update(job.id, { ...result, title: result.storyboard.title, status: "ready" });
         } catch (error) { update(job.id, { status: "error", error: friendly(error) }); }
       });
@@ -255,36 +272,44 @@ function Campus() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const importId = flowId();
+    editLog.record("upload", importId, { ...fileMetadata(file), format: renderMode ? "manifest" : "csv" });
     try {
       if (file.size > 128 * 1024) throw new Error("Choose a file under 128 KB.");
       const source = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
       if (renderMode) {
         const manifest = JSON.parse(source);
         const render = reviewRender(manifest);
-        const job = { id: crypto.randomUUID(), status: "ready", title: render.edition.title, renders: [render], approvalRequired: true };
+        const job = { id: importId, status: "ready", title: render.edition.title, renders: [render], approvalRequired: true };
+        editLog.record("input", importId, { manifest });
         setJobs([job]);
         setJobID(job.id);
         setError("");
-      } else enqueue(parseCampusCsv(source, settings));
+      } else enqueue(parseCampusCsv(source, settings), importId);
     } catch (error) { setError(friendly(error)); }
   }
 
   async function save(script) {
+    editLog.record("edit", selected.id, { action: "save", script });
     const storyboard = { ...selected.storyboard, scenes: selected.storyboard.scenes.map(scene =>
       scene.id === "lesson" ? { ...scene, claims: script.split("\n").map(line => line.trim()).filter(Boolean) } : scene) };
     const result = await agent("campus_produce_edited", { storyboard, presenter: selected.args.presenter, voice: selected.args.voice });
+    editLog.record("edit", selected.id, { action: "saved", storyboard: result.storyboard });
     update(selected.id, result);
     return result.storyboard.scenes.find(scene => scene.id === "lesson").claims.join("\n");
   }
 
   async function approve() {
+    editLog.record("action", selected.id, { action: "approve" });
     if (!selected.storyboard) {
       const renders = selected.renders.map(render => prepareRender({ broadcast: { ...render, approved: true } }));
+      editLog.record("approval", selected.id, { approved: true, editions: renders.map(({ edition }) => edition) });
       update(selected.id, { renders, approvalRequired: false });
       return;
     }
     const result = await agent("campus_produce", { storyboard: selected.storyboard, approved: true,
       presenter: selected.args.presenter, voice: selected.args.voice });
+    editLog.record("approval", selected.id, { approved: true, storyboard: result.storyboard });
     update(selected.id, result);
   }
 
@@ -319,7 +344,10 @@ function Campus() {
                     <Field label="Input type" value={settings.kind} choices={[["knowledge", "Knowledge point"], ["lesson", "Lesson plan"], ["textbook", "Textbook paragraph"]]} onChange={set("kind")} />
                     <Field label="Script language" value={settings.language} choices={[["zh-Hant", "繁體中文 · Traditional Chinese"], ["zh-Hans", "简体中文 · Simplified Chinese"]]} onChange={set("language")} />
                     <TextField label="Lesson content" placeholder={starter[settings.language]} value={input} multiline minRows={4}
-                      onChange={event => setInput(event.target.value)} helperText={`${input.length} / 1200 characters`}
+                      onChange={event => {
+                        editLog.draft("lesson", "input", lessonFlow(), { value: event.target.value });
+                        setInput(event.target.value);
+                      }} helperText={`${input.length} / 1200 characters`}
                       slotProps={{ htmlInput: { maxLength: 1200, lang: settings.language } }}
                       sx={{ "& textarea": { fontFamily: fontFamily(settings.language) } }} />
                     <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 2.5, sm: 1.5 }} useFlexGap>
@@ -327,8 +355,11 @@ function Campus() {
                       <Field label="Mandarin voice" value={settings.voice} choices={voices.map(value => [value, value])} onChange={set("voice")} />
                     </Stack>
                     <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-                      <Button variant="contained" disabled={!input.trim()} onClick={() => enqueue([{ ...settings, input }])}>Generate storyboard</Button>
-                      <Button onClick={() => { set("kind")("knowledge"); setInput(starter[settings.language]); }}>Use a sample</Button>
+                      <Button variant="contained" disabled={!input.trim()} onClick={() => enqueue([{ ...settings, input }], lessonFlow())}>Generate storyboard</Button>
+                      <Button onClick={() => {
+                        editLog.record("action", lessonFlow(), { action: "use_sample", value: starter[settings.language] });
+                        set("kind")("knowledge"); setInput(starter[settings.language]);
+                      }}>Use a sample</Button>
                     </Stack>
                     <Divider />
                   </>}
@@ -341,6 +372,7 @@ function Campus() {
                     Up to 20 lessons per import. Use an <code>input</code> column; <code>language</code> and <code>kind</code> are optional.
                   </Typography>}
                   {error && <Alert severity="error">{error}</Alert>}
+                  <EditLogExport log={editLog} />
                 </Stack>
               </CardContent>
             </Card>
@@ -359,7 +391,10 @@ function Campus() {
             </Card>}
           </Stack>
           {ready ? <Studio key={jobID} job={selected} onApply={save} onApprove={approve}
-            onInvalidate={() => update(selected.id, { approvalRequired: true })} /> : <Card sx={{ bgcolor: "#ECF2F9", borderColor: "#D8DEE6" }}>
+            onInvalidate={() => {
+              if (selected.approvalRequired === false) editLog.record("rejection", selected.id, { approved: false, reason: "edited" });
+              update(selected.id, { approvalRequired: true });
+            }} /> : <Card sx={{ bgcolor: "#ECF2F9", borderColor: "#D8DEE6" }}>
             <CardContent sx={{ p: 4 }}>
               <Typography variant="overline" color="primary.dark">02 / production studio</Typography>
               <Typography component="h2" variant="h2" sx={{ mt: 0.6 }}>{selected ? "Preparing this lesson" : "Four cuts from one lesson"}</Typography>

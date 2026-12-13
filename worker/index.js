@@ -6,6 +6,7 @@ import { planEdits, plannerInput } from "./planner.js";
 import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
 import { manageKey } from "./mcp-keys.js";
 import { handleMcp } from "./mcp.js";
+import { exportPath, handleEditLog } from "./edit-log.js";
 import { handleVideo } from "./video-service.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 
@@ -51,6 +52,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
     if (path === "/video") return env.ASSETS.fetch(new Request(new URL("/video.html", url), request));
     if (path === "/api/video" || path.startsWith("/api/video/")) return handleVideo(request, env, url, readBody);
     if (path === "/campus") {
