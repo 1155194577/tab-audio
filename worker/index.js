@@ -1,6 +1,6 @@
 import { authenticate } from "./auth.js";
 import { campusAgentCard, campusMessage } from "./campus-a2a.js";
-import { campusTtsModel, synthesizeCampusSpeech, validCampusSpeech } from "./campus-tts.js";
+import { campusSpeechProvider, validCampusSpeech } from "./campus-tts.js";
 import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
 import { planEdits, plannerInput } from "./planner.js";
 import { describeUsage, ensureAccount, getAccount, increment } from "./usage.js";
@@ -52,7 +52,7 @@ export default {
     const path = url.pathname;
     if (path === "/campus") {
       const page = new Request(new URL("/campus.html", url), request);
-      if (!campusTtsModel(env)) return env.ASSETS.fetch(page);
+      if (!campusSpeechProvider(env)) return env.ASSETS.fetch(page);
       page.headers.delete("If-None-Match");
       page.headers.delete("If-Modified-Since");
       const asset = await env.ASSETS.fetch(page);
@@ -79,16 +79,16 @@ export default {
       try { input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); } catch { return fail("Invalid JSON", 400); }
       if (input?.approved !== true) return fail("Approve the script before narration.", 403);
       if (!validCampusSpeech(input)) return fail("Enter 1–1200 characters and choose a Chinese script.", 400);
-      const model = campusTtsModel(env);
-      if (!model) return fail("Server narration is not configured", 503);
+      const provider = campusSpeechProvider(env);
+      if (!provider) return fail("Server narration is not configured", 503);
       if (!(await env.CAMPUS_TTS_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "unknown" })).success) {
         return fail("Campus speech limit reached. Try again in a minute.", 429, { "Retry-After": "60" });
       }
       try {
-        const audio = await synthesizeCampusSpeech(env.AI, model, input.text.trim());
-        return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Campus-TTS-Model": model } });
+        const audio = await provider.speak(input.text.trim());
+        return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Campus-TTS-Model": provider.model } });
       } catch {
-        return fail("Workers AI could not synthesize Mandarin narration", 502);
+        return fail("Server could not synthesize Mandarin narration", 502);
       }
     }
     if (path === "/api/campus/a2a") {

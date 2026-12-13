@@ -47,7 +47,7 @@ async function cloudNarration(text, language, approved) {
     body: JSON.stringify({ text, language, approved }),
     signal: AbortSignal.timeout(12000),
   });
-  if (!response.ok) throw new Error("Workers AI narration unavailable");
+  if (!response.ok) throw new Error("Server narration unavailable");
   const context = new OfflineAudioContext(1, 1, sampleRate);
   const audio = await context.decodeAudioData(await response.arrayBuffer());
   return audio.getChannelData(0);
@@ -90,7 +90,7 @@ export async function buildMedia(input, onProgress = () => {}) {
           try { audio = await cloudNarration(line.text, edition.language, render.approved); }
           catch {
             useCloud = false;
-            warnings.push(`${edition.name}: Workers AI narration was unavailable; using the local Mandarin voice for the remaining lines.`);
+            warnings.push(`${edition.name}: Server narration was unavailable; using the local Mandarin voice for the remaining lines.`);
           }
         }
         audio ??= await localNarration(line.text, voice);
