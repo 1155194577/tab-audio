@@ -10,23 +10,37 @@ const workspace = {
   dependencies: { "@open-slide/core": "2.6.0", react: "19.2.8", "react-dom": "19.2.8" },
 };
 
-const pageModule = `import React from "react";
+function pageModule(pageCount) {
+  const indexes = Array.from({ length: pageCount }, (_, i) => i);
+  const pages = indexes.map(i => `const Page${i + 1} = () => <SlidePage page={deck.pages[${i}]} />;`).join("\n");
+  const notes = indexes.map(i => `  deck.pages[${i}].notes,`).join("\n");
+  return `import React from "react";
+import { useSlidePageNumber } from "@open-slide/core";
 import deck from "./deck.json";
 import "./slide.css";
 
 export const meta = { title: deck.title };
-export const notes = deck.pages.map(page => page.notes);
 export const durations = deck.pages.map(page => page.duration ?? undefined);
 
-export default deck.pages.map(({ title, bullets }, index) => function SlidePage() {
+function SlidePage({ page: { title, bullets } }: { page: { title: string; bullets: string[] } }) {
+  const { current, total } = useSlidePageNumber();
   const dense = title.length > 72 || bullets.join("").length > 380;
   return <section className={dense ? "tab-audio-slide tab-audio-slide-dense" : "tab-audio-slide"}>
-    <p className="tab-audio-slide-number">Tab Audio · {index + 1} / {deck.pages.length}</p>
+    <p className="tab-audio-slide-number">Tab Audio · {current} / {total}</p>
     <h1>{title}</h1>
     {bullets.length > 0 && <ul>{bullets.map((bullet, i) => <li key={i}>{bullet}</li>)}</ul>}
   </section>;
-});
+}
+
+${pages}
+
+export const notes = [
+${notes}
+];
+
+export default [${indexes.map(i => `Page${i + 1}`).join(", ")}];
 `;
+}
 
 const pageStyles = `.tab-audio-slide {
   box-sizing: border-box;
@@ -77,7 +91,7 @@ export function videoOpenSlide({ current, words }, duration) {
   const files = {
     "package.json": JSON.stringify(workspace, null, 2),
     "slides/recording/deck.json": JSON.stringify({ title: pages[0].title, pages }, null, 2),
-    "slides/recording/index.jsx": pageModule,
+    "slides/recording/index.tsx": pageModule(pages.length),
     "slides/recording/slide.css": pageStyles,
   };
   return new Blob([zipSync(Object.fromEntries(Object.entries(files).map(([path, text]) => [path, strToU8(text)])))],

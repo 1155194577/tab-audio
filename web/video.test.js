@@ -71,7 +71,7 @@ test("Open Slide ZIP preserves ordered pages and keeps slide text out of executa
   const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
   assert.equal(blob.type, "application/zip");
   assert.deepEqual(Object.keys(files).sort(), [
-    "package.json", "slides/recording/deck.json", "slides/recording/index.jsx", "slides/recording/slide.css",
+    "package.json", "slides/recording/deck.json", "slides/recording/index.tsx", "slides/recording/slide.css",
   ]);
   const manifest = JSON.parse(strFromU8(files["package.json"]));
   assert.ok(manifest.dependencies["@open-slide/core"]);
@@ -83,8 +83,10 @@ test("Open Slide ZIP preserves ordered pages and keeps slide text out of executa
       title, bullets, notes, duration: i === 0 ? words[1].end - words[0].start : words[2].end - words[2].start,
     })),
   });
-  const entry = strFromU8(files["slides/recording/index.jsx"]);
+  const entry = strFromU8(files["slides/recording/index.tsx"]);
   assert.match(entry, /import deck from "\.\/deck\.json"/);
+  assert.match(entry, /export const notes = \[\s*deck\.pages\[0\]\.notes,\s*deck\.pages\[1\]\.notes,\s*\]/);
+  assert.match(entry, /export default \[Page1, Page2\]/);
   assert.doesNotMatch(entry, /alert\(1\)|dangerouslySetInnerHTML/);
 });
 

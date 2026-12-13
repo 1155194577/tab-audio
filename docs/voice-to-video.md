@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-Open the local address printed by the command. Edit the slide copy and speaker notes in `slides/recording/deck.json`, or customize the React page and CSS alongside it. Run `npm run build` to generate a static presentation in `dist/`.
+Open the local address printed by the command. Edit slide copy in `slides/recording/deck.json`, or customize the React pages and CSS alongside it. Edit speaker notes in Open Slide; it saves those edits in `slides/recording/index.tsx`. Run `npm run build` to generate a static presentation in `dist/`.
 
 The workspace contains the saved slide content, speaker notes, and presenter time budgets where speech was detected. It does not include the audio or subtitles, and changes in Open Slide do not sync back to Tab Audio. Use the existing Tab Audio exports for synced MP4, editable PPTX, subtitles, or the batch ZIP.
 
