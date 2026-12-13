@@ -28,14 +28,16 @@ function decodeWav(data) {
   } catch {
     throw new VoiceError("Audio must contain raw base64, not a URL, file path, or data URI.");
   }
-  if (buffer.byteLength > maxFileBytes) throw new VoiceError("Each WAV must be at most 8 MiB.");
-  const wav = readWav(buffer.buffer);
-  if (wav.duration > maxSeconds) throw new VoiceError("Each WAV must be at most 120 seconds.");
-  return { buffer, duration: wav.duration };
+  return buffer.buffer;
 }
 
-async function upload(env, account, { files, glossary = [] }) {
-  const decoded = files.map(({ name, wav_base64 }) => ({ id: crypto.randomUUID(), name, ...decodeWav(wav_base64) }));
+export async function uploadVoiceFiles(env, account, files, glossary = []) {
+  const decoded = files.map(({ name, buffer }) => {
+    if (buffer.byteLength > maxFileBytes) throw new VoiceError("Each WAV must be at most 8 MiB.");
+    const { duration } = readWav(buffer);
+    if (duration > maxSeconds) throw new VoiceError("Each WAV must be at most 120 seconds.");
+    return { id: crypto.randomUUID(), name, buffer, duration };
+  });
   if (decoded.reduce((sum, file) => sum + file.buffer.byteLength, 0) > maxBatchBytes) {
     throw new VoiceError("A batch must be at most 16 MiB decoded.");
   }
@@ -149,6 +151,10 @@ async function getTranscript(env, row) {
   return object.json();
 }
 
+export async function getVoiceTranscript(env, account, id) {
+  return getTranscript(env, await getAudio(env, account, id));
+}
+
 async function loadWav(env, row) {
   const object = await env.VOICE.get(source(row.audio_id));
   if (!object) throw new VoiceError("Source WAV not found.");
@@ -178,7 +184,8 @@ export async function downloadVoice(request, env, id) {
 }
 
 export async function callVoiceTool(env, account, origin, name, args) {
-  if (name === "upload_audio_batch") return upload(env, account, args);
+  if (name === "upload_audio_batch") return uploadVoiceFiles(env, account,
+    args.files.map(({ name, wav_base64 }) => ({ name, buffer: decodeWav(wav_base64) })), args.glossary);
   if (name === "get_job_status") return status(env, account, args);
   if (name === "list_audio") return list(env, account, args);
   if (name === "merge_audio") {

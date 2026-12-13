@@ -156,7 +156,11 @@ cargo run --locked -- export interview.wav cuts.json interview-edited.wav
 
 `cuts.json` is an array such as `[{"start":1.5,"end":2.1}]`. Times are in source seconds; overlapping cuts are merged. The output uses the same short crossfades as preview playback.
 
-### Render a word-synced video
+### Turn a batch of recordings into videos and slides
+
+Open [Audio to Video](https://tab-audio.1155194577.workers.dev/video) without signing in. Pick or drop up to 20 recordings, at most 2 minutes and 12 MiB each. The app transcribes every file with cloud Whisper and drafts timed slides and subtitles. Preview each recording, edit slides and subtitle cues, request a revision with feedback, or restore an earlier version. Approve the finished files to export MP4, PPTX with speaker notes, and SRT individually, or download a ZIP of all approved files. The same browser can resume the batch for seven days. Use current Chrome or Edge for MP4 export. See [the workflow guide](docs/voice-to-video.md).
+
+### Render a word-synced video locally
 
 The transcript's word timings drive a deterministic video render — word-synced captions over a token-timeline visualization, muxed with the voice track by ffmpeg:
 

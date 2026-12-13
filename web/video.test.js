@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { strFromU8, unzipSync } from "fflate";
+import worker from "../worker/index.js";
+import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "../worker/video-draft.js";
+import { readWav } from "../worker/voice-wav.js";
+import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
+import { videoPptx, videoSrt, videoTimeline } from "./video-media.js";
+
+const words = [
+  { id: 1, text: "Good", start: 0.08, end: 0.3 },
+  { id: 2, text: "morning.", start: 0.3, end: 0.6 },
+  { id: 3, text: "大家好。", start: 1.4, end: 1.9 },
+];
+
+test("a review response belongs to the original project and recording", async () => {
+  let selection = { id: "first-batch", index: 0 };
+  const pending = Promise.resolve().then(() => isVideoReviewSelected(selection, "first-batch", 0));
+  selection = { id: "first-batch", index: 1 };
+  assert.equal(await pending, false);
+  assert.equal(isVideoReviewSelected(selection, "first-batch", 1), true);
+  assert.equal(isVideoReviewSelected({ id: "second-batch", index: 1 }, "first-batch", 1), false);
+});
+
+test("resume orders the selected recordings by their pending batch slots", () => {
+  const a = { name: "a.wav" }, b = { name: "b.wav" };
+  assert.deepEqual(orderVideoResumeFiles([b, a], [a.name, b.name]), [a, b]);
+  assert.deepEqual(orderVideoResumeFiles([b], [a.name, b.name]), [undefined]);
+});
+
+test("a new batch needs at least one nonempty recording within the size limit", () => {
+  const invalid = [{ size: 0 }, { size: maxOriginalBytes + 1 }];
+  assert.equal(invalid.some(hasVideoUploadSize), false);
+  assert.equal([...invalid, { size: maxOriginalBytes }].some(hasVideoUploadSize), true);
+});
+
+test("timed cues fit and template slides refer to real word ranges", async () => {
+  assert.deepEqual(createVideoCues(words), [
+    { start: 0.08, end: 0.6, text: "Good morning." },
+    { start: 1.4, end: 1.9, text: "大家好。" },
+  ]);
+  const cjk = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, text: "音", start: i / 10, end: (i + 1) / 10 }));
+  const cues = createVideoCues(cjk);
+  assert.ok(validVideoCues(cues, 10));
+  assert.equal(cues.map(cue => cue.text.replaceAll("\n", "")).join(""), "音".repeat(100));
+  assert.ok(cues.some(cue => cue.text.includes("\n")));
+  assert.equal(validVideoCues([{ start: 1, end: 2, text: "字".repeat(43) }], 3), false);
+  const draft = await generateVideoSlides({ run: async () => ({ response: '{"slides":[]}' }) }, words, "example.m4a");
+  assert.equal(draft.generation, "template");
+  assert.ok(validVideoSlides(draft.slides, words));
+  assert.deepEqual(videoTimeline(draft.slides, words, 2).map(({ start, end }) => [start, end]), [[0.08, 1.9]]);
+  assert.equal(validVideoSlides([{ ...draft.slides[0], firstWord: 100 }], words), false);
+});
+
+test("PPTX contains Unicode text and speaker notes; SRT uses the audio timeline", async () => {
+  const deck = unzipSync(await videoPptx([{ title: "簡報", bullets: ["第 1 點"], notes: "你好，這是講者筆記。" }]));
+  assert.match(strFromU8(deck["ppt/slides/slide1.xml"]), /簡報.*第 1 點/s);
+  assert.match(strFromU8(deck["ppt/notesSlides/notesSlide1.xml"]), /你好，這是講者筆記。/);
+  assert.equal(videoSrt(createVideoCues(words)), "1\n00:00:00,080 --> 00:00:00,600\nGood morning.\n\n2\n00:00:01,400 --> 00:00:01,900\n大家好。\n");
+});
+
+test("revision retries incomplete JSON and accepts a fenced response without moving slide timing", async () => {
+  const current = [{ firstWord: 2, lastWord: words.at(-1).id, title: "Before", bullets: [], notes: "Original" }];
+  const responses = ['{"title_1":', '```json\n{"title_1":"After","bullets_1":["Point"],"notes_1":"Updated"}\n```'];
+  const requests = [];
+  const { slides, generation } = await generateVideoSlides({ run: async (_model, request) => {
+    requests.push(request);
+    return { response: responses.shift() };
+  } }, words, "example.m4a", current, "請精簡。");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests.map(request => JSON.parse(request.messages[1].content).feedback), ["請精簡。", "請精簡。"]);
+  assert.equal(generation, "workers-ai");
+  assert.deepEqual(slides, [{ ...current[0], title: "After", bullets: ["Point"], notes: "Updated" }]);
+});
+
+function fixture() {
+  const sqlite = new DatabaseSync(":memory:");
+  for (const name of ["0001_accounts", "0002_voice_mcp", "0003_voice_refund_cycle"]) {
+    sqlite.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
+  }
+  const objects = new Map();
+  let etag = 0;
+  const jobs = [];
+  const prompts = [];
+  return { jobs, prompts, env: {
+    DB: {
+      prepare(sql) {
+        const statement = sqlite.prepare(sql);
+        return { bind(...values) {
+          const args = sql.includes("?1") ? [Object.fromEntries(values.map((value, i) => [String(i + 1), value]))] : values;
+          return { first: async () => statement.get(...args), run: async () => statement.run(...args), all: async () => ({ results: statement.all(...args) }) };
+        } };
+      },
+      batch: async statements => Promise.all(statements.map(statement => statement.run())),
+    },
+    VOICE: {
+      async put(key, data, options) {
+        const current = objects.get(key);
+        const conditional = options?.onlyIf;
+        if (current && (conditional?.etagDoesNotMatch === "*" || conditional?.get?.("If-None-Match") === "*")) return null;
+        if (conditional?.etagMatches && conditional.etagMatches !== current?.etag) return null;
+        const result = { etag: String(++etag), response: new Response(data) };
+        objects.set(key, result);
+        return result;
+      },
+      async get(key) {
+        const object = objects.get(key);
+        if (!object) return null;
+        const response = object.response.clone();
+        return { body: response.body, json: () => response.json(), etag: object.etag };
+      },
+    },
+    VOICE_JOBS: { sendBatch: async items => jobs.push(...items) },
+    AI: { run: async (model, options) => {
+      if (model.includes("whisper")) {
+        assert.equal(options.audio.contentType, "audio/wav");
+        return { text: "Good morning. 大家好。", segments: [{ words: words.map(({ text, start, end }) => ({ word: text, start, end })) }] };
+      }
+      const input = JSON.parse(options.messages[1].content);
+      prompts.push(input);
+      return { response: { title_1: input.feedback ? "Revised" : "Draft deck", bullets_1: ["Hello"], notes_1: "Notes" } };
+    } },
+  } };
+}
+
+test("anonymous project owns uploaded originals, queues existing ASR, and persists edits, revisions and approval", async () => {
+  const { env, jobs, prompts } = fixture();
+  const request = (path = "", input, bearer = `tv_${"a".repeat(64)}`) => worker.fetch(new Request(`https://app.test/api/video${path}`, {
+    method: input === undefined ? "GET" : "POST",
+    headers: { Authorization: `Bearer ${bearer}`, ...(input instanceof FormData ? {} : { "Content-Type": "application/json" }) },
+    body: input instanceof FormData || input === undefined ? input : JSON.stringify(input),
+  }), env);
+  assert.equal((await request("", { names: ["audio.wav"] }, "wrong")).status, 401);
+  assert.equal((await request("", { names: Array(21).fill("audio.wav") })).status, 400);
+  const created = await request("", { names: ["original.m4a", "next.wav", "last.wav"] });
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const project = `/${id}`;
+  assert.equal((await request(project, undefined, `tv_${"b".repeat(64)}`)).status, 404);
+  const original = new Blob(["original bytes"], { type: "audio/mp4" });
+  const wave = pcmWave(new Float32Array(32000).fill(0.25));
+  assert.deepEqual((( { rate, channels, duration }) => [rate, channels, duration])(readWav(await wave.arrayBuffer())), [16000, 1, 2]);
+  const form = offset => {
+    const data = new FormData();
+    data.append("offset", String(offset));
+    for (let i = offset; i < Math.min(offset + 2, 3); i++) { data.append("original", original); data.append("wave", wave); }
+    return data;
+  };
+  assert.equal((await request(`${project}/upload`, form(2))).status, 409);
+  assert.equal((await request(`${project}/upload`, form(0))).status, 201);
+  assert.equal((await request(`${project}/upload`, form(0))).status, 409);
+  assert.equal((await request(`${project}/upload`, form(2))).status, 201);
+  assert.equal(jobs.length, 3);
+  const review = `${project}/0/draft`;
+  assert.equal((await request(review, { action: "draft" })).status, 409);
+  assert.equal(await (await request(`${project}/0/original`)).text(), "original bytes");
+  assert.equal((await request(`${project}/0/original`, undefined, `tv_${"b".repeat(64)}`)).status, 404);
+  let acked = 0;
+  await worker.queue({ messages: jobs.map(({ body }) => ({ body, attempts: 1, ack: () => acked++, retry: () => assert.fail("unexpected retry") })) }, env);
+  assert.equal(acked, jobs.length);
+  const post = async (input, status = 200) => {
+    const response = await request(review, input);
+    assert.equal(response.status, status, await response.clone().text());
+    return response.json();
+  };
+  const base = await post({ action: "draft" });
+  assert.equal(base.current.slides[0].title, "Draft deck");
+  assert.deepEqual(base.current.cues, createVideoCues(words));
+  const edit = await post({ action: "edit", revision: base.revision,
+    slides: [{ ...base.current.slides[0], title: "Reviewed", firstWord: 2 }], cues: [{ start: 0.2, end: 0.7, text: "Hello" }] });
+  assert.equal(edit.current.slides[0].firstWord, 2);
+  const approved = await post({ action: "approval", revision: edit.revision, approved: true });
+  assert.equal(approved.approved, true);
+  await post({ action: "revise", revision: edit.revision, feedback: "Too old" }, 409);
+  const revised = await post({ action: "revise", revision: approved.revision, feedback: "Tighten it" });
+  assert.equal(revised.approved, false);
+  assert.equal(revised.current.slides[0].title, "Revised");
+  assert.equal(prompts.at(-1).current[0].title, "Reviewed");
+  assert.equal(prompts.at(-1).feedback, "Tighten it");
+  assert.deepEqual(revised.current.cues, edit.current.cues);
+  const restored = await post({ action: "restore", revision: revised.revision, version: edit.current.id });
+  const saved = await post({ action: "approval", revision: restored.revision, approved: true });
+  let attempts = 0;
+  env.AI.run = async () => { attempts++; throw new Error("Inference unavailable"); };
+  await post({ action: "revise", revision: saved.revision, feedback: "Try again" }, 502);
+  assert.equal(attempts, 2);
+  assert.deepEqual(await (await request(review)).json(), saved);
+  assert.deepEqual(saved.current.slides, edit.current.slides);
+  assert.deepEqual((await (await request(project)).json()).files.map(({ status, approved }) => [status, approved]),
+    [["ready", true], ["ready", false], ["ready", false]]);
+});
+
+test("a rejected recording keeps its batch slot and does not block valid or later recordings", async () => {
+  const { env, jobs } = fixture();
+  const request = (path, input) => worker.fetch(new Request(`https://app.test/api/video${path}`, {
+    method: input === undefined ? "GET" : "POST",
+    headers: { Authorization: `Bearer tv_${"a".repeat(64)}`, ...(input instanceof FormData ? {} : { "Content-Type": "application/json" }) },
+    body: input instanceof FormData || input === undefined ? input : JSON.stringify(input),
+  }), env);
+  const files = ["long.wav", "good.wav", "empty.wav", "later.wav"].map(name => new File([name === "empty.wav" ? "" : name], name));
+  const created = await request("", { names: files.map(file => file.name) });
+  const project = `/${(await created.json()).id}`;
+  const decode = async file => {
+    if (file.name === "long.wav") throw new Error("Recordings must be no longer than 2 minutes.");
+    return { getChannelData: () => new Float32Array(32000) };
+  };
+  assert.equal((await request(`${project}/upload`, await prepareVideoChunk(0, files.slice(0, 2), decode))).status, 201);
+  assert.equal((await request(`${project}/upload`, await prepareVideoChunk(2, files.slice(2, 3), decode))).status, 201);
+  assert.equal((await request(`${project}/upload`, await prepareVideoChunk(3, files.slice(3), decode))).status, 201);
+  assert.deepEqual((await (await request(project)).json()).files.map(({ status }) => status), ["rejected", "queued", "rejected", "queued"]);
+  assert.equal((await (await request(project)).json()).files[0].error, "Recordings must be no longer than 2 minutes.");
+  assert.equal((await request(`${project}/0/original`)).status, 404);
+  assert.equal(await (await request(`${project}/1/original`)).text(), "good.wav");
+  assert.equal(await (await request(`${project}/3/original`)).text(), "later.wav");
+  assert.equal(jobs.length, 2);
+});
