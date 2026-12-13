@@ -88,6 +88,8 @@ test("Open Slide ZIP preserves ordered pages and keeps slide text out of executa
   assert.match(entry, /import deck from "\.\/deck\.json"/);
   assert.match(entry, /export const notes = \[\s*deck\.pages\[0\]\.notes,\s*deck\.pages\[1\]\.notes,\s*\]/);
   assert.match(entry, /export default \[Page1, Page2\]/);
+  assert.deepEqual([...entry.matchAll(/function Page\d+\(\) \{[^}]*\} = deck\.pages\[(\d+)\];[\s\S]*?<h1>\{title\}<\/h1>/g)]
+    .map(([, index]) => Number(index)), [0, 1]);
   assert.doesNotMatch(entry, /alert\(1\)|dangerouslySetInnerHTML/);
 });
 

@@ -12,16 +12,8 @@ const workspace = {
 
 function pageModule(pageCount) {
   const indexes = Array.from({ length: pageCount }, (_, i) => i);
-  const pages = indexes.map(i => `const Page${i + 1} = () => <SlidePage page={deck.pages[${i}]} />;`).join("\n");
-  const notes = indexes.map(i => `  deck.pages[${i}].notes,`).join("\n");
-  return `import React from "react";
-import { useSlidePageNumber } from "@open-slide/core";
-import deck from "./deck.json";
-import "./slide.css";
-
-export const meta = { title: deck.title };
-
-function SlidePage({ page: { title, bullets } }: { page: { title: string; bullets: string[] } }) {
+  const pages = indexes.map(i => `function Page${i + 1}() {
+  const { title, bullets } = deck.pages[${i}];
   const { current, total } = useSlidePageNumber();
   const dense = title.length > 72 || bullets.join("").length > 380;
   return <section className={dense ? "tab-audio-slide tab-audio-slide-dense" : "tab-audio-slide"}>
@@ -30,6 +22,14 @@ function SlidePage({ page: { title, bullets } }: { page: { title: string; bullet
     {bullets.length > 0 && <ul>{bullets.map((bullet, i) => <li key={i}>{bullet}</li>)}</ul>}
   </section>;
 }
+`).join("\n");
+  const notes = indexes.map(i => `  deck.pages[${i}].notes,`).join("\n");
+  return `import React from "react";
+import { useSlidePageNumber } from "@open-slide/core";
+import deck from "./deck.json";
+import "./slide.css";
+
+export const meta = { title: deck.title };
 
 ${pages}
 
