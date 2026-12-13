@@ -1,5 +1,8 @@
 name: Deploy web editor
-on: workflow_dispatch
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,7 +27,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: trunk build --release --locked
+      - run: |
+          rm -rf dist
+          trunk build --release --locked
       - run: npx --yes wrangler@4.173.1 d1 migrations apply tab-audio-accounts --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
