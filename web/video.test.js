@@ -61,6 +61,20 @@ test("PPTX contains Unicode text and speaker notes; SRT uses the audio timeline"
   assert.equal(videoSrt(createVideoCues(words)), "1\n00:00:00,080 --> 00:00:00,600\nGood morning.\n\n2\n00:00:01,400 --> 00:00:01,900\n大家好。\n");
 });
 
+test("revision retries incomplete JSON and accepts a fenced response without moving slide timing", async () => {
+  const current = [{ firstWord: 2, lastWord: words.at(-1).id, title: "Before", bullets: [], notes: "Original" }];
+  const responses = ['{"title_1":', '```json\n{"title_1":"After","bullets_1":["Point"],"notes_1":"Updated"}\n```'];
+  const requests = [];
+  const { slides, generation } = await generateVideoSlides({ run: async (_model, request) => {
+    requests.push(request);
+    return { response: responses.shift() };
+  } }, words, "example.m4a", current, "請精簡。");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests.map(request => JSON.parse(request.messages[1].content).feedback), ["請精簡。", "請精簡。"]);
+  assert.equal(generation, "workers-ai");
+  assert.deepEqual(slides, [{ ...current[0], title: "After", bullets: ["Point"], notes: "Updated" }]);
+});
+
 function fixture() {
   const sqlite = new DatabaseSync(":memory:");
   for (const name of ["0001_accounts", "0002_voice_mcp", "0003_voice_refund_cycle"]) {
@@ -168,6 +182,10 @@ test("anonymous project owns uploaded originals, queues existing ASR, and persis
   assert.deepEqual(revised.current.cues, edit.current.cues);
   const restored = await post({ action: "restore", revision: revised.revision, version: edit.current.id });
   const saved = await post({ action: "approval", revision: restored.revision, approved: true });
+  let attempts = 0;
+  env.AI.run = async () => { attempts++; throw new Error("Inference unavailable"); };
+  await post({ action: "revise", revision: saved.revision, feedback: "Try again" }, 502);
+  assert.equal(attempts, 2);
   assert.deepEqual(await (await request(review)).json(), saved);
   assert.deepEqual(saved.current.slides, edit.current.slides);
   assert.deepEqual((await (await request(project)).json()).files.map(({ status, approved }) => [status, approved]),
