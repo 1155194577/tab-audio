@@ -173,11 +173,12 @@ impl UiEditor {
             pending[index] = true;
         }
         let suggestions: Vec<_> = e
-            .suggestions
+            .session
+            .decisions
             .iter()
-            .zip(&e.session.decisions)
             .enumerate()
-            .map(|(i, (s, decision))| {
+            .map(|(i, decision)| {
+                let s = e.review_suggestion(i);
                 let agent = e.agent_edits.get(&i).map(|review| &review.edit);
                 let reason =
                     agent.map_or_else(|| s.kind.description(), |edit| edit.reason.as_str());
@@ -460,10 +461,10 @@ impl UiEditor {
         if revision != self.source_revision || !matches!(editor.source_input, AudioInput::Idle) {
             return Err("This recording changed before scoring.".into());
         }
-        let suggestion = editor
-            .suggestions
-            .get(index)
-            .ok_or("Suggestion no longer exists.")?;
+        if index >= editor.suggestions.len() {
+            return Err("Suggestion no longer exists.".into());
+        }
+        let suggestion = editor.review_suggestion(index);
         let audio = &editor.audio;
         let excerpt = if clip == 2 {
             let (plan, _) = score_join(audio, suggestion.cut).ok_or("This cut has no join.")?;
@@ -827,7 +828,7 @@ mod tests {
         assert_eq!(detected["takes"], takes);
         assert_eq!(ui.score_audio(0, 0, 0).unwrap().len(), 12_000);
 
-        let mut original = ui.editor.suggestions.clone();
+        let original = ui.editor.suggestions.clone();
         let shorter = Cut {
             start: 0.5,
             end: 1.25,
@@ -864,6 +865,14 @@ mod tests {
             .join_excerpt(audio, audio.at(shorter.start))
             .unwrap();
         assert_eq!(ui.score_audio(0, 0, 2).unwrap(), join.mono_at(16_000));
+        let target = audio.time(Plan::kept_samples(audio, &[original[0].cut]));
+        let request = ui
+            .editor
+            .agent_request(format!("tighten to {target}s"), 0..4, false);
+        assert_eq!(request.suggestions, original);
+        let review = agent::run(request, true).unwrap();
+        assert!(review.note.is_none());
+        assert_eq!(review.edits[0].cut, original[0].cut);
 
         let planned = Cut {
             start: 1.5,
@@ -889,15 +898,43 @@ mod tests {
         assert_eq!(ui.score_audio(0, 1, 1).unwrap().len(), 12_000);
 
         ui.editor.session.focus = Some(0);
-        ui.editor.session.decide(Decision::Accepted);
+        ui.editor.decide_suggestion(Decision::Accepted, &ui.ctx);
+        assert_eq!(ui.editor.cuts(), [shorter]);
         let mut reopened = Session::new(original.len());
+        let mut adjusted_cuts = BTreeMap::new();
         ui.editor
             .checkpoint()
-            .restore(&mut reopened, &ui.editor.audio, &mut original)
+            .restore(
+                &mut reopened,
+                &ui.editor.audio,
+                &original,
+                &mut adjusted_cuts,
+            )
             .unwrap();
         assert_eq!(reopened.decisions, [Decision::Accepted]);
         assert!(reopened.manual.is_empty());
-        assert_eq!(original[0].cut, shorter);
+        assert_eq!(adjusted_cuts.get(&0), Some(&shorter));
+
+        ui.editor.history(false);
+        ui.editor.choose_codec(Codec::Mimi);
+        assert_eq!(ui.editor.session.decisions[0], Decision::Pending);
+        assert_eq!(ui.editor.review_suggestion(0), original[0]);
+        assert!(ui.editor.pending_reviews.contains(&0));
+        ui.editor.history(true);
+        assert!(ui.editor.cuts().is_empty());
+        let mut reopened = Session::new(original.len());
+        let mut adjusted_cuts = BTreeMap::new();
+        ui.editor
+            .checkpoint()
+            .restore(
+                &mut reopened,
+                &ui.editor.audio,
+                &original,
+                &mut adjusted_cuts,
+            )
+            .unwrap();
+        assert_eq!(reopened.decisions, [Decision::Pending]);
+        assert!(adjusted_cuts.is_empty());
     }
 
     #[test]

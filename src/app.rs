@@ -81,8 +81,7 @@ fn align_restored_typing(proposals: &mut [Proposal], audio: &Audio, words: &[Wor
 struct ReviewedEdit {
     #[cfg(not(target_arch = "wasm32"))]
     codec: Codec,
-    #[cfg(not(target_arch = "wasm32"))]
-    detector_cut: Option<Cut>,
+    retake: bool,
     edit: agent::Edit,
     planner: &'static str,
     proposal_id: u64,
@@ -311,26 +310,24 @@ fn prioritize_agent_reviews(
 #[cfg(not(target_arch = "wasm32"))]
 fn clear_stale_agent_edits(
     codec: Codec,
-    suggestions: &mut [Suggestion],
+    suggestions: &[Suggestion],
     session: &mut Session,
     reviews: &mut BTreeMap<usize, ReviewedEdit>,
     preserve_redo: bool,
-) -> bool {
+) -> (bool, bool) {
     let mut stale = false;
+    let mut clear_redo = false;
     reviews.retain(|&index, review| {
         if review.codec == codec || session.decisions[index] != Decision::Pending {
             return true;
         }
         stale = true;
-        let changed_cut = review.detector_cut.is_some();
         let redo = preserve_redo && session.can_redo_decision(index);
-        if suggestions[index].kind == Kind::Agent || (changed_cut && redo) {
+        if suggestions[index].kind == Kind::Agent {
             session.decisions[index] = Decision::Skipped;
             return redo;
         }
-        if let Some(cut) = review.detector_cut {
-            suggestions[index].cut = cut;
-        }
+        clear_redo |= redo && review.retake && suggestions[index].cut != review.edit.cut;
         false
     });
     if let Some(index) = session.focus
@@ -339,7 +336,7 @@ fn clear_stale_agent_edits(
         let next = session.pending_from(index).next();
         session.focus = next;
     }
-    stale
+    (stale, clear_redo)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -524,6 +521,7 @@ pub struct Editor {
     #[cfg(not(target_arch = "wasm32"))]
     agent_job: Option<(u64, mpsc::Receiver<Result<agent::Review, String>>)>,
     agent_edits: BTreeMap<usize, ReviewedEdit>,
+    restored_retake_cuts: BTreeMap<usize, Cut>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
     whisper_model: Option<std::path::PathBuf>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
@@ -648,9 +646,15 @@ impl Editor {
         }
         let detector_count = suggestions.len();
         let mut session = Session::new(detector_count);
+        let mut restored_retake_cuts = BTreeMap::new();
         let restored = checkpoint.and_then(|checkpoint| match checkpoint {
             Some(checkpoint) => checkpoint
-                .restore(&mut session, &audio, &mut suggestions)
+                .restore(
+                    &mut session,
+                    &audio,
+                    &suggestions,
+                    &mut restored_retake_cuts,
+                )
                 .map(|typing| Some((checkpoint.codec, typing))),
             None => Ok(None),
         });
@@ -666,8 +670,10 @@ impl Editor {
             .and_then(|state| state.as_ref())
             .map_or_else(Vec::new, |(_, typing)| typing.clone());
         align_restored_typing(&mut typing_proposals, &audio, &words);
-        let mut saved = Checkpoint::capture(&session, &suggestions, detector_count, codec)
-            .with_typing(typing_proposals.iter().enumerate());
+        let mut saved = Checkpoint::capture(&session, &suggestions, detector_count, codec, |i| {
+            restored_retake_cuts.get(&i).copied()
+        })
+        .with_typing(typing_proposals.iter().enumerate());
         if aligned {
             saved.aligned_words.clone_from(&words);
         }
@@ -749,6 +755,7 @@ impl Editor {
             #[cfg(not(target_arch = "wasm32"))]
             agent_job: None,
             agent_edits: BTreeMap::new(),
+            restored_retake_cuts,
             #[cfg(all(not(target_arch = "wasm32"), feature = "whisper"))]
             whisper_model,
             #[cfg(all(not(target_arch = "wasm32"), feature = "fish"))]
@@ -887,13 +894,13 @@ impl Editor {
                 std::iter::once(i)
                     .chain(self.pending_reviews.iter().copied().filter(|&j| j != i))
                     .take(3)
-                    .map(|i| self.suggestions[i].cut)
+                    .map(|i| self.review_suggestion(i).cut)
                     .collect()
             } else {
                 self.session
                     .pending_from(i)
                     .take(3)
-                    .map(|i| self.suggestions[i].cut)
+                    .map(|i| self.review_suggestion(i).cut)
                     .collect()
             };
             let _ = self.prepare.send(cuts);
@@ -901,11 +908,12 @@ impl Editor {
     }
 
     fn cuts(&self) -> Vec<Cut> {
-        self.suggestions
+        self.session
+            .decisions
             .iter()
-            .zip(&self.session.decisions)
+            .enumerate()
             .filter(|(_, d)| **d == Decision::Accepted)
-            .map(|(s, _)| s.cut)
+            .map(|(i, _)| self.review_suggestion(i).cut)
             .chain(self.session.manual.iter().copied())
             .chain(self.accepted_typing().filter_map(|(_, edit)| edit.cut))
             .collect()
@@ -1073,7 +1081,7 @@ impl Editor {
     }
 
     fn valid_suggestion(&self, index: usize, cuts: &[Cut]) -> bool {
-        let cut = self.display_cut(self.suggestions[index].cut);
+        let cut = self.display_cut(self.review_suggestion(index).cut);
         cut.end > cut.start && !cuts.iter().any(|&applied| cut.overlaps(applied))
     }
 
@@ -1174,7 +1182,7 @@ impl Editor {
                         .iter()
                         .copied()
                         .filter_map(|index| {
-                            self.suggestion_anchor(self.suggestions[index])
+                            self.suggestion_anchor(self.review_suggestion(index))
                                 .map(|anchor| (index, anchor.abs_diff(spot)))
                         })
                         .min_by_key(|&(_, distance)| distance)
@@ -1192,6 +1200,7 @@ impl Editor {
             &self.suggestions,
             self.detector_proposals.len(),
             self.codec,
+            |index| self.adjusted_retake_cut(index),
         )
         .with_typing(self.accepted_typing());
         if self.aligned {
@@ -1533,13 +1542,19 @@ impl Editor {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn clear_stale_agent_reviews(&mut self, preserve_redo: bool) -> bool {
-        clear_stale_agent_edits(
+        let (stale, clear_redo) = clear_stale_agent_edits(
             self.effective_codec(),
-            &mut self.suggestions,
+            &self.suggestions,
             &mut self.session,
             &mut self.agent_edits,
             preserve_redo,
-        )
+        );
+        if clear_redo {
+            self.session.clear_redo();
+            self.feedback.clear_redo();
+            self.decision_model.clear_redo();
+        }
+        stale
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1771,6 +1786,22 @@ impl Editor {
         }
     }
 
+    fn adjusted_retake_cut(&self, index: usize) -> Option<Cut> {
+        self.agent_edits
+            .get(&index)
+            .filter(|review| review.retake && review.edit.cut != self.suggestions[index].cut)
+            .map(|review| review.edit.cut)
+            .or_else(|| self.restored_retake_cuts.get(&index).copied())
+    }
+
+    fn review_suggestion(&self, index: usize) -> Suggestion {
+        let mut suggestion = self.suggestions[index];
+        if let Some(cut) = self.adjusted_retake_cut(index) {
+            suggestion.cut = cut;
+        }
+        suggestion
+    }
+
     fn refresh_reviews(&mut self) {
         let cuts = self.playback_cuts();
         if !self.decision_model.has_feedback() {
@@ -1789,7 +1820,7 @@ impl Editor {
             .filter_map(|index| {
                 let candidate = self.candidate(index)?;
                 let edit = self.edit_context(
-                    self.suggestions[index].cut,
+                    self.review_suggestion(index).cut,
                     candidate.source,
                     Some(candidate.kind),
                     candidate.agent,
@@ -1871,7 +1902,7 @@ impl Editor {
         else {
             return;
         };
-        let s = self.suggestions[index];
+        let s = self.review_suggestion(index);
         let Some(candidate) = self.candidate(index) else {
             self.session.decisions[index] = Decision::Skipped;
             let next = self.session.pending_from(index).next();
@@ -1933,7 +1964,7 @@ impl Editor {
     }
 
     fn suggestion_feedback_edit(&self, index: usize) -> Option<(u64, feedback::Edit)> {
-        let s = self.suggestions[index];
+        let s = self.review_suggestion(index);
         if let Some(review) = self.agent_edits.get(&index) {
             Some((
                 review.proposal_id,
@@ -2116,7 +2147,7 @@ impl Editor {
         };
         match action {
             SuggestionAction::GoToOrAccept => {
-                if let Some(anchor) = self.suggestion_anchor(self.suggestions[index])
+                if let Some(anchor) = self.suggestion_anchor(self.review_suggestion(index))
                     && (self.suggestion_visible != Some(index)
                         || self
                             .cursor
@@ -2273,7 +2304,7 @@ impl Editor {
         self.edits_changed();
         self.transport.lock().unwrap().playing = false;
         if let Some(i) = self.session.focus {
-            self.seek(self.source_to_timeline(self.suggestions[i].cut.start));
+            self.seek(self.source_to_timeline(self.review_suggestion(i).cut.start));
         }
         self.queue();
         self.status = if cleared {
@@ -2829,28 +2860,19 @@ impl Editor {
                 self.session.decisions.push(Decision::Pending);
                 i
             });
-            let suggestion = &mut self.suggestions[index];
-            #[cfg(not(target_arch = "wasm32"))]
-            let detector_cut = self
-                .agent_edits
-                .get(&index)
-                .and_then(|review| review.detector_cut)
-                .or_else(|| {
-                    (matching_retake.is_some()
-                        && suggestion.kind == Kind::Retake
-                        && suggestion.cut != edit.cut)
-                        .then_some(suggestion.cut)
-                })
-                .filter(|&cut| cut != edit.cut);
-            if matching_retake.is_some() && suggestion.cut != edit.cut {
-                if self.session.can_redo_decision(index) {
-                    self.session.clear_redo();
-                    self.feedback.clear_redo();
-                    self.decision_model.clear_redo();
-                }
-                suggestion.cut = edit.cut;
+            let retake = matching_retake == Some(index);
+            let effective_cut = if retake {
+                edit.cut
+            } else {
+                self.suggestions[index].cut
+            };
+            if self.review_suggestion(index).cut != effective_cut
+                && self.session.can_redo_decision(index)
+            {
+                self.session.clear_redo();
+                self.feedback.clear_redo();
+                self.decision_model.clear_redo();
             }
-            suggestion.takes = suggestion.takes.or(takes);
             let proposal = self.feedback_edit(
                 edit.cut,
                 Source::Agent,
@@ -2863,8 +2885,7 @@ impl Editor {
                 ReviewedEdit {
                     #[cfg(not(target_arch = "wasm32"))]
                     codec: review.codec,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    detector_cut,
+                    retake,
                     edit,
                     planner: review.source,
                     proposal_id,
@@ -2895,7 +2916,7 @@ impl Editor {
             }
             self.token_selection = None;
             self.token_anchor = None;
-            self.seek(self.source_to_timeline(self.suggestions[first].cut.start));
+            self.seek(self.source_to_timeline(self.review_suggestion(first).cut.start));
             self.queue();
         }
         self.status = format!(
@@ -3210,7 +3231,7 @@ impl Editor {
         let cuts: Vec<_> = self.cuts().into_iter().map(|c| track.range(c)).collect();
         let focus = self
             .inline_suggestion()
-            .map(|i| track.range(self.suggestions[i].cut));
+            .map(|i| track.range(self.review_suggestion(i).cut));
         let center = self.token_anchor.unwrap_or_else(|| {
             focus
                 .as_ref()
@@ -3386,7 +3407,7 @@ impl Editor {
         let mid = rect.center().y;
         let cuts = self.timeline_cuts(false);
         let focus = self.inline_suggestion().map(|i| {
-            let cut = self.display_cut(self.suggestions[i].cut);
+            let cut = self.display_cut(self.review_suggestion(i).cut);
             Cut {
                 start: self.source_to_timeline(cut.start),
                 end: self.source_to_timeline(cut.end),
@@ -3429,7 +3450,7 @@ impl Editor {
                 .and(self.session.focus)
                 .filter(|_| self.typing.is_none())
         });
-        let anchor = badge_index.and_then(|i| self.suggestion_anchor(self.suggestions[i]));
+        let anchor = badge_index.and_then(|i| self.suggestion_anchor(self.review_suggestion(i)));
         let jump = active_index.is_some() && self.jump_suggestion.take() == active_index;
         let mut action = None;
         self.suggestion_visible = None;
@@ -3450,7 +3471,7 @@ impl Editor {
         let pointer = ui.input(|input| input.pointer.hover_pos());
         let mut over_controls = false;
         let active = active_index.map(|i| {
-            let mut s = self.suggestions[i];
+            let mut s = self.review_suggestion(i);
             s.cut = self.display_cut(s.cut);
             s
         });
@@ -3820,7 +3841,7 @@ impl Editor {
             ui.separator();
             ui.add_space(13.0);
             if let Some(i) = self.inline_suggestion() {
-                let s = self.suggestions[i];
+                let s = self.review_suggestion(i);
                 let agent = self.agent_edits.get(&i).map(|review| &review.edit);
                 ui.label(caption(format!("NEXT FIX  /  {:02}", i + 1), MUTED));
                 ui.add_space(7.0);
@@ -5179,7 +5200,7 @@ mod tests {
         let checkpoint: Checkpoint = serde_json::from_str(&json).unwrap();
         let mut reopened = Session::new(0);
         let edits = checkpoint
-            .restore(&mut reopened, &editor.audio, &mut [])
+            .restore(&mut reopened, &editor.audio, &[], &mut BTreeMap::new())
             .unwrap();
         assert_eq!(reopened.typing, [Decision::Accepted; 2]);
         let timeline = Timeline::new(&editor.audio, edits.iter().enumerate()).unwrap();
@@ -5208,7 +5229,9 @@ mod tests {
         let previous_frame = editor.timeline.as_ref().unwrap().inserts[0].frames.start;
         let saved = editor.checkpoint();
         let mut session = Session::new(0);
-        let mut proposals = saved.restore(&mut session, &editor.audio, &mut []).unwrap();
+        let mut proposals = saved
+            .restore(&mut session, &editor.audio, &[], &mut BTreeMap::new())
+            .unwrap();
         editor.words.insert(
             1,
             Word {
@@ -5455,7 +5478,7 @@ mod tests {
             start: 1.0,
             end: 2.0,
         };
-        let mut suggestions = [
+        let suggestions = [
             Suggestion {
                 takes: None,
                 kind: Kind::Agent,
@@ -5480,7 +5503,7 @@ mod tests {
                     i,
                     ReviewedEdit {
                         codec: Codec::Crossfade,
-                        detector_cut: None,
+                        retake: false,
                         planner: "Offline planner",
                         proposal_id: i as u64,
                         edit: agent::Edit {
@@ -5492,13 +5515,10 @@ mod tests {
                 )
             })
             .collect();
-        assert!(clear_stale_agent_edits(
-            Codec::Mimi,
-            &mut suggestions,
-            &mut session,
-            &mut reviews,
-            false,
-        ));
+        assert_eq!(
+            clear_stale_agent_edits(Codec::Mimi, &suggestions, &mut session, &mut reviews, false,),
+            (true, false)
+        );
         assert_eq!(
             session.decisions,
             [Decision::Skipped, Decision::Pending, Decision::Accepted]
