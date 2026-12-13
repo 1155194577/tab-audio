@@ -150,15 +150,44 @@ mod tests {
     }
 }
 
+/// A segment of transcribe.cpp output: its words plus the segment's own timing.
+#[cfg(feature = "nemotron")]
+struct NemotronSegment {
+    tokens: Vec<(String, f64, f64)>,
+    start: Option<f64>,
+    end: Option<f64>,
+}
+
+/// Removes the temporary WAV on drop, including on early returns and panics.
+#[cfg(feature = "nemotron")]
+struct TempWav(std::path::PathBuf);
+
+#[cfg(feature = "nemotron")]
+impl Drop for TempWav {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[cfg(feature = "nemotron")]
 pub fn transcribe_nemotron(
     audio: &crate::audio::Audio,
     model: &std::path::Path,
 ) -> crate::AnyResult<Vec<crate::edit::Word>> {
-    let wav = std::env::temp_dir().join(format!("tab-audio-nemotron-{}.wav", std::process::id()));
+    let wav = TempWav(std::env::temp_dir().join(format!(
+        "tab-audio-nemotron-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos())
+    )));
     {
-        let mut writer = hound::WavWriter::create(
-            &wav,
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&wav.0)?;
+        let mut writer = hound::WavWriter::new(
+            file,
             hound::WavSpec {
                 channels: 1,
                 sample_rate: 16000,
@@ -167,19 +196,28 @@ pub fn transcribe_nemotron(
             },
         )?;
         for sample in audio.mono_at(16000) {
-            writer.write_sample((sample.clamp(-1.0, 1.0) * 32767.0) as i16)?;
+            writer.write_sample((sample.clamp(-1.0, 1.0) * 32768.0) as i16)?;
         }
         writer.finalize()?;
     }
-    let bin = std::env::var("NEMOTRON_BIN").unwrap_or_else(|_| "transcribe-cli".into());
-    let output = std::process::Command::new(bin)
+    let bin = std::env::var_os("NEMOTRON_BIN")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from("transcribe-cli"),
+            std::path::PathBuf::from,
+        );
+    let output = std::process::Command::new(&bin)
         .arg("-m")
         .arg(model)
         .args(["--batch-jsonl", "--timestamps", "word"])
-        .arg(&wav)
-        .output();
-    let _ = std::fs::remove_file(&wav);
-    let output = output?;
+        .arg(&wav.0)
+        .output()
+        .map_err(|error| {
+            format!(
+                "failed to run {}: {error}; install transcribe.cpp's CLI or set NEMOTRON_BIN",
+                bin.display()
+            )
+        })?;
     if !output.status.success() {
         return Err(format!(
             "transcribe-cli failed: {}",
@@ -187,81 +225,161 @@ pub fn transcribe_nemotron(
         )
         .into());
     }
-    let tokens = parse_nemotron_output(&String::from_utf8_lossy(&output.stdout))?;
-    let words = align_words(tokens, 0.0, audio.duration(), 0);
+    let segments = parse_nemotron_output(&String::from_utf8_lossy(&output.stdout))?;
+    let words = nemotron_words(segments, audio.duration());
     if words.is_empty() {
         return Err("transcribe-cli produced no words".into());
     }
     Ok(words)
 }
 
+/// Lay out parsed segments with `align_words`, one call per segment so that
+/// interpolated word boundaries stay inside that segment's own time range
+/// instead of stretching toward the next segment or the end of the file.
 #[cfg(feature = "nemotron")]
-fn parse_nemotron_output(stdout: &str) -> crate::AnyResult<Vec<(String, f64, f64)>> {
-    let line = stdout
+fn nemotron_words(segments: Vec<NemotronSegment>, duration: f64) -> Vec<crate::edit::Word> {
+    let mut words = Vec::<crate::edit::Word>::new();
+    for (paragraph, segment) in segments.into_iter().enumerate() {
+        let previous_end = words.last().map_or(0.0, |word| word.end);
+        let start = segment
+            .start
+            .unwrap_or(previous_end)
+            .max(previous_end)
+            .min(duration);
+        let end = segment.end.unwrap_or(duration).min(duration);
+        let end = if end > start { end } else { duration };
+        if end <= start {
+            continue;
+        }
+        words.extend(align_words(segment.tokens, start, end, paragraph));
+    }
+    words
+}
+
+#[cfg(feature = "nemotron")]
+fn parse_nemotron_output(stdout: &str) -> crate::AnyResult<Vec<NemotronSegment>> {
+    let json = stdout
         .lines()
-        .find(|l| l.starts_with("{\"file\":"))
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| {
+            value.get("segments").is_some()
+                || value.get("text").is_some()
+                || value.get("error").is_some()
+        })
         .ok_or("transcribe-cli produced no JSON line")?;
-    let json: serde_json::Value = serde_json::from_str(line)?;
-    if let Some(error) = json.get("error") {
+    if let Some(error) = json.get("error").and_then(|error| error.as_str()) {
         return Err(format!("transcribe-cli error: {error}").into());
     }
-    let mut tokens = Vec::new();
-    if let Some(segments) = json.get("segments").and_then(|s| s.as_array()) {
-        for segment in segments {
-            let text = segment
+    let mut segments = Vec::new();
+    if let Some(items) = json.get("segments").and_then(|items| items.as_array()) {
+        for item in items {
+            let text = item
                 .get("text")
-                .and_then(|t| t.as_str())
+                .and_then(|text| text.as_str())
                 .unwrap_or_default();
-            let t0 = segment.get("t0_ms").and_then(|t| t.as_f64());
-            let t1 = segment.get("t1_ms").and_then(|t| t.as_f64());
-            for word in text.split_whitespace() {
-                tokens.push((
-                    word.to_owned(),
-                    t0.unwrap_or(-1.0) / 1000.0,
-                    t1.unwrap_or(-1.0) / 1000.0,
-                ));
+            let start = item
+                .get("t0_ms")
+                .and_then(|t| t.as_f64())
+                .map(|t| t / 1000.0);
+            let end = item
+                .get("t1_ms")
+                .and_then(|t| t.as_f64())
+                .map(|t| t / 1000.0);
+            let tokens = text
+                .split_whitespace()
+                .map(|word| (word.to_owned(), start.unwrap_or(-1.0), end.unwrap_or(-1.0)))
+                .collect::<Vec<_>>();
+            if !tokens.is_empty() {
+                segments.push(NemotronSegment { tokens, start, end });
             }
         }
     }
-    if tokens.is_empty() {
-        if let Some(text) = json.get("text").and_then(|t| t.as_str()) {
-            tokens = text
+    if segments.is_empty() {
+        if let Some(text) = json.get("text").and_then(|text| text.as_str()) {
+            let tokens = text
                 .split_whitespace()
-                .map(|w| (w.to_owned(), -1.0, -1.0))
-                .collect();
+                .map(|word| (word.to_owned(), -1.0, -1.0))
+                .collect::<Vec<_>>();
+            if !tokens.is_empty() {
+                segments.push(NemotronSegment {
+                    tokens,
+                    start: None,
+                    end: None,
+                });
+            }
         }
     }
-    if tokens.is_empty() {
+    if segments.is_empty() {
         return Err("transcribe-cli produced no words".into());
     }
-    Ok(tokens)
+    Ok(segments)
 }
 
 #[cfg(feature = "nemotron")]
 #[test]
-fn nemotron_parser_handles_word_segments() {
+fn nemotron_parser_keeps_segment_timings() {
     let stdout = "audio: a.wav\nsamples: 16000\n{\"file\":\"a.wav\",\"text\":\"Hello world\",\"segments\":[{\"t0_ms\":0,\"t1_ms\":400,\"text\":\"Hello\"},{\"t0_ms\":500,\"t1_ms\":900,\"text\":\"world\"}]}";
-    let tokens = parse_nemotron_output(stdout).unwrap();
-    assert_eq!(tokens[0], ("Hello".into(), 0.0, 0.4));
-    assert_eq!(tokens[1], ("world".into(), 0.5, 0.9));
+    let segments = parse_nemotron_output(stdout).unwrap();
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[0].start, Some(0.0));
+    assert_eq!(segments[1].end, Some(0.9));
+    assert_eq!(segments[1].tokens[0].0, "world");
 }
 
 #[cfg(feature = "nemotron")]
 #[test]
-fn nemotron_parser_handles_sentence_segments() {
-    let stdout = "{\"file\":\"a.wav\",\"text\":\"Hello there world\",\"segments\":[{\"t0_ms\":0,\"t1_ms\":900,\"text\":\"Hello there world\"}]}";
-    let tokens = parse_nemotron_output(stdout).unwrap();
-    assert_eq!(tokens.len(), 3);
-    assert_eq!(tokens[2], ("world".into(), 0.0, 0.9));
+fn nemotron_words_stay_inside_a_short_segment() {
+    // Regression: a 1.0-1.2 s segment used to stretch its last word to EOF.
+    let stdout = "{\"file\":\"a.wav\",\"text\":\"a b\",\"segments\":[{\"t0_ms\":1000,\"t1_ms\":1200,\"text\":\"a b\"}]}";
+    let segments = parse_nemotron_output(stdout).unwrap();
+    let words = nemotron_words(segments, 30.0);
+    assert_eq!(words.len(), 2);
+    for word in &words {
+        assert!(word.start >= 1.0, "{word:?}");
+        assert!(word.end <= 1.2001, "{word:?}");
+    }
+}
+
+#[cfg(feature = "nemotron")]
+#[test]
+fn nemotron_words_do_not_run_past_a_segment() {
+    let stdout = "{\"file\":\"a.wav\",\"segments\":[{\"t0_ms\":0,\"t1_ms\":2000,\"text\":\"a b c\"},{\"t0_ms\":10000,\"t1_ms\":11000,\"text\":\"d\"}]}";
+    let segments = parse_nemotron_output(stdout).unwrap();
+    let words = nemotron_words(segments, 30.0);
+    assert_eq!(words.len(), 4);
+    assert!(words[2].end <= 2.0001, "{:?}", words[2]);
+    assert!(words[3].start >= 10.0, "{:?}", words[3]);
 }
 
 #[cfg(feature = "nemotron")]
 #[test]
 fn nemotron_parser_splits_text_without_segments() {
     let stdout = "{\"file\":\"a.wav\",\"text\":\"hello world\"}";
-    let tokens = parse_nemotron_output(stdout).unwrap();
-    assert_eq!(tokens.len(), 2);
-    assert_eq!(tokens[1], ("world".into(), -1.0, -1.0));
+    let segments = parse_nemotron_output(stdout).unwrap();
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].tokens[1], ("world".into(), -1.0, -1.0));
+    let words = nemotron_words(segments, 2.0);
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[1].end, 2.0);
+}
+
+#[cfg(feature = "nemotron")]
+#[test]
+fn nemotron_parser_handles_missing_segment_timings() {
+    let stdout = "{\"file\":\"a.wav\",\"segments\":[{\"text\":\"hello\"}]}";
+    let segments = parse_nemotron_output(stdout).unwrap();
+    assert_eq!(segments[0].start, None);
+    assert_eq!(segments[0].end, None);
+    assert_eq!(nemotron_words(segments, 3.0).len(), 1);
+}
+
+#[cfg(feature = "nemotron")]
+#[test]
+fn nemotron_parser_ignores_null_error_and_extra_lines() {
+    let stdout = "audio: a.wav\n{\"file\":\"a.wav\",\"error\":null,\"text\":\"hi\"}\n{\"file\":\"a.wav\",\"text\":\"later\"}";
+    let segments = parse_nemotron_output(stdout).unwrap();
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].tokens[0].0, "hi");
 }
 
 #[cfg(feature = "nemotron")]

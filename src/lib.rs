@@ -54,12 +54,21 @@ pub fn open(input: &Path, trailing: &[OsString]) -> AnyResult<(Audio, Vec<Word>,
             return Ok((audio, words, title(input)));
         }
         [] => {
-            if let Some(model) = std::env::var_os("NEMOTRON_MODEL") {
+            // Only consult NEMOTRON_MODEL when this build can actually run it,
+            // so a stale variable cannot break a whisper-only build.
+            let nemotron = if cfg!(feature = "nemotron") {
+                std::env::var_os("NEMOTRON_MODEL").filter(|value| !value.is_empty())
+            } else {
+                None
+            };
+            if let Some(model) = nemotron {
                 (AsrKind::Nemotron, Some(PathBuf::from(model)))
             } else {
                 (
                     AsrKind::Whisper,
-                    std::env::var_os("WHISPER_MODEL").map(PathBuf::from),
+                    std::env::var_os("WHISPER_MODEL")
+                        .filter(|value| !value.is_empty())
+                        .map(PathBuf::from),
                 )
             }
         }
