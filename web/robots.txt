@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://tab-audio.1155194577.workers.dev/sitemap.xml

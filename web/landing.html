@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <meta name="description" content="Tab Audio is a one-person media company in a single app: a native Rust audio editor with Tab → Tab → Tab cuts and an MCP voice service that gives your coding agent a pair of ears and hands.">
+    <meta name="theme-color" content="#141218">
+    <link rel="canonical" href="https://tab-audio.1155194577.workers.dev/">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Tab Audio">
+    <meta property="og:title" content="Tab Audio — give your agent a pair of ears and hands">
+    <meta property="og:description" content="A native Rust audio editor that is a one-person media company in a single app. Upload audio, edit it in token space, or let your coding agent cut it over MCP. The original WAV never changes.">
+    <meta property="og:url" content="https://tab-audio.1155194577.workers.dev/">
+    <meta property="og:image" content="https://raw.githubusercontent.com/1155194577/tab-audio/main/docs/screenshots/01-ghost-edit.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>Tab Audio — give your agent a pair of ears and hands</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Tab Audio",
+        "url": "https://tab-audio.1155194577.workers.dev/",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Web, macOS, Linux",
+        "description": "A native Rust audio editor for the Tab → Tab → Tab workflow, with an MCP voice service that lets coding agents upload, transcribe, and cut audio.",
+        "offers": { "@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "USD" }
+      }
+    </script>
+    <style>
+      :root {
+        color-scheme: dark light;
+        --bg: #fdf8fd;
+        --paper: #ffffff;
+        --text: #1d1b20;
+        --muted: #49454f;
+        --faint: #ded8e3;
+        --primary: #65558f;
+        --primary-text: #ffffff;
+        --primary-soft: #ece6f5;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141218;
+          --paper: #211f26;
+          --text: #e6e0e9;
+          --muted: #cac4d0;
+          --faint: #49454f;
+          --primary: #d0bcff;
+          --primary-text: #381e72;
+          --primary-soft: #383043;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Roboto Variable", Roboto, "Helvetica Neue", Arial, sans-serif;
+        line-height: 1.6;
+      }
+      .wrap { max-width: 60rem; margin: 0 auto; padding: 0 1.5rem; }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 1rem 0;
+        background: color-mix(in srgb, var(--bg) 86%, transparent);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--faint);
+      }
+      .brand { font-weight: 700; font-size: 1.1rem; letter-spacing: 0.01em; color: var(--text); text-decoration: none; }
+      nav a { color: var(--muted); text-decoration: none; margin-left: 1.25rem; font-weight: 600; font-size: 0.95rem; }
+      nav a:hover { color: var(--text); }
+      .hero { padding: 4.5rem 0 3.5rem; }
+      .overline {
+        display: inline-block;
+        font-size: 0.72rem;
+        letter-spacing: 0.1em;
+        font-weight: 700;
+        text-transform: uppercase;
+        color: var(--primary);
+        margin: 0 0 1rem;
+      }
+      h1 { font-size: clamp(2.4rem, 6vw, 3.7rem); line-height: 1.05; font-weight: 500; margin: 0 0 1.25rem; max-width: 46rem; }
+      .lede { font-size: 1.15rem; color: var(--muted); max-width: 40rem; margin: 0 0 2rem; }
+      .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+      .button {
+        display: inline-block;
+        padding: 0.7rem 1.6rem;
+        border-radius: 100px;
+        background: var(--primary);
+        color: var(--primary-text);
+        font-weight: 600;
+        text-decoration: none;
+        letter-spacing: 0.01em;
+        transition: filter 0.2s ease, transform 0.15s ease;
+      }
+      .button:hover { filter: brightness(1.08); }
+      .button:active { transform: scale(0.97); }
+      .button:focus-visible, a:focus-visible, button:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+      }
+      html {
+        scroll-behavior: smooth;
+        scroll-padding-top: calc(var(--header-height, 0px) + 0.5rem);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html { scroll-behavior: auto; }
+        .button { transition: none; }
+        .button:active { transform: none; }
+      }
+      .button.ghost { background: transparent; color: var(--primary); border: 1px solid var(--faint); }
+      .prompt-demo {
+        margin-top: 2.5rem;
+        max-width: 44rem;
+        background: var(--paper);
+        border: 1px solid var(--faint);
+        border-radius: 20px;
+        padding: 1.1rem 1.4rem;
+        font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        font-size: 0.95rem;
+        line-height: 1.55;
+        min-height: 4.6em;
+        color: var(--text);
+      }
+      .prompt-demo .caret {
+        display: inline-block;
+        width: 2px;
+        height: 1.1em;
+        margin-left: 1px;
+        vertical-align: text-bottom;
+        background: var(--primary);
+        animation: caret-blink 1.1s steps(1) infinite;
+      }
+      .hero-shot {
+        margin: 2.75rem 0 0;
+      }
+      .hero-shot img {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 24px;
+        border: 1px solid var(--faint);
+        box-shadow: 0 24px 56px rgba(0, 0, 0, 0.14);
+      }
+      .hero-shot figcaption {
+        margin-top: 0.75rem;
+        text-align: center;
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+      @keyframes caret-blink { 50% { opacity: 0; } }
+      @media (prefers-reduced-motion: reduce) {
+        .prompt-demo .caret { animation: none; }
+      }
+      .transcript { font-size: 0.98rem; line-height: 2; }
+      .transcript .ghost { opacity: 0.45; }
+      .transcript .cut {
+        color: #d32f2f;
+        text-decoration: line-through;
+        text-decoration-thickness: 1.5px;
+        opacity: 0.85;
+      }
+      .transcript .pause { color: var(--muted); font-size: 0.8rem; letter-spacing: 0.05em; }
+      .badge {
+        display: inline-block;
+        margin-top: 1rem;
+        padding: 0.25rem 0.8rem;
+        border-radius: 100px;
+        background: var(--primary-soft);
+        color: var(--primary);
+        font-size: 0.8rem;
+        font-weight: 600;
+      }
+      @media (prefers-color-scheme: dark) {
+        .transcript .cut { color: #f2b8b5; }
+      }
+      .prompt-quote {
+        font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        font-size: 0.9rem;
+        background: #1d1b20;
+        color: #e6e0e9;
+        border-radius: 16px;
+        padding: 0.9rem 1.1rem;
+        margin: 0;
+      }
+      .ab { margin-top: 1.75rem; display: grid; gap: 0.9rem; }
+      .ab-track {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem 1rem;
+        border: 1px solid var(--faint);
+        border-radius: 20px;
+        background: var(--paper);
+        padding: 0.85rem 1.1rem;
+      }
+      .ab-label { font-weight: 600; font-size: 0.9rem; min-width: 3.4rem; }
+      .ab-track audio { flex: 1; min-width: 12rem; height: 2.2rem; }
+      .ab-track .badge { margin: 0; }
+      .ab-note { margin: 0.75rem 0 0; color: var(--muted); font-size: 0.85rem; }
+      .time-saver {
+        margin-top: 1.5rem;
+        background: var(--primary-soft);
+        border-radius: 24px;
+        padding: 1.25rem 1.5rem;
+      }
+      .time-saver h3 { margin: 0 0 0.25rem; font-size: 1.05rem; font-weight: 600; }
+      .time-saver p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+      .slider { position: relative; max-width: 44rem; }
+      .slides {
+        display: flex;
+        overflow: hidden;
+        transition: transform 0.45s ease;
+        border-radius: 24px;
+        border: 1px solid var(--faint);
+        background: var(--paper);
+      }
+      .slide { min-width: 100%; padding: 1.75rem 1.75rem 1.5rem; }
+      .slide blockquote { margin: 0 0 1rem; font-size: 1.05rem; line-height: 1.55; }
+      .slide figcaption { color: var(--muted); font-size: 0.88rem; }
+      .slide figcaption strong { color: var(--text); }
+      .slider-controls { display: flex; align-items: center; gap: 1rem; margin-top: 1rem; }
+      .slider-controls button.arrow {
+        width: 2.4rem;
+        height: 2.4rem;
+        border-radius: 100px;
+        border: 1px solid var(--faint);
+        background: transparent;
+        color: var(--text);
+        font-size: 1.1rem;
+        cursor: pointer;
+      }
+      .slider-controls button.arrow:hover { background: var(--primary-soft); }
+      .dots { display: flex; gap: 0.5rem; }
+      .dots button {
+        width: 0.6rem;
+        height: 0.6rem;
+        padding: 0;
+        border-radius: 100px;
+        border: none;
+        background: var(--faint);
+        cursor: pointer;
+      }
+      .dots button[aria-current="true"] { background: var(--primary); }
+      .section { padding: 2.5rem 0; border-top: 1px solid var(--faint); }
+      body.anim .section {
+        opacity: 0;
+        transform: translateY(14px);
+        transition: opacity 0.55s ease, transform 0.55s ease;
+      }
+      body.anim .section.visible { opacity: 1; transform: none; }
+      @media (prefers-reduced-motion: reduce) {
+        body.anim .section { opacity: 1; transform: none; transition: none; }
+      }
+      .section h2 { font-size: 1.4rem; font-weight: 600; margin: 0 0 0.5rem; }
+      .section p.lede { font-size: 1rem; margin-bottom: 1.5rem; }
+      .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
+      .card {
+        background: var(--paper);
+        border: 1px solid var(--faint);
+        border-radius: 24px;
+        padding: 1.5rem;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+        transition: transform 0.25s ease, box-shadow 0.25s ease;
+      }
+      @media (hover: hover) {
+        .card:hover {
+          transform: translateY(-3px);
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.1);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .card { transition: none; }
+        .card:hover { transform: none; }
+      }
+      .card h3 { font-size: 1.05rem; font-weight: 600; margin: 0 0 0.4rem; }
+      .card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+      .keys { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.85rem; }
+      .paste {
+        margin-top: 2rem;
+        max-width: 44rem;
+      }
+      .paste .paste-label {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        font-size: 0.78rem;
+        letter-spacing: 0.08em;
+        font-weight: 700;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin: 0 0 0.6rem;
+      }
+      .paste .paste-label svg { width: 1.1rem; height: 1.1rem; flex: none; }
+      .paste .clients { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
+      .paste .clients button {
+        border: 1px solid var(--faint);
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 0.85rem;
+        font-weight: 600;
+        padding: 0.35rem 1rem;
+        border-radius: 100px;
+        cursor: pointer;
+      }
+      .paste .clients button[aria-pressed="true"] {
+        background: var(--primary);
+        color: var(--primary-text);
+        border-color: var(--primary);
+      }
+      .cmd-box pre { margin: 0; overflow-x: auto; flex: 1; }
+      .cmd-box {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.75rem;
+        background: #1d1b20;
+        color: #e6e0e9;
+        border-radius: 20px;
+        padding: 1rem 1.25rem;
+      }
+      .cmd-box code {
+        font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        font-size: 0.88rem;
+        line-height: 1.5;
+        overflow-x: auto;
+        white-space: nowrap;
+        flex: 1;
+      }
+      .cmd-box button {
+        flex: none;
+        border: 1px solid #49454f;
+        background: transparent;
+        color: #e6e0e9;
+        font: inherit;
+        font-size: 0.8rem;
+        font-weight: 600;
+        padding: 0.35rem 0.9rem;
+        border-radius: 100px;
+        cursor: pointer;
+      }
+      .cmd-box button:hover { background: #383043; }
+      footer { border-top: 1px solid var(--faint); margin-top: 2.5rem; }
+      .footer-grid {
+        display: grid;
+        grid-template-columns: 2fr 1fr 1fr;
+        gap: 2rem;
+        padding: 2.5rem 0 2rem;
+      }
+      .footer-grid .brand { display: inline-block; margin-bottom: 0.5rem; }
+      .footer-grid p { margin: 0; color: var(--muted); font-size: 0.9rem; max-width: 22rem; }
+      .footer-grid h3 { font-size: 0.78rem; letter-spacing: 0.08em; font-weight: 700; text-transform: uppercase; color: var(--muted); margin: 0 0 0.75rem; }
+      .footer-grid ul { list-style: none; margin: 0; padding: 0; }
+      .footer-grid li { margin-bottom: 0.5rem; }
+      .footer-grid li a { color: var(--text); text-decoration: none; font-size: 0.92rem; }
+      .footer-grid li a:hover { color: var(--primary); text-decoration: underline; }
+      .footer-bottom {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 1.25rem 0 2.5rem;
+        border-top: 1px solid var(--faint);
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+      @media (max-width: 40rem) {
+        .footer-grid { grid-template-columns: 1fr; gap: 1.5rem; }
+        .hero { padding: 3rem 0 2.5rem; }
+        header { flex-direction: column; align-items: flex-start; gap: 0.5rem; }
+        nav a { margin-left: 0; margin-right: 1rem; }
+        .cmd-box { flex-direction: column; }
+        .cmd-box pre { align-self: stretch; }
+        .cmd-box button { align-self: flex-end; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="/app">Tab Audio</a>
+        <nav>
+          <a href="#agent">Agent</a>
+          <a href="#tokens">Token space</a>
+          <a href="#example">Example</a>
+          <a href="#studio">One-person studio</a>
+          <a href="#roadmap">Roadmap</a>
+          <a href="#who">Who it's for</a>
+          <a href="#reviews">Reviews</a>
+          <a href="#privacy">Privacy</a>
+          <a href="#editor">Editor</a>
+          <a href="https://github.com/1155194577/tab-audio">GitHub</a>
+          <a href="/app">Open editor</a>
+        </nav>
+      </header>
+
+      <main>
+        <section class="hero">
+          <p class="overline">Tab → Tab → Tab</p>
+          <h1>Give your agent a pair of ears and hands.</h1>
+          <p class="lede">
+            Tab Audio is a native Rust audio editor built around the Tab → Tab → Tab workflow:
+            read the transcript, review ghost edits, and hear the join every time you accept a cut.
+            Upload your audio, and it is mapped into a discrete token space where every cut, move,
+            and infill happens right on the speech tokens — the original WAV never changes.
+            The browser editor runs the Crossfade (PCM) engine; the model codecs (Mimi,
+            SpeechTokenizer) run in the desktop app.
+            A one-person media company: the studio, the engineer, and the edit desk, all in one app.
+          </p>
+          <div class="actions">
+            <a class="button" href="/app">Open the editor</a>
+            <a class="button ghost" href="#agent">Connect your agent</a>
+          </div>
+          <div class="prompt-demo" aria-label="Example agent prompt">
+            <span id="typewriter">Replace the price 100 HKD into 200 HKD in this speech</span><span class="caret" aria-hidden="true"></span>
+          </div>
+          <figure class="hero-shot">
+            <img src="/01-ghost-edit.png" alt="Tab Audio editor showing a filler suggestion as ghost text in the bundled diary transcript" width="1160" height="865">
+            <figcaption>The bundled 27.9-second diary, opened with no account and no download — fillers wait as ghost text.</figcaption>
+          </figure>
+        </section>
+
+        <section class="section" id="agent">
+          <h2>Your agent hears the audio, then edits it</h2>
+          <p class="lede">
+            Point any MCP client at the Tab Audio endpoint with an API key from the account menu.
+            Upload up to four WAVs, get a transcript with stable word IDs and candidate pauses,
+            then cut words or time ranges and save the rendered WAV. Discovery, polling, transcript
+            reads, and cut suggestions are free.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Ears: upload and transcribe</h3>
+              <p><code>upload_audio_batch</code>, <code>get_job_status</code>, and <code>get_transcript</code> return word-level IDs, alignment, confidence, and candidate pauses.</p>
+            </div>
+            <div class="card">
+              <h3>Hands: cut and render</h3>
+              <p><code>propose_cuts</code> suggests fillers and long gaps. <code>cut_words</code>, <code>cut_audio</code>, and <code>merge_audio</code> render a new WAV — sources stay untouched.</p>
+            </div>
+            <div class="card">
+              <h3>Prompts for common cuts</h3>
+              <p>“Find every ‘um’ in this interview”, “Show gaps longer than one second”, “Join intro, interview, and outro in that order.”</p>
+            </div>
+          </div>
+          <div class="time-saver">
+            <h3>Your agent saves your time</h3>
+            <p>The agent listens so you don't have to: it finds the fillers, proposes the cuts, and renders the WAV while you do something else. An afternoon of timeline scrubbing becomes one prompt — and review stays a two-minute listen.</p>
+          </div>
+          <div class="paste">
+            <p class="paste-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2.5" y="4" width="19" height="16" rx="3.5"/>
+                <path d="m6.5 9 3.5 3-3.5 3"/>
+                <path d="M12.5 15h5"/>
+              </svg>
+              Paste this into your coding agent
+            </p>
+            <div class="clients">
+              <button type="button" data-client="claude" aria-pressed="true">Claude Code</button>
+              <button type="button" data-client="opencode" aria-pressed="false">OpenCode</button>
+            </div>
+            <div class="cmd-box">
+              <pre><code id="mcp-command">claude mcp add --transport http tab-audio https://tab-audio.1155194577.workers.dev/mcp --header "Authorization: Bearer $TAB_AUDIO_API_KEY"</code></pre>
+              <button type="button" id="copy-command" aria-label="Copy command">Copy</button>
+            </div>
+            <p class="lede" style="margin: 0.6rem 0 0; font-size: 0.9rem;">
+              Generate the <code>$TAB_AUDIO_API_KEY</code> from <strong>Account menu → MCP API key</strong> in the editor first.
+            </p>
+          </div>
+        </section>
+
+        <section class="section" id="tokens">
+          <h2>Everything you say becomes tokens you can edit</h2>
+          <p class="lede">
+            Upload your audio and Tab Audio maps it into a discrete token space — the same trick
+            behind modern speech models. From there, editing is no longer splicing waveforms: every
+            word you said is a run of speech tokens you can cut, move, and infill, and the result
+            decodes straight back into a WAV. Token codecs are available in the desktop app; the
+            browser editor edits with Crossfade.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>1 · Map</h3>
+              <p>Choose a codec in the desktop app — Mimi (80&nbsp;ms frames) or SpeechTokenizer (20&nbsp;ms frames), eight codebooks each. Your audio is encoded into a sequence of discrete speech tokens.</p>
+            </div>
+            <div class="card">
+              <h3>2 · Edit in token space</h3>
+              <p>Cut boundaries snap to whole frames, so a cut deletes complete token groups with no half-phonemes. Delete a filler, drop a pause, or remove a retake — all in tokens.</p>
+            </div>
+            <div class="card">
+              <h3>3 · Decode back</h3>
+              <p>The edited token sequence decodes into a fresh WAV you can play and export. The source file is never overwritten, and Crossfade keeps every seam smooth in PCM.</p>
+            </div>
+            <div class="card">
+              <h3>4 · Reshape the delivery</h3>
+              <p>What you said and how you said it live in different token layers. Swapping the acoustic tokens while keeping the word tokens is an active offline experiment in the repository, not an editor control yet.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="example">
+          <h2>One prompt, one WAV</h2>
+          <p class="lede">
+            Here is the whole loop on a 28-second recording: the agent reads the transcript, you
+            ask for a cut in plain words, and the tokens do the rest.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Before edit</h3>
+              <p class="transcript">
+                “Okay <span class="ghost">um</span> so the launch is on Friday
+                <span class="pause">[2.1&nbsp;s pause]</span> and the price is 100 HKD
+                <span class="ghost">um</span> as we said.”
+              </p>
+              <span class="badge">0:27.9 · 2 fillers · 1 long pause</span>
+            </div>
+            <div class="card">
+              <h3>Your prompt</h3>
+              <p class="prompt-quote">"Cut every 'um' and tighten the pauses. Keep the price sentence."</p>
+              <span class="badge">Agent proposes 3 word cuts</span>
+            </div>
+            <div class="card">
+              <h3>After edit</h3>
+              <p class="transcript">
+                “Okay <span class="cut">um</span> so the launch is on Friday
+                <span class="cut pause">[2.1&nbsp;s pause → 0.25&nbsp;s]</span> and the price is 100 HKD
+                <span class="cut">um</span> as we said.”
+              </p>
+              <span class="badge">0:24.1 · 3 cuts applied · new WAV, original untouched</span>
+            </div>
+          </div>
+          <div class="ab" aria-label="Before and after listening comparison">
+            <p class="transcript">
+              “We <span class="cut">must</span> wait <span class="cut">for the moment</span>
+              there is nothing to be done.”
+            </p>
+            <div class="ab-track">
+              <span class="ab-label">Before</span>
+              <audio controls preload="none" src="/before-original.wav"></audio>
+              <span class="badge">0:02.8 · original take</span>
+            </div>
+            <div class="ab-track">
+              <span class="ab-label">After</span>
+              <audio controls preload="none" src="/after-mimi.wav"></audio>
+              <span class="badge">0:02.0 · token-space edit, rendered by Mimi</span>
+            </div>
+            <p class="ab-note">Same take, before and after a token-space edit — play both and hear the seam.</p>
+          </div>
+        </section>
+
+        <section class="section" id="studio">
+          <h2>A media company of one</h2>
+          <p class="lede">
+            A media company is a set of roles: the studio, the audio engineer, the edit desk, the
+            repurposing team. Tab Audio hands every one of those roles to a single person — the
+            pipeline that used to need a team fits in one app with an agent attached.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>The studio</h3>
+              <p>Record into the editor or drop in a raw WAV. The transcript builds itself with word-level IDs and candidate pauses — no booking a session, no waiting on anyone.</p>
+            </div>
+            <div class="card">
+              <h3>The audio engineer</h3>
+              <p>The agent finds the fillers, retakes, and long gaps, and proposes the cuts. You press Tab to approve and hear every join — engineering skill not required, only taste.</p>
+            </div>
+            <div class="card">
+              <h3>The edit desk</h3>
+              <p>Cut, move, and infill speech right in the token space. Every edit is provable, and the master stays pristine.</p>
+            </div>
+            <div class="card">
+              <h3>The repurposing team</h3>
+              <p>The same recording becomes the podcast master, clip-sized segments, and voice editions — each rendered fresh from the untouched source WAV.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="roadmap">
+          <p class="overline">Roadmap</p>
+          <h2>Your voice becomes the video, then the deck</h2>
+          <p class="lede">
+            Every medium you ship starts from the same edited voice track. Next, Tab Audio turns
+            that track into the visuals around it: a pitch video made from your own voice, and the
+            pitch deck to match — one recording, every medium. The agent plans the scenes; Tab
+            Audio renders them against the word timings it already has, so the sync is exact by
+            construction. The approach is written up in the
+            <a href="https://github.com/1155194577/tab-audio/blob/main/docs/voice-to-video.md">voice-to-video RFC</a>.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>1 · The voice track</h3>
+              <p>It starts where it does today: your recording, cut and polished in token space. The transcript, the word timings, and the clean WAV are the source of truth for everything downstream.</p>
+            </div>
+            <div class="card">
+              <h3>2 · The pitch video</h3>
+              <p>From the finished voice track, generate a matching video — scenes and kinetic captions aligned word by word to what you actually said, rendered straight from the edited audio.</p>
+            </div>
+            <div class="card">
+              <h3>3 · The pitch deck</h3>
+              <p>The same recording becomes the deck: each beat of the transcript turns into a slide, with your words and their timings shaping the structure — no design tool required.</p>
+            </div>
+            <div class="card">
+              <h3>One source, every medium</h3>
+              <p>Because audio, video, and deck all derive from one edited voice track, a change upstream — a re-cut line, a new take — flows into every deliverable.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="who">
+          <h2>Tab Audio is a best friend to people who think in words, not waveforms</h2>
+          <p class="lede">
+            You don't want to become an audio engineer — you want the edit to just happen,
+            provably, without breaking the source.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Podcasters and interview editors</h3>
+              <p>Hours of talk, hundreds of “um”s and long pauses. Tab → Tab → Tab or one agent prompt clears them all while the voices stay untouched.</p>
+            </div>
+            <div class="card">
+              <h3>Voice creators and diarists</h3>
+              <p>Recording retakes is fine — cutting them is not. Hear the join every time you accept a cut, and keep the original WAV pristine.</p>
+            </div>
+            <div class="card">
+              <h3>Agent-first developers</h3>
+              <p>You'd rather type “cut every ‘um’” into Claude Code or OpenCode than scrub a timeline. Tab Audio gives your agent the ears and the hands.</p>
+            </div>
+            <div class="card">
+              <h3>Writers, journalists, students</h3>
+              <p>You can edit text, but DAWs intimidate you. Here the transcript <em>is</em> the editing interface — the waveform just follows along.</p>
+            </div>
+            <div class="card">
+              <h3>Teachers and course creators</h3>
+              <p>Turn a knowledge point into a finished short video. Your agent storyboards the lesson — with textbook citations and anything unverified flagged — and Tab Audio renders captioned, narrated packages for Douyin, Bilibili, Xiaohongshu and more, one command.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="reviews">
+          <h2>What editing with an agent feels like</h2>
+          <p class="lede">Illustrative examples of the workflow, not real testimonials.</p>
+          <div class="slider" id="review-slider">
+            <div class="slides" id="review-slides">
+              <figure class="slide">
+                <blockquote>“I cut a 90-minute interview down over coffee. My agent found the fillers, I heard every join, and the original never changed.”</blockquote>
+                <figcaption><strong>May W.</strong> — independent podcast producer</figcaption>
+              </figure>
+              <figure class="slide">
+                <blockquote>“I don't own a DAW and never will. I type ‘cut the retake on paragraph three’ and the WAV comes back done.”</blockquote>
+                <figcaption><strong>Daniel K.</strong> — newsletter writer, records voice editions</figcaption>
+              </figure>
+              <figure class="slide">
+                <blockquote>“The ghost edits sold me. You see exactly what will disappear before you press Tab — nothing surprises you after.”</blockquote>
+                <figcaption><strong>Priya S.</strong> — PhD student, edits lecture recordings</figcaption>
+              </figure>
+              <figure class="slide">
+                <blockquote>“Pointing Claude Code at the MCP endpoint felt like giving it superpowers. Upload, transcript, cuts, rendered file — no timeline ever opened.”</blockquote>
+                <figcaption><strong>Tomás R.</strong> — developer tools engineer</figcaption>
+              </figure>
+            </div>
+            <div class="slider-controls">
+              <button type="button" class="arrow" id="review-prev" aria-label="Previous review">‹</button>
+              <div class="dots" id="review-dots" role="tablist" aria-label="Choose review"></div>
+              <button type="button" class="arrow" id="review-next" aria-label="Next review">›</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="privacy">
+          <h2>Our privacy guarantee: your voice is yours</h2>
+          <p class="lede">
+            Recordings of you are the most personal files you own. Tab Audio is built so that what
+            happens to them stays in your hands — here is exactly where your audio goes, and where
+            it never goes.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Processing stays on your side</h3>
+              <p>In the browser, audio processing runs on your device; on desktop, the native Rust engine runs locally. Nothing needs to leave your machine to play, cut, or export.</p>
+            </div>
+            <div class="card">
+              <h3>Agents get words, not audio</h3>
+              <p>When your agent plans edits, it receives the editing goal and scoped transcript words with timestamps — never your audio. Only the voice service you explicitly upload to touches the sound.</p>
+            </div>
+            <div class="card">
+              <h3>Uploaded audio expires in 7 days</h3>
+              <p>Files sent to the MCP voice service live in a private bucket with a seven-day expiry, and rendered WAVs are downloadable through an expiring link only. After that, they're gone.</p>
+            </div>
+            <div class="card">
+              <h3>The original is never touched</h3>
+              <p>Every edit renders a new WAV; the source file is never overwritten. Export refuses to clobber existing files, and cut words come back with Undo.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="editor">
+          <h2>The editor is Tab, Tab, Tab</h2>
+          <p class="lede">
+            The bundled diary opens in the browser or on desktop with no account, no network, and no
+            model download. Each Tab applies the current suggestion, selects the next one, and plays
+            a one-second pre-roll so you hear the join before moving on.
+          </p>
+          <div class="cards">
+            <div class="card">
+              <h3>Ghost edits</h3>
+              <p>Fillers and retakes show as ghost text in the transcript. Tab applies the cut, Esc skips it, Shift+Tab steps back.</p>
+            </div>
+            <div class="card">
+              <h3>Never lose the original</h3>
+              <p>Playback and export render from the untouched source WAV. Undo restores cut words, and Crossfade keeps every seam smooth.</p>
+            </div>
+            <div class="card">
+              <h3>Works offline</h3>
+              <p>The native Rust audio engine runs locally on desktop; the browser edition keeps audio processing on your device.</p>
+            </div>
+          </div>
+          <div class="actions">
+            <a class="button" href="/app">Open the editor</a>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <div class="footer-grid">
+            <div>
+              <a class="brand" href="/app">Tab Audio</a>
+              <p>
+                A native Rust audio editor for the Tab → Tab → Tab workflow — a one-person media
+                company in a single app. Your audio becomes speech tokens you can cut, move, and
+                infill, and the original WAV never changes.
+                Your voice stays yours: local processing, no agents without your words, uploads gone in seven days.
+              </p>
+            </div>
+            <div>
+              <h3>Product</h3>
+              <ul>
+                <li><a href="/app">Open the editor</a></li>
+                <li><a href="#tokens">Token space</a></li>
+                <li><a href="#roadmap">Voice to video to deck</a></li>
+                <li><a href="#agent">Connect your agent</a></li>
+                <li><a href="#editor">The Tab workflow</a></li>
+              </ul>
+            </div>
+            <div>
+              <h3>Resources</h3>
+              <ul>
+                <li><a href="https://github.com/1155194577/tab-audio">GitHub repository</a></li>
+                <li><a href="https://github.com/1155194577/tab-audio#readme">Documentation</a></li>
+                <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/codec-comparison.md">Codec comparison</a></li>
+                <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/edit-feedback.md">Edit feedback</a></li>
+                <li><a href="https://github.com/1155194577/tab-audio/blob/main/docs/voice-to-video.md">Voice-to-video RFC</a></li>
+              </ul>
+            </div>
+          </div>
+          <div class="footer-bottom">
+            <span>© 2026 Tab Audio. Open source under the repository license.</span>
+            <span>Press <span class="keys">Tab</span> three times to hear it.</span>
+          </div>
+      </footer>
+    </div>
+    <script>
+      const header = document.querySelector("header");
+      function updateHeaderHeight() {
+        document.documentElement.style.setProperty("--header-height", `${header.offsetHeight}px`);
+      }
+      updateHeaderHeight();
+      new ResizeObserver(updateHeaderHeight).observe(header);
+
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window) {
+        document.body.classList.add("anim");
+        const sections = document.querySelectorAll(".section");
+        const reveal = new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add("visible");
+              reveal.unobserve(entry.target);
+            }
+          }
+        }, { threshold: 0.12 });
+        for (const section of sections) reveal.observe(section);
+      }
+      const commands = {
+        claude: 'claude mcp add --transport http tab-audio https://tab-audio.1155194577.workers.dev/mcp --header "Authorization: Bearer $TAB_AUDIO_API_KEY"',
+        opencode: JSON.stringify({
+          "$schema": "https://opencode.ai/config.json",
+          "mcp": {
+            "tab-audio": {
+              "type": "remote",
+              "url": "https://tab-audio.1155194577.workers.dev/mcp",
+              "oauth": false,
+              "headers": { "Authorization": "Bearer {env:TAB_AUDIO_API_KEY}" },
+            },
+          },
+        }, null, 2),
+      };
+      const command = document.getElementById("mcp-command");
+      let client = "claude";
+      for (const button of document.querySelectorAll(".clients button")) {
+        button.addEventListener("click", () => {
+          client = button.dataset.client;
+          for (const other of document.querySelectorAll(".clients button")) {
+            other.setAttribute("aria-pressed", String(other === button));
+          }
+          command.textContent = commands[client];
+        });
+      }
+      const copyButton = document.getElementById("copy-command");
+      let copyFeedback;
+      copyButton.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(commands[client]);
+          copyButton.textContent = "Copied";
+        } catch {
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(command);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          copyButton.textContent = "Selected";
+        }
+        clearTimeout(copyFeedback);
+        copyFeedback = setTimeout(() => { copyButton.textContent = "Copy"; }, 2000);
+      });
+      const prompts = [
+        "Replace the price 100 HKD into 200 HKD in this speech",
+        "Cut every \u201Cum\u201D from this interview, but keep the deliberate pauses",
+        "Cut the retake in the second paragraph",
+        "Tighten the pauses longer than one second, keeping a quarter second each",
+        "Join intro.wav, interview.wav, and outro.wav in that order",
+      ];
+      const typewriter = document.getElementById("typewriter");
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      async function cyclePrompts() {
+        let index = 0;
+        while (true) {
+          const text = prompts[index];
+          for (let end = 1; end <= text.length; end++) {
+            typewriter.textContent = text.slice(0, end);
+            await sleep(42);
+          }
+          await sleep(2400);
+          for (let end = text.length - 1; end >= 0; end--) {
+            typewriter.textContent = text.slice(0, end);
+            await sleep(16);
+          }
+          await sleep(600);
+          index = (index + 1) % prompts.length;
+        }
+      }
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) cyclePrompts();
+      const slides = document.getElementById("review-slides");
+      const slideCount = slides.children.length;
+      const dots = document.getElementById("review-dots");
+      let review = 0;
+      for (let i = 0; i < slideCount; i++) {
+        const dot = document.createElement("button");
+        dot.type = "button";
+        dot.setAttribute("aria-label", `Review ${i + 1} of ${slideCount}`);
+        dot.addEventListener("click", () => showReview(i));
+        dots.append(dot);
+      }
+      function showReview(index) {
+        review = (index + slideCount) % slideCount;
+        slides.style.transform = `translateX(-${review * 100}%)`;
+        for (let i = 0; i < dots.children.length; i++) {
+          dots.children[i].setAttribute("aria-current", String(i === review));
+        }
+      }
+      document.getElementById("review-prev").addEventListener("click", () => showReview(review - 1));
+      document.getElementById("review-next").addEventListener("click", () => showReview(review + 1));
+      showReview(0);
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        let timer = setInterval(() => showReview(review + 1), 6000);
+        const slider = document.getElementById("review-slider");
+        const stop = () => { clearInterval(timer); };
+        const resume = () => { clearInterval(timer); timer = setInterval(() => showReview(review + 1), 6000); };
+        slider.addEventListener("mouseenter", stop);
+        slider.addEventListener("mouseleave", resume);
+        slider.addEventListener("focusin", stop);
+        slider.addEventListener("focusout", resume);
+      }
+    </script>
+  </body>
+</html>

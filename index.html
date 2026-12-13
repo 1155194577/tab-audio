@@ -4,6 +4,9 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark light">
+    <meta name="theme-color" content="#141218">
+    <meta name="description" content="Edit audio by transcript: Tab → Tab → Tab cuts, ghost edits you hear before you keep, and token-space editing. The original WAV never changes.">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <title>Tab Audio</title>
     <link data-trunk rel="rust" data-bin="tab-audio" data-cargo-locked data-wasm-opt="0">
     <link data-trunk rel="css" href="web/generated/app.css">
@@ -15,6 +18,13 @@
     <link data-trunk rel="copy-file" href="node_modules/@echogarden/flite-wasi/flite.wasm">
     <link data-trunk rel="copy-file" href="node_modules/@echogarden/flite-wasi/COPYING" data-target-path="licenses/flite">
     <link data-trunk rel="copy-file" href="node_modules/@bjorn3/browser_wasi_shim/LICENSE-MIT" data-target-path="licenses/browser-wasi-shim">
+    <link data-trunk rel="copy-file" href="web/favicon.svg">
+    <link data-trunk rel="copy-file" href="web/robots.txt">
+    <link data-trunk rel="copy-file" href="web/sitemap.xml">
+    <link data-trunk rel="copy-file" href="docs/screenshots/01-ghost-edit.png">
+    <link data-trunk rel="copy-file" href="docs/audio/before-original.wav">
+    <link data-trunk rel="copy-file" href="docs/audio/after-mimi.wav">
+    <link data-trunk rel="copy-file" href="web/landing.html">
     <script data-trunk type="module" src="web/generated/app.js"></script>
   </head>
   <body>

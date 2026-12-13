@@ -58,6 +58,8 @@ The browser edition opens the bundled diary and supports the same Tab/Esc review
 
 For recordings without a transcript, type what you said and select **Align**. Alignment tries the English wav2vec2 model first. If that fails, a local Flite WebAssembly voice synthesizes each word, and MFCC + DTW matches the synthesized speech to the recording. This fallback needs no external speech service or GPU; its assets must be available locally or downloaded from the app on first use. If neither method succeeds, the editor estimates timing from speech energy and flags it for review.
 
+The deployed site serves the static landing page at the root and at `/landing.html`. The editor lives at `/app` (unmatched paths fall back to the editor). Sign-in returns through the root and continues in the editor; billing returns directly to the editor.
+
 The web interface uses Material UI for React and shares the Rust editor and audio engine with the desktop app. To run it locally, install Node.js 22+ and [Trunk](https://trunkrs.dev/) 0.21.14, then run:
 
 ```sh

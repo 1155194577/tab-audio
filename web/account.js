@@ -37,6 +37,7 @@ function initialize() {
       if (returning) {
         sessionStorage.removeItem(stateKey);
         for (const key of ["code", "state", "error", "error_description", "iss"]) callback.searchParams.delete(key);
+        callback.pathname = "/app";
         history.replaceState(history.state, "", callback);
       }
     }
