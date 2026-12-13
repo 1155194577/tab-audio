@@ -4,6 +4,7 @@ import { callCampusTool, prepareRender, produceEditions } from "../worker/campus
 import worker from "../worker/index.js";
 import { lineCues, trackCues } from "./campus-cues.js";
 import { parseCampusCsv } from "./campus-csv.js";
+import { collectCampusExports, fitNarration } from "./campus-timing.js";
 
 test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
   const { sources } = callCampusTool("campus_search_curriculum", { query: "分数" });
@@ -84,4 +85,19 @@ test("subtitle cues inherit the audit of each sentence in edited narration", () 
     { text: "月球由乳酪構成，", status: "unverified" },
     { text: "海水可以代替墨水。", status: "unverified" },
   ]);
+});
+
+test("long narration drops complete trailing cues without changing the platform runtime", () => {
+  assert.deepEqual(fitNarration([8, 28, 42], 24.8), { count: 2, speed: 36 / 24.8, omitted: 1 });
+  assert.deepEqual(fitNarration([8, 28, 42], 63.8), { count: 3, speed: 78 / 63.8, omitted: 0 });
+});
+
+test("export keeps fitting platforms when another edition cannot encode", async () => {
+  const renders = [{ edition: { name: "Douyin" } }, { edition: { name: "Xiaohongshu" } }, { edition: { name: "Bilibili" } }];
+  const { outputs, warnings } = await collectCampusExports(renders, async ({ edition }) => {
+    if (edition.name === "Xiaohongshu") throw new Error("encoder failed");
+    return { name: edition.name, warnings: [] };
+  }, () => {});
+  assert.deepEqual(outputs.map(output => output.name), ["Douyin", "Bilibili"]);
+  assert.deepEqual(warnings, ["Xiaohongshu: export failed — encoder failed"]);
 });

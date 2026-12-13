@@ -77,6 +77,7 @@ function Studio({ job, onApply }) {
   const [busy, setBusy] = useState(null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
+  const [warnings, setWarnings] = useState([]);
   const [playing, setPlaying] = useState(false);
   const canvas = useRef(null);
   const media = useRef(null);
@@ -85,6 +86,7 @@ function Studio({ job, onApply }) {
 
   useEffect(() => {
     let live = true;
+    setWarnings([]);
     paintCampus(canvas.current, selected, 0, true);
     document.fonts.ready.then(() => { if (live && !stop.current) paintCampus(canvas.current, selected, 0, true); });
     return () => { live = false; stop.current?.(); stop.current = null; media.current = null; };
@@ -106,6 +108,7 @@ function Studio({ job, onApply }) {
 
   async function doWork(label, work) {
     setError("");
+    setWarnings([]);
     stopPlayback();
     setBusy(label);
     setProgress(0);
@@ -115,12 +118,14 @@ function Studio({ job, onApply }) {
 
   const preview = () => doWork("Synthesizing preview", async () => {
     const clip = await getMedia(selected, setProgress);
+    setWarnings(clip.warnings);
     if (!canvas.current) return;
     stop.current = createPreview(clip, canvas.current, stopPlayback);
     setPlaying(true);
   });
   const exportZip = renders => doWork("Encoding MP4 and packaging", async () => {
-    const zip = await exportCampus(renders, getMedia, setProgress);
+    const { zip, warnings } = await exportCampus(renders, getMedia, setProgress);
+    setWarnings(warnings);
     download(zip, `campus-${renders.length === 1 ? renders[0].edition.platform : "all-platforms"}.zip`);
   });
   const audit = () => download(new Blob([JSON.stringify(Object.fromEntries(job.renders.map(({ edition }) =>
@@ -183,6 +188,9 @@ function Studio({ job, onApply }) {
         {busy && <Box role="status"><Typography variant="body2">{busy} · {Math.round(progress * 100)}%</Typography>
           <LinearProgress variant={progress > 0 ? "determinate" : "indeterminate"} value={progress * 100} sx={{ mt: 0.8 }} /></Box>}
         {error && <Alert severity="error">{error}</Alert>}
+        {warnings.length > 0 && <Alert severity="warning">
+          {warnings.map(warning => <div key={warning}>{warning}</div>)}
+        </Alert>}
         <Typography color="text.secondary" variant="caption">MP4, burned-in captions, SRT, cover PNG, post copy and citation audit. Encoding runs on this device.</Typography>
       </Stack>
     </CardContent>

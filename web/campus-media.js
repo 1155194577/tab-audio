@@ -4,6 +4,7 @@ import { strToU8, zipSync } from "fflate";
 import { alignBySpeech, sampleRate } from "./alignment.js";
 import { readPcm16 } from "./alignment-tts.js";
 import { trackCues } from "./campus-cues.js";
+import { collectCampusExports, fitNarration } from "./campus-timing.js";
 import { prepareRender } from "../worker/campus-agents.js";
 
 const palette = {
@@ -53,17 +54,17 @@ export async function buildMedia(input, onProgress = () => {}) {
 
   const voiceBuffer = new Float32Array(edition.seconds * sampleRate);
   const cues = [];
+  const warnings = [];
   const claimStatus = new Map(edition.audit.map(claim => [claim.text, claim.status]));
   for (const [index, track] of tracks.entries()) {
     const lines = trackCues(track.lines, claimStatus);
     const clips = [];
     for (const line of lines) clips.push(await narration(line.text, voice));
-    const speechTime = clips.reduce((sum, clip) => sum + clip.length / sampleRate, 0);
     const room = track.end - track.start - 0.2;
-    const speed = Math.max(1, speechTime / room);
-    if (speed > 2.15) throw new Error(`Narration is too long for “${track.title}”. Shorten the script or use a longer platform edition.`);
+    const { count: kept, speed, omitted } = fitNarration(clips.map(clip => clip.length / sampleRate), room);
+    if (omitted) warnings.push(`${edition.name} / ${track.title}: some narration was omitted to fit the scene. Shorten the script or choose a longer edition to include it.`);
     let cursor = Math.round((track.start + 0.1) * sampleRate);
-    for (const [i, clip] of clips.entries()) {
+    for (const [i, clip] of clips.slice(0, kept).entries()) {
       const count = Math.floor(clip.length / speed);
       if (!count) continue;
       const start = cursor / sampleRate;
@@ -81,7 +82,7 @@ export async function buildMedia(input, onProgress = () => {}) {
     }
     onProgress((index + 1) / tracks.length);
   }
-  return { ...render, audio: mixSoundtrack(voiceBuffer), mouth: mouthEnvelope(voiceBuffer), cues };
+  return { ...render, audio: mixSoundtrack(voiceBuffer), mouth: mouthEnvelope(voiceBuffer), cues, warnings };
 }
 
 function mouthEnvelope(voice) {
@@ -190,7 +191,7 @@ export function paintCampus(canvas, media, t, cover = false) {
     const isRapid = edition.layout === "rapid";
     const isCard = edition.layout === "cards" || (edition.layout === "share" && index === tracks.length - 1);
     const chapter = edition.layout === "chapters";
-    const focus = cue?.text ?? scene.claims[0] ?? scene.visual;
+    const focus = cue?.text ?? scene.visual;
     rounded(ctx, isCard ? edition.color : "#283B51", 54, 423, 612, 279, 36);
     drawText(ctx, scene.title, font, isCard ? "#27303F" : edition.color, 35, 78, 454, 560, 2);
     drawText(ctx, focus, font, isCard ? "#17202C" : "#F8FAFC", 33, 79, 552, 556, 3);
@@ -284,26 +285,27 @@ async function mp4(media, canvas, onProgress) {
 }
 
 export async function exportCampus(renders, getMedia, onProgress = () => {}) {
-  const files = {};
-  const report = {};
-  for (const [index, render] of renders.entries()) {
+  const { outputs, warnings } = await collectCampusExports(renders, async (render, progress) => {
     const media = await getMedia(render);
     const { edition } = media;
     const key = edition.platform;
     const canvas = canvasOf(media);
     paintCampus(canvas, media, 0, true);
     const cover = new Uint8Array(await imageBytes(canvas));
-    const video = await mp4(media, canvas, progress => onProgress((index + progress) / renders.length));
+    const video = await mp4(media, canvas, progress);
     const audit = edition.audit.map(({ text, status, sources }) =>
       `- [${status}] ${text}${sources.map(source => `\n  - ${source.collection} · ${source.title} · ${source.locator}: ${source.url}\n    ${source.excerpt}`).join("")}`).join("\n");
-    files[`${key}/video.mp4`] = [video, { level: 0 }];
-    files[`${key}/cover.png`] = [cover, { level: 0 }];
-    files[`${key}/subtitles.srt`] = strToU8(subtitles(media.cues));
-    files[`${key}/storyboard.json`] = strToU8(JSON.stringify(edition, null, 2));
-    files[`${key}/post.txt`] = strToU8(`${edition.coverCopy}\n\n${edition.tags.map(tag => "#" + tag).join(" ")}\n\n${audit}\n\nBGM: ${media.bgm.name} — ${media.bgm.license}\n`);
-    report[key] = { title: edition.title, claims: edition.audit };
-  }
+    return { key, edition, warnings: media.warnings, files: {
+      [`${key}/video.mp4`]: [video, { level: 0 }],
+      [`${key}/cover.png`]: [cover, { level: 0 }],
+      [`${key}/subtitles.srt`]: strToU8(subtitles(media.cues)),
+      [`${key}/storyboard.json`]: strToU8(JSON.stringify(edition, null, 2)),
+      [`${key}/post.txt`]: strToU8(`${edition.coverCopy}\n\n${edition.tags.map(tag => "#" + tag).join(" ")}\n\n${audit}\n\nBGM: ${media.bgm.name} — ${media.bgm.license}\n`),
+    } };
+  }, onProgress);
+  const files = Object.assign({}, ...outputs.map(output => output.files));
+  const report = Object.fromEntries(outputs.map(({ key, edition }) => [key, { title: edition.title, claims: edition.audit }]));
   files["citation-audit.json"] = strToU8(JSON.stringify(report, null, 2));
-  onProgress(1);
-  return new Blob([zipSync(files)], { type: "application/zip" });
+  if (warnings.length) files["export-warnings.txt"] = strToU8(warnings.join("\n"));
+  return { zip: new Blob([zipSync(files)], { type: "application/zip" }), warnings };
 }
