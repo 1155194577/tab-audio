@@ -793,7 +793,12 @@ mod tests {
     #[test]
     fn aligned_recordings_can_score_detected_and_planned_retakes() {
         let mut ui = UiEditor::from_parts(
-            Audio::mono(vec![0.1; 64_000], 16_000),
+            Audio::mono(
+                (0..64_000)
+                    .map(|sample| if sample < 24_000 { 0.1 } else { 0.2 })
+                    .collect(),
+                16_000,
+            ),
             Vec::new(),
             "Untranscribed".into(),
             false,
@@ -822,6 +827,44 @@ mod tests {
         assert_eq!(detected["takes"], takes);
         assert_eq!(ui.score_audio(0, 0, 0).unwrap().len(), 12_000);
 
+        let mut original = ui.editor.suggestions.clone();
+        let shorter = Cut {
+            start: 0.5,
+            end: 1.25,
+        };
+        let added = ui.editor.apply_review(Ok(agent::Review {
+            codec: Codec::Crossfade,
+            track: None,
+            source: "AI planner",
+            edits: vec![agent::Edit {
+                cut: shorter,
+                reason: "Keep the pause and the second attempt.".into(),
+                warning: Some("seam"),
+            }],
+            note: None,
+        }));
+        assert_eq!(added, vec![0]);
+        assert_eq!(ui.editor.pending_reviews, [0]);
+        let snapshot: serde_json::Value = serde_json::from_str(&ui.snapshot()).unwrap();
+        assert_eq!(snapshot["suggestions"].as_array().unwrap().len(), 1);
+        let merged = &snapshot["suggestions"][0];
+        assert_eq!(merged["kind"], "agent");
+        assert_eq!(merged["cut"], json!(shorter));
+        assert_eq!(merged["takes"], takes);
+        assert_eq!(merged["removedTake"], 1);
+        assert_eq!(merged["warning"], "seam");
+        assert_ne!(merged["joinContext"], detected["joinContext"]);
+        assert_eq!(
+            merged["joinContext"],
+            json!(score_join(&ui.editor.audio, shorter).unwrap().1)
+        );
+        assert_eq!(ui.score_audio(0, 0, 0).unwrap().len(), 12_000);
+        let audio = &ui.editor.audio;
+        let (join, _) = Plan::build(audio, &[shorter], &[])
+            .join_excerpt(audio, audio.at(shorter.start))
+            .unwrap();
+        assert_eq!(ui.score_audio(0, 0, 2).unwrap(), join.mono_at(16_000));
+
         let planned = Cut {
             start: 1.5,
             end: 2.25,
@@ -844,6 +887,17 @@ mod tests {
         assert_eq!(planned["takes"], takes);
         assert_eq!(planned["removedTake"], 2);
         assert_eq!(ui.score_audio(0, 1, 1).unwrap().len(), 12_000);
+
+        ui.editor.session.focus = Some(0);
+        ui.editor.session.decide(Decision::Accepted);
+        let mut reopened = Session::new(original.len());
+        ui.editor
+            .checkpoint()
+            .restore(&mut reopened, &ui.editor.audio, &mut original)
+            .unwrap();
+        assert_eq!(reopened.decisions, [Decision::Accepted]);
+        assert!(reopened.manual.is_empty());
+        assert_eq!(original[0].cut, shorter);
     }
 
     #[test]

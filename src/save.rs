@@ -1,7 +1,7 @@
 use crate::{
     audio::Audio,
     codec::Codec,
-    edit::{Cut, Suggestion, Word},
+    edit::{Cut, Kind, Suggestion, Word},
     infill::Proposal,
     session::{Decision, Session},
 };
@@ -93,7 +93,7 @@ impl Checkpoint {
         &self,
         session: &mut Session,
         audio: &Audio,
-        suggestions: &[Suggestion],
+        suggestions: &mut [Suggestion],
     ) -> Result<Vec<Proposal>, String> {
         if !self
             .manual
@@ -130,6 +130,19 @@ impl Checkpoint {
             };
             if let Some(index) = suggestions.iter().position(same_suggestion) {
                 session.decisions[index] = review.decision;
+            } else if let Some(index) = suggestion
+                .takes
+                .filter(|_| suggestion.kind == Kind::Retake)
+                .and_then(|takes| {
+                    suggestions.iter().position(|candidate| {
+                        candidate.kind == Kind::Retake && candidate.takes == Some(takes)
+                    })
+                })
+            {
+                session.decisions[index] = review.decision;
+                if review.decision != Decision::Skipped {
+                    suggestions[index].cut = suggestion.cut;
+                }
             } else if review.decision == Decision::Accepted {
                 session.manual.push(suggestion.cut);
             }
@@ -382,7 +395,7 @@ mod tests {
             start: 2.0,
             end: 3.0,
         };
-        let suggestions = [
+        let mut suggestions = [
             Suggestion {
                 takes: None,
                 kind: Kind::Filler,
@@ -403,7 +416,7 @@ mod tests {
         let mut reopened = Session::new(1);
         let audio = Audio::demo().unwrap();
         snapshot
-            .restore(&mut reopened, &audio, &suggestions[..1])
+            .restore(&mut reopened, &audio, &mut suggestions[..1])
             .unwrap();
         assert_eq!(reopened.decisions, [Decision::Skipped]);
         assert_eq!(reopened.manual, [cut]);
@@ -441,7 +454,7 @@ mod tests {
             Checkpoint::capture(&session, &suggestions, suggestions.len(), Codec::Crossfade);
         let audio = Audio::demo().unwrap();
         let mut reopened = Session::new(0);
-        snapshot.restore(&mut reopened, &audio, &[]).unwrap();
+        snapshot.restore(&mut reopened, &audio, &mut []).unwrap();
         assert_eq!(reopened.manual, [other_cut, cut]);
         assert!(reopened.decisions.is_empty());
     }

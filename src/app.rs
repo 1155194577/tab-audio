@@ -81,6 +81,8 @@ fn align_restored_typing(proposals: &mut [Proposal], audio: &Audio, words: &[Wor
 struct ReviewedEdit {
     #[cfg(not(target_arch = "wasm32"))]
     codec: Codec,
+    #[cfg(not(target_arch = "wasm32"))]
+    detector_cut: Option<Cut>,
     edit: agent::Edit,
     planner: &'static str,
     proposal_id: u64,
@@ -309,7 +311,7 @@ fn prioritize_agent_reviews(
 #[cfg(not(target_arch = "wasm32"))]
 fn clear_stale_agent_edits(
     codec: Codec,
-    suggestions: &[Suggestion],
+    suggestions: &mut [Suggestion],
     session: &mut Session,
     reviews: &mut BTreeMap<usize, ReviewedEdit>,
     preserve_redo: bool,
@@ -319,12 +321,17 @@ fn clear_stale_agent_edits(
         if review.codec == codec || session.decisions[index] != Decision::Pending {
             return true;
         }
-        let agent_only = suggestions[index].kind == Kind::Agent;
-        if agent_only {
-            session.decisions[index] = Decision::Skipped;
-        }
         stale = true;
-        agent_only && preserve_redo && session.can_redo_decision(index)
+        let changed_cut = review.detector_cut.is_some();
+        let redo = preserve_redo && session.can_redo_decision(index);
+        if suggestions[index].kind == Kind::Agent || (changed_cut && redo) {
+            session.decisions[index] = Decision::Skipped;
+            return redo;
+        }
+        if let Some(cut) = review.detector_cut {
+            suggestions[index].cut = cut;
+        }
+        false
     });
     if let Some(index) = session.focus
         && session.decisions[index] != Decision::Pending
@@ -643,7 +650,7 @@ impl Editor {
         let mut session = Session::new(detector_count);
         let restored = checkpoint.and_then(|checkpoint| match checkpoint {
             Some(checkpoint) => checkpoint
-                .restore(&mut session, &audio, &suggestions)
+                .restore(&mut session, &audio, &mut suggestions)
                 .map(|typing| Some((checkpoint.codec, typing))),
             None => Ok(None),
         });
@@ -1528,7 +1535,7 @@ impl Editor {
     fn clear_stale_agent_reviews(&mut self, preserve_redo: bool) -> bool {
         clear_stale_agent_edits(
             self.effective_codec(),
-            &self.suggestions,
+            &mut self.suggestions,
             &mut self.session,
             &mut self.agent_edits,
             preserve_redo,
@@ -2790,35 +2797,60 @@ impl Editor {
         };
         for edit in review.edits {
             let target = Self::cut_for_track(track, edit.cut);
-            let index = self
-                .suggestions
-                .iter()
-                .enumerate()
-                .find_map(|(i, suggestion)| {
-                    let cut = Self::cut_for_track(track, suggestion.cut);
-                    (self.session.decisions[i] == Decision::Pending
-                        && cut.start == target.start
-                        && cut.end == target.end)
-                        .then_some(i)
-                })
-                .unwrap_or_else(|| {
-                    let i = self.suggestions.len();
-                    let takes = self.suggestions.iter().find_map(|suggestion| {
-                        let [first, second] = suggestion.takes?;
-                        let between = first.end..=second.start;
-                        let matches_attempt = (edit.cut.start == first.start
-                            && between.contains(&edit.cut.end))
-                            || (edit.cut.end == second.end && between.contains(&edit.cut.start));
-                        matches_attempt.then_some([first, second])
-                    });
-                    self.suggestions.push(Suggestion {
-                        takes,
-                        kind: Kind::Agent,
-                        cut: edit.cut,
-                    });
-                    self.session.decisions.push(Decision::Pending);
-                    i
+            let mut takes = None;
+            let mut matching_retake = None;
+            let mut matching_cut = None;
+            for (i, suggestion) in self.suggestions.iter().enumerate() {
+                let pending = self.session.decisions[i] == Decision::Pending;
+                let cut = Self::cut_for_track(track, suggestion.cut);
+                if pending && cut == target {
+                    matching_cut.get_or_insert(i);
+                }
+                if let Some([first, second]) = suggestion.takes {
+                    let between = first.end..=second.start;
+                    let matches_attempt = (edit.cut.start == first.start
+                        && between.contains(&edit.cut.end))
+                        || (edit.cut.end == second.end && between.contains(&edit.cut.start));
+                    if matches_attempt {
+                        takes.get_or_insert([first, second]);
+                        if pending && suggestion.cut.overlaps(edit.cut) {
+                            matching_retake.get_or_insert(i);
+                        }
+                    }
+                }
+            }
+            let index = matching_retake.or(matching_cut).unwrap_or_else(|| {
+                let i = self.suggestions.len();
+                self.suggestions.push(Suggestion {
+                    takes,
+                    kind: Kind::Agent,
+                    cut: edit.cut,
                 });
+                self.session.decisions.push(Decision::Pending);
+                i
+            });
+            let suggestion = &mut self.suggestions[index];
+            #[cfg(not(target_arch = "wasm32"))]
+            let detector_cut = self
+                .agent_edits
+                .get(&index)
+                .and_then(|review| review.detector_cut)
+                .or_else(|| {
+                    (matching_retake.is_some()
+                        && suggestion.kind == Kind::Retake
+                        && suggestion.cut != edit.cut)
+                        .then_some(suggestion.cut)
+                })
+                .filter(|&cut| cut != edit.cut);
+            if matching_retake.is_some() && suggestion.cut != edit.cut {
+                if self.session.can_redo_decision(index) {
+                    self.session.clear_redo();
+                    self.feedback.clear_redo();
+                    self.decision_model.clear_redo();
+                }
+                suggestion.cut = edit.cut;
+            }
+            suggestion.takes = suggestion.takes.or(takes);
             let proposal = self.feedback_edit(
                 edit.cut,
                 Source::Agent,
@@ -2831,6 +2863,8 @@ impl Editor {
                 ReviewedEdit {
                     #[cfg(not(target_arch = "wasm32"))]
                     codec: review.codec,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    detector_cut,
                     edit,
                     planner: review.source,
                     proposal_id,
@@ -5145,7 +5179,7 @@ mod tests {
         let checkpoint: Checkpoint = serde_json::from_str(&json).unwrap();
         let mut reopened = Session::new(0);
         let edits = checkpoint
-            .restore(&mut reopened, &editor.audio, &[])
+            .restore(&mut reopened, &editor.audio, &mut [])
             .unwrap();
         assert_eq!(reopened.typing, [Decision::Accepted; 2]);
         let timeline = Timeline::new(&editor.audio, edits.iter().enumerate()).unwrap();
@@ -5174,7 +5208,7 @@ mod tests {
         let previous_frame = editor.timeline.as_ref().unwrap().inserts[0].frames.start;
         let saved = editor.checkpoint();
         let mut session = Session::new(0);
-        let mut proposals = saved.restore(&mut session, &editor.audio, &[]).unwrap();
+        let mut proposals = saved.restore(&mut session, &editor.audio, &mut []).unwrap();
         editor.words.insert(
             1,
             Word {
@@ -5421,7 +5455,7 @@ mod tests {
             start: 1.0,
             end: 2.0,
         };
-        let suggestions = [
+        let mut suggestions = [
             Suggestion {
                 takes: None,
                 kind: Kind::Agent,
@@ -5446,6 +5480,7 @@ mod tests {
                     i,
                     ReviewedEdit {
                         codec: Codec::Crossfade,
+                        detector_cut: None,
                         planner: "Offline planner",
                         proposal_id: i as u64,
                         edit: agent::Edit {
@@ -5459,7 +5494,7 @@ mod tests {
             .collect();
         assert!(clear_stale_agent_edits(
             Codec::Mimi,
-            &suggestions,
+            &mut suggestions,
             &mut session,
             &mut reviews,
             false,
