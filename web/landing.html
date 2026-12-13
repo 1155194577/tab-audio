@@ -213,6 +213,9 @@
         max-width: 44rem;
       }
       .paste .paste-label {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
         font-size: 0.78rem;
         letter-spacing: 0.08em;
         font-weight: 700;
@@ -220,6 +223,7 @@
         color: var(--muted);
         margin: 0 0 0.6rem;
       }
+      .paste .paste-label svg { width: 1.1rem; height: 1.1rem; flex: none; }
       .paste .clients { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
       .paste .clients button {
         border: 1px solid var(--faint);
@@ -360,7 +364,14 @@
             <p>The agent listens so you don't have to: it finds the fillers, proposes the cuts, and renders the WAV while you do something else. An afternoon of timeline scrubbing becomes one prompt — and review stays a two-minute listen.</p>
           </div>
           <div class="paste">
-            <p class="paste-label">Paste this into your coding agent</p>
+            <p class="paste-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2.5" y="4" width="19" height="16" rx="3.5"/>
+                <path d="m6.5 9 3.5 3-3.5 3"/>
+                <path d="M12.5 15h5"/>
+              </svg>
+              Paste this into your coding agent
+            </p>
             <div class="clients">
               <button type="button" data-client="claude" aria-pressed="true">Claude Code</button>
               <button type="button" data-client="opencode" aria-pressed="false">OpenCode</button>
