@@ -29,5 +29,25 @@
   "queues": {
     "producers": [{ "binding": "VOICE_JOBS", "queue": "tab-audio-voice-jobs" }],
     "consumers": [{ "queue": "tab-audio-voice-jobs", "max_batch_size": 1, "max_retries": 3 }]
+  },
+  "previews": {
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "tab-audio-accounts-preview",
+        "database_id": "71f16447-e9d2-4ffa-a981-1eeddfc400bb"
+      }
+    ],
+    "r2_buckets": [{ "binding": "VOICE", "bucket_name": "tab-audio-voice-preview" }],
+    "ai": { "binding": "AI" },
+    "ratelimits": [
+      { "name": "CAMPUS_PLAN_LIMIT", "namespace_id": "2201", "simple": { "limit": 30, "period": 60 } },
+      { "name": "CAMPUS_TTS_LIMIT", "namespace_id": "2202", "simple": { "limit": 120, "period": 60 } },
+      { "name": "EDIT_LOG_LIMIT", "namespace_id": "2204", "simple": { "limit": 600, "period": 60 } },
+      { "name": "VIDEO_LIMIT", "namespace_id": "2203", "simple": { "limit": 60, "period": 60 } }
+    ],
+    "queues": {
+      "producers": [{ "binding": "VOICE_JOBS", "queue": "tab-audio-voice-jobs-preview" }]
+    }
   }
 }
