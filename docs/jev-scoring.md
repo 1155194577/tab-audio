@@ -16,7 +16,8 @@ suggestion. It never applies a cut or changes how Tab works.
 
 Each excerpt submitted for scoring uses one unit of the same monthly account
 allowance as the planner. **Score takes** can submit up to three excerpts: two
-takes and a cut join. The editor reports when the allowance is exhausted.
+takes and a cut join. If the allowance can't cover all excerpts in the request,
+the editor reports the limit and no units are charged.
 
 Take ratings compare the original audio from the first to the last word of
 each attempt using the same prompt. The detector proposes removing take 1.

@@ -100,12 +100,14 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({ issuer, jwks_uri: `${issuer}/keys` });
     if (String(url) === `${issuer}/keys`) return Response.json({ keys: [jwk] });
-    if (url === "https://scorer.test/score?question=Rate+this+clip") {
-      scoreUsage.push(account.used);
+    if (url.startsWith("https://scorer.test/score")) {
+      const question = new URL(url).searchParams.get("question");
+      scoreUsage.push([account.used, question]);
       assert.equal(options.redirect, "manual");
       assert.equal(options.headers.Authorization, "Bearer scorer-token");
       assert.equal(options.headers["X-Authgear-ID-Token"], undefined);
-      assert.deepEqual([...options.body], [1, 2, 3]);
+      const bytes = options.body instanceof Blob ? new Uint8Array(await options.body.arrayBuffer()) : options.body;
+      assert.deepEqual([...bytes], [1, 2, 3]);
       if (scoreRedirect) return Response.redirect("https://elsewhere.test/score", 307);
       return Response.json(jev);
     }
@@ -131,9 +133,10 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
     DB: { prepare: sql => ({ bind: (...args) => ({
       first: async () => {
         if (sql.startsWith("SELECT")) return { ...account };
-        assert.deepEqual(args, [0, "user", 1000, 50, 1]);
-        if (account.used >= 50) return null;
-        account.used++;
+        assert.deepEqual(args.slice(0, 4), [0, "user", 1000, 50]);
+        const count = args[4];
+        if (account.used + count > 50) return null;
+        account.used += count;
         return { ...account };
       },
     }) }) },
@@ -151,7 +154,7 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
     method: "POST",
     headers: {
       Authorization: "Bearer access-token", "X-Authgear-ID-Token": `${jwt}.${Buffer.from(signature).toString("base64url")}`,
-      "Content-Type": "audio/wav",
+      ...(body instanceof FormData ? {} : { "Content-Type": "audio/wav" }),
     },
     body,
   }), { ...env, JEV_SCORER_URL: "https://scorer.test/score", JEV_SCORER_TOKEN: "scorer-token" });
@@ -183,7 +186,26 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
     ...describeUsage(account, new Date(), false),
     error: "Monthly allowance reached for planning and Jev scoring.",
   });
-  assert.deepEqual(scoreUsage, [47, 48]);
+  assert.deepEqual(scoreUsage, [[47, "Rate this clip"], [48, "Rate this clip"]]);
+
+  scoreRedirect = false;
+  scoreUsage.length = 0;
+  account.used = 48;
+  const batch = new FormData();
+  for (const field of ["take", "take", "join"]) {
+    batch.append(field, new Blob([new Uint8Array([1, 2, 3])], { type: "audio/wav" }), "clip.wav");
+  }
+  assert.equal((await scoreRequest(batch)).status, 429);
+  assert.equal(account.used, 48);
+  assert.deepEqual(scoreUsage, []);
+  account.used = 47;
+  const batchScore = await scoreRequest(batch);
+  assert.equal(batchScore.status, 200);
+  assert.deepEqual(await batchScore.json(), { scores: [jev, jev, jev] });
+  assert.equal(account.used, 50);
+  assert.deepEqual(scoreUsage.slice(0, 2), [[50, "Rate this clip"], [50, "Rate this clip"]]);
+  assert.equal(scoreUsage[2][0], 50);
+  assert.match(scoreUsage[2][1], /natural and continuous/);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {

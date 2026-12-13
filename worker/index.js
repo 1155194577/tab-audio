@@ -25,6 +25,8 @@ const fail = (error, status, headers) => json({ error }, status, headers);
 const maxWebhookBytes = 64 * 1024;
 const maxPlannerBytes = 128 * 1024;
 const maxScoreBytes = 30 * 16_000 * 2 + 4096;
+const maxScoreBatchBytes = 3 * maxScoreBytes + 4096;
+const joinScoreQuestion = "Rate how natural and continuous the audio sounds across the edit from 1 to 5.";
 
 async function readBody(request, maxBytes) {
   if (Number(request.headers.get("Content-Length")) > maxBytes) return null;
@@ -201,7 +203,10 @@ async function scoreAudio(request, env, url) {
   } catch {
     return fail("Jev scoring is not configured.", 503);
   }
-  if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "audio/wav") {
+  const contentType = request.headers.get("Content-Type");
+  const mediaType = contentType?.split(";")[0].trim().toLowerCase();
+  const batch = mediaType === "multipart/form-data";
+  if (!batch && mediaType !== "audio/wav") {
     return fail("Use audio/wav.", 415);
   }
   const question = url.searchParams.get("question");
@@ -214,13 +219,33 @@ async function scoreAudio(request, env, url) {
   } catch {
     return fail("Account service unavailable.", 503);
   }
-  const wav = await readBody(request, maxScoreBytes);
+  const wav = await readBody(request, batch ? maxScoreBatchBytes : maxScoreBytes);
   if (!wav) return fail("WAV exceeds the size limit.", 413);
   if (!wav.length) return fail("Include a mono 16 kHz PCM16 WAV.", 400);
+  let clips = [wav];
+  let joinIndex = -1;
+  if (batch) {
+    let form;
+    try {
+      form = await new Response(wav, { headers: { "Content-Type": contentType } }).formData();
+    } catch {
+      return fail("Invalid Jev scoring batch.", 400);
+    }
+    const takes = form.getAll("take");
+    const joins = form.getAll("join");
+    clips = [...takes, ...joins];
+    if ((takes.length !== 0 && takes.length !== 2) || joins.length > 1 ||
+        !clips.length || [...form.keys()].length !== clips.length ||
+        clips.some(clip => !(clip instanceof Blob) || clip.type !== "audio/wav" || !clip.size)) {
+      return fail("Invalid Jev scoring batch.", 400);
+    }
+    if (clips.some(clip => clip.size > maxScoreBytes)) return fail("WAV exceeds the size limit.", 413);
+    if (joins.length) joinIndex = takes.length;
+  }
   try {
     const now = new Date();
     const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
-    if (!(await increment(env.DB, account, now))) {
+    if (!(await increment(env.DB, account, now, clips.length))) {
       const usage = describeUsage(await getAccount(env.DB, user.sub), now, billingEnabled(env));
       return json({ ...usage, error: "Monthly allowance reached for planning and Jev scoring." }, 429);
     }
@@ -232,6 +257,17 @@ async function scoreAudio(request, env, url) {
   }
   const headers = { "Content-Type": "audio/wav" };
   if (env.JEV_SCORER_TOKEN) headers.Authorization = `Bearer ${env.JEV_SCORER_TOKEN}`;
+  const scores = [];
+  for (const [index, clip] of clips.entries()) {
+    if (index === joinIndex) upstream.searchParams.set("question", joinScoreQuestion);
+    const score = await fetchJevScore(upstream, headers, clip);
+    if (score instanceof Response) return score;
+    scores.push(score);
+  }
+  return json(batch ? { scores } : scores[0]);
+}
+
+async function fetchJevScore(upstream, headers, wav) {
   try {
     const response = await fetch(upstream.href, {
       method: "POST", headers, body: wav, redirect: "manual", signal: AbortSignal.timeout(30_000),
@@ -247,7 +283,7 @@ async function scoreAudio(request, env, url) {
         !Number.isFinite(expected) || !Number.isFinite(rating)) {
       return fail("Invalid Jev score response.", 502);
     }
-    return json({ probs, expected, rating });
+    return { probs, expected, rating };
   } catch {
     return fail("Jev scorer unavailable.", 502);
   }

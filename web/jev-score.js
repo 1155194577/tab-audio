@@ -1,5 +1,3 @@
-const joinQuestion = "Rate how natural and continuous the audio sounds across the edit from 1 to 5.";
-
 export const formatJevRating = rating => rating.toFixed(2);
 
 export function scoreWav(samples) {
@@ -26,23 +24,28 @@ export function scoreWav(samples) {
 }
 
 export async function scoreSuggestion({ engine, request, revision, index, suggestion, signal }) {
-  async function rating(clip, question) {
+  const clips = suggestion.takes ? [0, 1] : [];
+  if (suggestion.joinContext) clips.push(2);
+  const form = new FormData();
+  for (const clip of clips) {
     signal.throwIfAborted();
     const samples = await engine.scoreAudio(revision, index, clip);
+    form.append(clip === 2 ? "join" : "take", new Blob([scoreWav(samples)], { type: "audio/wav" }), "clip.wav");
+  }
+  let ratings = [];
+  if (clips.length) {
     signal.throwIfAborted();
-    const path = question ? `/api/score?${new URLSearchParams({ question })}` : "/api/score";
-    const response = await request(path, {
-      method: "POST", headers: { "Content-Type": "audio/wav" }, body: scoreWav(samples), signal,
-    });
+    const response = await request("/api/score", { method: "POST", body: form, signal });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not score the audio.");
-    if (!Number.isFinite(result.rating) || result.rating < 1 - 1e-5 || result.rating > 5 + 1e-5) {
+    if (!Array.isArray(result.scores) || result.scores.length !== clips.length ||
+        result.scores.some(score => !Number.isFinite(score?.rating) || score.rating < 1 - 1e-5 || score.rating > 5 + 1e-5)) {
       throw new Error("Jev did not return a valid rating.");
     }
-    return Math.max(1, Math.min(5, result.rating));
+    ratings = result.scores.map(({ rating }) => Math.max(1, Math.min(5, rating)));
   }
-  const takes = suggestion.takes ? [await rating(0), await rating(1)] : [];
-  const join = suggestion.joinContext ? await rating(2, joinQuestion) : null;
+  const takes = suggestion.takes ? ratings.slice(0, 2) : [];
+  const join = suggestion.joinContext ? ratings.at(-1) : null;
   const [first, second] = takes;
   const recommended = takes.length && formatJevRating(first) !== formatJevRating(second)
     ? (first > second ? 1 : 2) : null;

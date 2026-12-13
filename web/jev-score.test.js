@@ -28,15 +28,13 @@ test("scores both takes on the same prompt and flags a low-scoring join", async 
       const url = new URL(path, "https://app.test");
       assert.equal(url.pathname, "/api/score");
       assert.equal(request.method, "POST");
-      assert.equal(request.headers["Content-Type"], "audio/wav");
       assert.equal(request.signal, signal);
-      options.push(url.searchParams.get("question"));
-      return Response.json({ rating: [4, 3.5, 2.5][options.length - 1] });
+      options.push([...request.body].map(([field, clip]) => [field, clip.type]));
+      return Response.json({ scores: [4, 3.5, 2.5].map(rating => ({ rating })) });
     },
   });
   assert.deepEqual(clips, [0, 1, 2]);
-  assert.deepEqual(options.slice(0, 2), [null, null]);
-  assert.match(options[2], /natural and continuous/);
+  assert.deepEqual(options, [[["take", "audio/wav"], ["take", "audio/wav"], ["join", "audio/wav"]]]);
   assert.deepEqual(result, { takes: [4, 3.5], join: 2.5, recommended: 1, badCut: true });
 });
 
@@ -46,23 +44,23 @@ test("does not recommend a take when its rating only differs below the displayed
     suggestion: { takes: [{}, {}] },
     signal: new AbortController().signal,
     engine: { async scoreAudio() { return Float32Array.of(0); } },
-    async request() { return Response.json({ rating: ratings.shift() }); },
+    async request() { return Response.json({ scores: ratings.map(rating => ({ rating })) }); },
   });
   assert.deepEqual(result.takes.map(formatJevRating), ["5.00", "5.00"]);
   assert.equal(result.recommended, null);
 });
 
-test("surfaces the monthly allowance error and stops scoring further clips", async () => {
+test("surfaces the monthly allowance error from the batch request", async () => {
   const message = "Monthly allowance reached for planning and Jev scoring.";
-  const clips = [];
+  const requests = [];
   await assert.rejects(scoreSuggestion({
     suggestion: { takes: [{}, {}], joinContext: [{}, {}] },
     signal: new AbortController().signal,
-    engine: { async scoreAudio(_revision, _index, clip) {
-      clips.push(clip);
-      return Float32Array.of(0);
-    } },
-    async request() { return Response.json({ error: message }, { status: 429 }); },
+    engine: { async scoreAudio() { return Float32Array.of(0); } },
+    async request(_path, { body }) {
+      requests.push([...body.keys()]);
+      return Response.json({ error: message }, { status: 429 });
+    },
   }), { message });
-  assert.deepEqual(clips, [0]);
+  assert.deepEqual(requests, [["take", "take", "join"]]);
 });
