@@ -50,8 +50,8 @@ export default {
     const path = url.pathname;
     if (path === "/") {
       const editorParams = ["billing", "code", "state", "error", "error_description", "iss"];
-      const target = editorParams.some(key => url.searchParams.has(key)) ? "/" : "/landing.html";
-      return env.ASSETS.fetch(new URL(target, url.origin));
+      if (editorParams.some(key => url.searchParams.has(key))) return env.ASSETS.fetch(request);
+      return env.ASSETS.fetch(new Request(new URL("/landing.html", url), request));
     }
     if (path === "/mcp" || path.startsWith("/api/voice/download/")) {
       try {
@@ -110,7 +110,7 @@ export default {
         }
       }
 
-      const returnURL = `${url.origin}/`;
+      const returnURL = `${url.origin}/app`;
       if (path === "/api/billing/checkout") {
         const { checkoutURL, portalURL } = await checkout(env, account, user, returnURL);
         if (portalURL) return json({ error: "Manage your subscription in the billing portal", url: portalURL }, 409);

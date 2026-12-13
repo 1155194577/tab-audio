@@ -108,7 +108,10 @@
         outline: 2px solid var(--primary);
         outline-offset: 2px;
       }
-      html { scroll-behavior: smooth; }
+      html {
+        scroll-behavior: smooth;
+        scroll-padding-top: calc(var(--header-height, 0px) + 0.5rem);
+      }
       @media (prefers-reduced-motion: reduce) {
         html { scroll-behavior: auto; }
         .button { transition: none; }
@@ -376,6 +379,7 @@
         header { flex-direction: column; align-items: flex-start; gap: 0.5rem; }
         nav a { margin-left: 0; margin-right: 1rem; }
         .cmd-box { flex-direction: column; }
+        .cmd-box pre { align-self: stretch; }
         .cmd-box button { align-self: flex-end; }
       }
     </style>
@@ -761,6 +765,13 @@
       </footer>
     </div>
     <script>
+      const header = document.querySelector("header");
+      function updateHeaderHeight() {
+        document.documentElement.style.setProperty("--header-height", `${header.offsetHeight}px`);
+      }
+      updateHeaderHeight();
+      new ResizeObserver(updateHeaderHeight).observe(header);
+
       if (!matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window) {
         document.body.classList.add("anim");
         const sections = document.querySelectorAll(".section");
@@ -800,10 +811,21 @@
         });
       }
       const copyButton = document.getElementById("copy-command");
+      let copyFeedback;
       copyButton.addEventListener("click", async () => {
-        await navigator.clipboard.writeText(commands[client]);
-        copyButton.textContent = "Copied";
-        setTimeout(() => { copyButton.textContent = "Copy"; }, 2000);
+        try {
+          await navigator.clipboard.writeText(commands[client]);
+          copyButton.textContent = "Copied";
+        } catch {
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(command);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          copyButton.textContent = "Selected";
+        }
+        clearTimeout(copyFeedback);
+        copyFeedback = setTimeout(() => { copyButton.textContent = "Copy"; }, 2000);
       });
       const prompts = [
         "Replace the price 100 HKD into 200 HKD in this speech",

@@ -42,22 +42,26 @@ test("the root path serves the landing page, except for auth and billing returns
   const seen = [];
   const env = {
     ASSETS: {
-      fetch: async url => {
-        seen.push(String(url));
+      fetch: async request => {
+        seen.push([request.method, request.url, request.headers.get("If-None-Match")]);
         return new Response("asset");
       },
     },
   };
   const response = await worker.fetch(new Request("https://app.test/"), env);
   assert.equal(await response.text(), "asset");
+  await worker.fetch(new Request("https://app.test/", {
+    method: "HEAD", headers: { "If-None-Match": '"landing"' },
+  }), env);
   for (const query of ["?code=a&state=b", "?error=access_denied", "?billing=success"]) {
     await worker.fetch(new Request("https://app.test/" + query), env);
   }
   assert.deepEqual(seen, [
-    "https://app.test/landing.html",
-    "https://app.test/",
-    "https://app.test/",
-    "https://app.test/",
+    ["GET", "https://app.test/landing.html", null],
+    ["HEAD", "https://app.test/landing.html", '"landing"'],
+    ["GET", "https://app.test/?code=a&state=b", null],
+    ["GET", "https://app.test/?error=access_denied", null],
+    ["GET", "https://app.test/?billing=success", null],
   ]);
 });
 
