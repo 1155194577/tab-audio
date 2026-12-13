@@ -136,7 +136,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   }, [logContext, logRequest]);
   const promptFlow = useRef(null);
   const rewriteFlow = useRef(null);
-  const feedbackIndex = useRef(null);
+  const feedbackTarget = useRef(null);
   useEffect(() => {
     if (!engine || desktop) return;
     const onUpload = event => {
@@ -270,7 +270,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   }, [autoRender, commit, needsRender, refresh, session?.source]);
 
   const review = async (index, accept, draftOnly) => {
-    const flow = logContext.plans.get(index) ?? logContext.id;
+    const flow = logContext.plans.get(session.suggestions[index]?.proposalId) ?? logContext.id;
     log("action", { action: "review", index, accept }, flow);
     if (!(await engine.reviewSuggestion(index, accept, draftOnly))) return null;
     await refresh();
@@ -289,7 +289,7 @@ function App({ engine, initial, initialTransport, startupError }) {
     if (!error && logRequest) {
       const suggestions = next.suggestions.flatMap((suggestion, index) => {
         if (suggestion.proposalId == null || suggestion.proposalId === before[index]?.proposalId) return [];
-        logContext.plans.set(index, flow);
+        logContext.plans.set(suggestion.proposalId, flow);
         return [{ index, ...suggestion }];
       });
       logContext.last = flow;
@@ -300,7 +300,7 @@ function App({ engine, initial, initialTransport, startupError }) {
   };
   const openFeedback = async (index) => {
     if (await engine.openFeedback(index)) {
-      feedbackIndex.current = index;
+      feedbackTarget.current = { index, flow: logContext.plans.get(session.suggestions[index]?.proposalId) };
       setFeedback("");
       setFeedbackError(null);
     }
@@ -327,7 +327,9 @@ function App({ engine, initial, initialTransport, startupError }) {
 
   const command = useCallback(async (action) => {
     if (action === "import" || action === "record") pendingSourceLog.current = null;
-    log("action", { action }, logContext.last);
+    if (action !== "apply" && action !== "skip") {
+      log("action", { action }, action === "undo" || action === "redo" ? undefined : logContext.last);
+    }
     if (action === "save") {
       if (session.source !== "idle" || !(await commit())) return;
       if (needsSave) {
@@ -621,7 +623,7 @@ function App({ engine, initial, initialTransport, startupError }) {
       <Dialog open={feedback !== null} onClose={closeFeedback} aria-labelledby="feedback-title" fullWidth maxWidth="sm">
         <Box component="form" onSubmit={async (event) => {
           event.preventDefault();
-          log("input", { action: "suggestion feedback", index: feedbackIndex.current, feedback }, logContext.plans.get(feedbackIndex.current));
+          log("input", { action: "suggestion feedback", index: feedbackTarget.current?.index, feedback }, feedbackTarget.current?.flow);
           const error = await engine.saveFeedback(feedback);
           if (error) setFeedbackError(error);
           else { await closeFeedback(); await refresh(); }
@@ -630,7 +632,7 @@ function App({ engine, initial, initialTransport, startupError }) {
           <DialogContent>
             <TextField autoFocus fullWidth multiline label="Feedback" value={feedback ?? ""}
               onChange={(event) => {
-                log("input", { value: event.target.value, index: feedbackIndex.current }, logContext.plans.get(feedbackIndex.current), "suggestion feedback");
+                log("input", { value: event.target.value, index: feedbackTarget.current?.index }, feedbackTarget.current?.flow, "suggestion feedback");
                 setFeedback(event.target.value);
               }} error={Boolean(feedbackError)} helperText={feedbackError} />
           </DialogContent>
@@ -663,7 +665,10 @@ function App({ engine, initial, initialTransport, startupError }) {
               } : null,
                 () => (scope = monacoActions.current?.planningScope()));
               const next = await refresh();
-              for (const index of indexes) logContext.plans.set(index, flow);
+              for (const index of indexes) {
+                const proposalId = next.suggestions[index]?.proposalId;
+                if (proposalId != null) logContext.plans.set(proposalId, flow);
+              }
               logContext.last = flow;
               log("output", { action: "plan", suggestions: indexes.map(index => ({ index, ...next.suggestions[index] })) }, flow);
               monacoActions.current?.trackPlan(indexes, scope?.span);
