@@ -98,7 +98,7 @@ export async function consumeVoiceJobs(batch, env) {
         // A duplicate delivery may already have failed (and refunded) this job; the saved
         // transcript still wins, so re-charge that refund and publish it.
         await env.DB.batch([
-          env.DB.prepare("UPDATE accounts SET used = used + 1 WHERE (subject, cycle) = (SELECT b.subject, b.cycle FROM voice_audio v JOIN voice_batches b ON b.id = v.batch_id WHERE v.id = ? AND v.status = 'failed' AND v.refunded = 1)")
+          env.DB.prepare("UPDATE accounts SET used = used + 1 WHERE (subject, cycle) = (SELECT b.subject, COALESCE(b.cycle, a.cycle) FROM voice_audio v JOIN voice_batches b ON b.id = v.batch_id JOIN accounts a ON a.subject = b.subject WHERE v.id = ? AND v.status = 'failed' AND v.refunded = 1)")
             .bind(id),
           env.DB.prepare("UPDATE voice_audio SET status = 'ready', refunded = 0 WHERE id = ? AND status IN ('processing', 'failed')").bind(id),
         ]);
