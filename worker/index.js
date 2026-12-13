@@ -222,7 +222,7 @@ async function scoreAudio(request, env, url) {
   if (env.JEV_SCORER_TOKEN) headers.Authorization = `Bearer ${env.JEV_SCORER_TOKEN}`;
   try {
     const response = await fetch(upstream.href, {
-      method: "POST", headers, body: wav, redirect: "error", signal: AbortSignal.timeout(30_000),
+      method: "POST", headers, body: wav, redirect: "manual", signal: AbortSignal.timeout(30_000),
     });
     if (response.status === 422) return fail("Jev rejected the audio or score options.", 422);
     if (!response.ok) return fail("Jev scorer unavailable.", 502);

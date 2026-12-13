@@ -95,13 +95,16 @@ test("AI planner authenticates, reserves quota before inference, and only return
   const jwt = `${encode({ alg: "RS256", kid: jwk.kid })}.${encode({ iss: issuer, aud: clientID, sub: "user", iat: now, exp: now + 60 })}`;
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, Buffer.from(jwt));
   const jev = { probs: [0, 0, 0.25, 0.75, 0], expected: 2.75, rating: 3.75 };
+  let scoreRedirect = false;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({ issuer, jwks_uri: `${issuer}/keys` });
     if (String(url) === `${issuer}/keys`) return Response.json({ keys: [jwk] });
     if (url === "https://scorer.test/score?question=Rate+this+clip") {
+      assert.equal(options.redirect, "manual");
       assert.equal(options.headers.Authorization, "Bearer scorer-token");
       assert.equal(options.headers["X-Authgear-ID-Token"], undefined);
       assert.deepEqual([...options.body], [1, 2, 3]);
+      if (scoreRedirect) return Response.redirect("https://elsewhere.test/score", 307);
       return Response.json(jev);
     }
     assert.equal(url, `${issuer}/oauth2/userinfo`);
@@ -142,7 +145,7 @@ test("AI planner authenticates, reserves quota before inference, and only return
   assert.equal((await request({ ...input, words: [] })).status, 400);
   assert.equal((await request(input, 128 * 1024)).status, 413);
   assert.equal(account.used, 48);
-  const score = await worker.fetch(new Request("https://app.test/api/score?question=Rate+this+clip", {
+  const scoreRequest = () => worker.fetch(new Request("https://app.test/api/score?question=Rate+this+clip", {
     method: "POST",
     headers: {
       Authorization: "Bearer access-token", "X-Authgear-ID-Token": `${jwt}.${Buffer.from(signature).toString("base64url")}`,
@@ -150,9 +153,15 @@ test("AI planner authenticates, reserves quota before inference, and only return
     },
     body: new Uint8Array([1, 2, 3]),
   }), { JEV_SCORER_URL: "https://scorer.test/score", JEV_SCORER_TOKEN: "scorer-token" });
+  const score = await scoreRequest();
   assert.equal(score.status, 200);
   assert.equal(score.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await score.json(), jev);
+  scoreRedirect = true;
+  const redirected = await scoreRequest();
+  assert.equal(redirected.status, 502);
+  assert.equal(redirected.headers.get("Location"), null);
+  assert.deepEqual(await redirected.json(), { error: "Jev scorer unavailable." });
   const success = await request(input, 64 * 1024);
   assert.equal(success.status, 200);
   assert.deepEqual(await success.json(), { edits: [edit], usage: describeUsage(account, new Date(), false) });
