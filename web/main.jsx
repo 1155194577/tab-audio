@@ -18,6 +18,7 @@ import { confirmAccountNavigation } from "./account-navigation.js";
 import { planSuggestion } from "./agent-plan.js";
 import { Alignment } from "./alignment.jsx";
 import { Suggestions, Transport } from "./editor.jsx";
+import ClickSpark from "./react-bits/ClickSpark.jsx";
 import { createTauriEngine, createWasmEngine, isTauri } from "./engine.js";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
 import { RecordingFeedback } from "./recording-feedback.jsx";
@@ -618,33 +619,40 @@ function App({ engine, initial, initialTransport, startupError }) {
 }
 
 const root = createRoot(document.getElementById("tab-audio"));
+// React Bits ClickSpark paints a short burst on every click; it is purely
+// decorative, so it wraps whichever screen the app renders.
+const show = element => root.render(
+  <ClickSpark sparkColor="#8b5cf6" sparkCount={10} sparkRadius={26} duration={500}>
+    {element}
+  </ClickSpark>
+);
 const start = async (engine) => {
   try {
     const initial = await openDocument(engine);
     const initialTransport = await engine.transport();
-    root.render(<App key="editor" engine={engine} initial={initial} initialTransport={initialTransport} />);
+    show(<App key="editor" engine={engine} initial={initial} initialTransport={initialTransport} />);
   } catch (error) {
-    root.render(<App key="error" startupError={String(error)} />);
+    show(<App key="error" startupError={String(error)} />);
   }
 };
 
 if (isTauri()) {
-  root.render(<App key="loading" />);
+  show(<App key="loading" />);
   void start(createTauriEngine(window.__TAURI_INTERNALS__.invoke));
 } else if (window.wasmBindings) {
-  root.render(<App key="loading" />);
+  show(<App key="loading" />);
   try {
     void start(createWasmEngine(new window.wasmBindings.BrowserEditor()));
   } catch (error) {
-    root.render(<App key="error" startupError={String(error)} />);
+    show(<App key="error" startupError={String(error)} />);
   }
 } else {
-  root.render(<App key="loading" />);
+  show(<App key="loading" />);
   window.addEventListener("TrunkApplicationStarted", () => {
     try {
       void start(createWasmEngine(new window.wasmBindings.BrowserEditor()));
     } catch (error) {
-      root.render(<App key="error" startupError={String(error)} />);
+      show(<App key="error" startupError={String(error)} />);
     }
   }, { once: true });
 }
