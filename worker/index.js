@@ -207,14 +207,26 @@ async function scoreAudio(request, env, url) {
   const question = url.searchParams.get("question");
   const scale = url.searchParams.get("scale");
   if (question?.length > 300 || scale?.length > 120) return fail("Score options are too long.", 400);
+  let user;
   try {
-    if (!(await authenticate(request))) return fail("Sign in to score audio.", 401);
+    user = await authenticate(request);
+    if (!user) return fail("Sign in to score audio.", 401);
   } catch {
     return fail("Account service unavailable.", 503);
   }
   const wav = await readBody(request, maxScoreBytes);
   if (!wav) return fail("WAV exceeds the size limit.", 413);
   if (!wav.length) return fail("Include a mono 16 kHz PCM16 WAV.", 400);
+  try {
+    const now = new Date();
+    const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
+    if (!(await increment(env.DB, account, now))) {
+      const usage = describeUsage(await getAccount(env.DB, user.sub), now, billingEnabled(env));
+      return json({ ...usage, error: "Monthly allowance reached for planning and Jev scoring." }, 429);
+    }
+  } catch {
+    return fail("Account service unavailable.", 503);
+  }
   for (const [key, value] of [["question", question], ["scale", scale]]) {
     if (value !== null) upstream.searchParams.set(key, value);
   }

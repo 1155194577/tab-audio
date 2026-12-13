@@ -51,3 +51,18 @@ test("does not recommend a take when its rating only differs below the displayed
   assert.deepEqual(result.takes.map(formatJevRating), ["5.00", "5.00"]);
   assert.equal(result.recommended, null);
 });
+
+test("surfaces the monthly allowance error and stops scoring further clips", async () => {
+  const message = "Monthly allowance reached for planning and Jev scoring.";
+  const clips = [];
+  await assert.rejects(scoreSuggestion({
+    suggestion: { takes: [{}, {}], joinContext: [{}, {}] },
+    signal: new AbortController().signal,
+    engine: { async scoreAudio(_revision, _index, clip) {
+      clips.push(clip);
+      return Float32Array.of(0);
+    } },
+    async request() { return Response.json({ error: message }, { status: 429 }); },
+  }), { message });
+  assert.deepEqual(clips, [0]);
+});

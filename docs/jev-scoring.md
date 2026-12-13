@@ -14,6 +14,10 @@ suggestion. It never applies a cut or changes how Tab works.
    sides. Nothing is sent until you click. The Worker sends only the excerpts,
    not the whole recording or the user's account credentials.
 
+Each excerpt submitted for scoring uses one unit of the same monthly account
+allowance as the planner. **Score takes** can submit up to three excerpts: two
+takes and a cut join. The editor reports when the allowance is exhausted.
+
 Take ratings compare the original audio from the first to the last word of
 each attempt using the same prompt. The detector proposes removing take 1.
 Planner suggestions can also score both takes when a cut matches one of the

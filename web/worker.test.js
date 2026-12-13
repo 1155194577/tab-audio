@@ -85,7 +85,7 @@ test("account and billing routes reject unauthenticated requests; unconfigured w
   assert.deepEqual(await result.json(), { error: "Billing not configured" });
 });
 
-test("AI planner authenticates, reserves quota before inference, and only returns scoped cuts", async t => {
+test("AI planner and Jev scorer share monthly quota, and the planner only returns scoped cuts", async t => {
   const { privateKey, publicKey } = await crypto.subtle.generateKey({
     name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256",
   }, true, ["sign", "verify"]);
@@ -96,10 +96,12 @@ test("AI planner authenticates, reserves quota before inference, and only return
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, Buffer.from(jwt));
   const jev = { probs: [0, 0, 0.25, 0.75, 0], expected: 2.75, rating: 3.75 };
   let scoreRedirect = false;
+  const scoreUsage = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({ issuer, jwks_uri: `${issuer}/keys` });
     if (String(url) === `${issuer}/keys`) return Response.json({ keys: [jwk] });
     if (url === "https://scorer.test/score?question=Rate+this+clip") {
+      scoreUsage.push(account.used);
       assert.equal(options.redirect, "manual");
       assert.equal(options.headers.Authorization, "Bearer scorer-token");
       assert.equal(options.headers["X-Authgear-ID-Token"], undefined);
@@ -117,7 +119,7 @@ test("AI planner authenticates, reserves quota before inference, and only return
   const edit = { first_word: 12, last_word: 12, reason: "Filler" };
   let output = JSON.stringify({ edits: [edit] });
   let calls = 0;
-  const account = { subject: "user", created_at: new Date().toISOString(), cycle: 0, used: 48, plan: "Free" };
+  const account = { subject: "user", created_at: new Date().toISOString(), cycle: 0, used: 46, plan: "Free" };
   const env = {
     AI: { run: async (model, options) => {
       assert.equal(model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
@@ -144,15 +146,17 @@ test("AI planner authenticates, reserves quota before inference, and only return
 
   assert.equal((await request({ ...input, words: [] })).status, 400);
   assert.equal((await request(input, 128 * 1024)).status, 413);
-  assert.equal(account.used, 48);
-  const scoreRequest = () => worker.fetch(new Request("https://app.test/api/score?question=Rate+this+clip", {
+  assert.equal(account.used, 46);
+  const scoreRequest = (body = new Uint8Array([1, 2, 3])) => worker.fetch(new Request("https://app.test/api/score?question=Rate+this+clip", {
     method: "POST",
     headers: {
       Authorization: "Bearer access-token", "X-Authgear-ID-Token": `${jwt}.${Buffer.from(signature).toString("base64url")}`,
       "Content-Type": "audio/wav",
     },
-    body: new Uint8Array([1, 2, 3]),
-  }), { JEV_SCORER_URL: "https://scorer.test/score", JEV_SCORER_TOKEN: "scorer-token" });
+    body,
+  }), { ...env, JEV_SCORER_URL: "https://scorer.test/score", JEV_SCORER_TOKEN: "scorer-token" });
+  assert.equal((await scoreRequest(new Uint8Array())).status, 400);
+  assert.equal(account.used, 46);
   const score = await scoreRequest();
   assert.equal(score.status, 200);
   assert.equal(score.headers.get("Cache-Control"), "no-store");
@@ -173,6 +177,13 @@ test("AI planner authenticates, reserves quota before inference, and only return
   assert.equal(limited.status, 429);
   assert.equal((await limited.json()).used, 50);
   assert.equal(calls, 2);
+  const scoreLimited = await scoreRequest();
+  assert.equal(scoreLimited.status, 429);
+  assert.deepEqual(await scoreLimited.json(), {
+    ...describeUsage(account, new Date(), false),
+    error: "Monthly allowance reached for planning and Jev scoring.",
+  });
+  assert.deepEqual(scoreUsage, [47, 48]);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {
