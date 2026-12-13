@@ -27,7 +27,7 @@ export async function generateCampusDraft(args, ai) {
         max_tokens: 480,
       });
       const output = typeof result?.response === "string" ? JSON.parse(result.response) : result?.response;
-      const title = typeof output?.title === "string" && /\p{Script=Han}/u.test(output.title)
+      const title = typeof output?.title === "string" && /\p{Script=Han}/u.test(output.title) && !/[a-z]{2,}/iu.test(output.title)
         ? Array.from(output.title.trim()).slice(0, 30).join("") : draft.title;
       if (!Array.isArray(output?.claims) || output.claims.some(claim => typeof claim !== "string")) throw new Error("Invalid Campus draft");
       const claims = [...new Set(output.claims.flatMap(splitClaims))].filter(claim => claim.length <= 160 && /\p{Script=Han}/u.test(claim)).slice(0, 8);

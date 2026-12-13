@@ -12,9 +12,10 @@ test("Workers AI writes the draft in the requested script but cannot supply cita
       assert.match(model, /llama/);
       assert.ok(request.messages[0].content.includes(script));
       assert.ok(JSON.parse(request.messages[1].content).passages.includes(passage));
-      return { response: { title: input, claims: [passage, unsupported], audit: [{ status: "verified" }] } };
+      return { response: { title: `What is ${input}?`, claims: [passage, unsupported], audit: [{ status: "verified" }] } };
     } });
     assert.equal(draft.generation, "workers-ai");
+    assert.equal(draft.title, input);
     assert.deepEqual(draft.audit.map(({ text, status }) => [text, status]), [[passage, "verified"], [unsupported, "unverified"]]);
   }
 });
