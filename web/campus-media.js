@@ -4,7 +4,7 @@ import { strToU8, zipSync } from "fflate";
 import { alignBySpeech, sampleRate } from "./alignment.js";
 import { readPcm16 } from "./alignment-tts.js";
 import { trackCues } from "./campus-cues.js";
-import { collectCampusExports, fitEditionNarration } from "./campus-timing.js";
+import { campusAudioSampleCount, campusFrameCount, collectCampusExports, fitEditionNarration } from "./campus-timing.js";
 import { prepareRender } from "../worker/campus-agents.js";
 import { isTemplateNarration } from "../worker/campus-script.js";
 
@@ -285,10 +285,10 @@ async function mp4(media, canvas, onProgress) {
   const sound = new AudioBufferSource({ codec: "aac", bitrate: 64_000 });
   output.addVideoTrack(picture, { frameRate: media.fps });
   output.addAudioTrack(sound);
-  const audio = new AudioBuffer({ length: media.audio.length, sampleRate, numberOfChannels: 1 });
+  const audio = new AudioBuffer({ length: campusAudioSampleCount(media.audio.length, sampleRate), sampleRate, numberOfChannels: 1 });
   audio.copyToChannel(media.audio, 0);
   await output.start();
-  const frameCount = media.fps * media.edition.seconds;
+  const frameCount = campusFrameCount(media.edition.seconds, media.fps);
   try {
     await Promise.all([
       sound.add(audio),

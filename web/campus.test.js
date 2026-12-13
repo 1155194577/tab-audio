@@ -4,7 +4,7 @@ import { callCampusTool, prepareRender, produceEditions } from "../worker/campus
 import worker from "../worker/index.js";
 import { lineCues, trackCues } from "./campus-cues.js";
 import { parseCampusCsv } from "./campus-csv.js";
-import { collectCampusExports, fitEditionNarration, fitNarration } from "./campus-timing.js";
+import { campusAudioSampleCount, campusFrameCount, collectCampusExports, fitEditionNarration, fitNarration } from "./campus-timing.js";
 
 test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
   const { sources } = callCampusTool("campus_search_curriculum", { query: "分数" });
@@ -120,4 +120,16 @@ test("Bilibili reclaims chapter slack before rejecting lesson narration over the
   assert.equal(fits[1].seconds, 117);
   assert.deepEqual(fits.flatMap(fit => fit.clips), scenes.flatMap(scene => scene.clips));
   assert.throws(() => fitEditionNarration([{ seconds: 64, clips: [{ duration: 400 }] }]), /cannot fit/);
+});
+
+test("fractional chapters and AAC packet padding cannot push an export over 180 seconds", () => {
+  const scenes = [15, 64, 17, 22, 17].map((seconds, index) => ({
+    seconds, clips: [{ duration: index === 1 ? 269 : 5 + 533 / 47 + index / 9, template: index !== 1 }],
+  }));
+  const seconds = fitEditionNarration(scenes).reduce((sum, fit) => sum + fit.seconds, 0);
+  assert.equal(Math.ceil(seconds * 24), 4321);
+  assert.equal(campusFrameCount(seconds, 24), 4320);
+  const samples = campusAudioSampleCount(180 * 16000, 16000);
+  assert.equal(samples, 2812 * 1024);
+  assert.ok(Math.ceil(samples / 1024) * 1024 / 16000 <= 180);
 });
