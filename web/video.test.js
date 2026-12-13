@@ -6,7 +6,7 @@ import { strFromU8, unzipSync } from "fflate";
 import worker from "../worker/index.js";
 import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "../worker/video-draft.js";
 import { readWav } from "../worker/voice-wav.js";
-import { isVideoReviewSelected, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
+import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
 import { videoPptx, videoSrt, videoTimeline } from "./video-media.js";
 
 const words = [
@@ -28,6 +28,12 @@ test("resume orders the selected recordings by their pending batch slots", () =>
   const a = { name: "a.wav" }, b = { name: "b.wav" };
   assert.deepEqual(orderVideoResumeFiles([b, a], [a.name, b.name]), [a, b]);
   assert.deepEqual(orderVideoResumeFiles([b], [a.name, b.name]), [undefined]);
+});
+
+test("a new batch needs at least one nonempty recording within the size limit", () => {
+  const invalid = [{ size: 0 }, { size: maxOriginalBytes + 1 }];
+  assert.equal(invalid.some(hasVideoUploadSize), false);
+  assert.equal([...invalid, { size: maxOriginalBytes }].some(hasVideoUploadSize), true);
 });
 
 test("timed cues fit and template slides refer to real word ranges", async () => {

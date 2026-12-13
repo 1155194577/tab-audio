@@ -5,6 +5,8 @@ export const maxOriginalBytes = 12 * 1024 * 1024;
 export const videoUploadChunk = 2;
 export const maxVideoSeconds = 120;
 
+export const hasVideoUploadSize = file => file.size > 0 && file.size <= maxOriginalBytes;
+
 export const isVideoReviewSelected = (selection, id, index) => selection.id === id && selection.index === index;
 
 function token() {
@@ -80,7 +82,7 @@ export async function prepareVideoChunk(offset, files, decode = decodeVideoAudio
   const rejected = [];
   for (const [index, file] of files.entries()) {
     try {
-      if (!file.size || file.size > maxOriginalBytes) throw new Error("Use a nonempty recording no larger than 12 MiB.");
+      if (!hasVideoUploadSize(file)) throw new Error("Use a nonempty recording no larger than 12 MiB.");
       const audio = await decode(file, 16_000, 1);
       const wave = pcmWave(audio.getChannelData(0));
       form.append("original", file, "audio.bin");

@@ -7,7 +7,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { editorTheme } from "./theme.js";
-import { isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
+import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 
 const theme = editorTheme("light");
@@ -248,6 +248,10 @@ function Studio() {
     setError("");
     if (files.length > maxVideoFiles || files.some(file => file.name.length > 150)) {
       setError("Choose up to 20 recordings with names up to 150 characters.");
+      return;
+    }
+    if (!resume && !files.some(hasVideoUploadSize)) {
+      setError("Choose at least one nonempty recording no larger than 12 MiB.");
       return;
     }
     if (resume) {
