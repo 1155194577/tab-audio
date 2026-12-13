@@ -22,7 +22,7 @@ async function elevenLabsSpeech(apiKey, text) {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "audio/mpeg", "xi-api-key": apiKey },
     body: JSON.stringify({ text, model_id: elevenLabsModel }),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok || response.headers.get("Content-Type")?.split(";")[0].trim() !== "audio/mpeg" || !response.body) {

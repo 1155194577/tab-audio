@@ -59,6 +59,7 @@ test("ElevenLabs streams approved Mandarin MP3 and hides upstream error details"
     assert.equal(new URL(url).origin, "https://api.elevenlabs.io");
     assert.match(new URL(url).pathname, /^\/v1\/text-to-speech\/[A-Za-z0-9]+$/);
     assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "manual");
     assert.equal(init.headers["xi-api-key"], "test-key");
     assert.deepEqual(JSON.parse(init.body), { text: "等值分數。", model_id: "eleven_multilingual_v2" });
     return upstreamStatus === 200
