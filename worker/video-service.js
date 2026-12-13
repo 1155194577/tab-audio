@@ -56,31 +56,45 @@ async function uploadChunk(request, env, subject, key, object, project, prefix, 
   let form;
   try { form = await new Response(raw, { headers: { "Content-Type": contentType } }).formData(); }
   catch { return fail("Invalid upload form.", 400); }
-  const start = project.files.findIndex(file => !file.audioId);
+  const start = project.files.findIndex(file => !file.audioId && !file.error);
   const offset = form.get("offset");
   const originals = form.getAll("original");
   const waves = form.getAll("wave");
   if (start < 0 || offset !== String(start)) return conflict();
-  if (!originals.length || originals.length > videoUploadChunk || originals.length !== waves.length ||
-      start + originals.length > project.files.length || originals.some(file => !(file instanceof Blob) || !file.size || file.size > maxOriginalBytes) ||
+  let rejected;
+  try { rejected = JSON.parse(form.get("rejected") ?? "[]"); }
+  catch { return fail("Invalid rejected recordings.", 400); }
+  if (!Array.isArray(rejected) || rejected.length > videoUploadChunk) return fail("Invalid rejected recordings.", 400);
+  const count = originals.length + rejected.length;
+  const errors = new Map();
+  for (const item of rejected) {
+    if (!Number.isInteger(item?.index) || item.index < 0 || item.index >= count || errors.has(item.index) ||
+        typeof item.message !== "string" || !item.message.trim() || item.message.length > 200) return fail("Invalid rejected recordings.", 400);
+    errors.set(item.index, item.message);
+  }
+  if (!count || count > videoUploadChunk || originals.length !== waves.length ||
+      start + count > project.files.length || originals.some(file => !(file instanceof Blob) || !file.size || file.size > maxOriginalBytes) ||
       waves.some(file => !(file instanceof Blob) || file.size < 44 || file.size > 44 + maxSeconds * 32_000)) {
     return fail("Send up to two original files (12 MiB each) and matching 16 kHz mono WAVs (120 seconds each).", 400);
   }
   if (project.uploading > Date.now() - 300_000) return conflict();
   const reserved = await writeJson(env.VOICE, key, { ...project, uploading: Date.now() }, object);
   if (!reserved) return conflict();
-  const originalKeys = originals.map((_, i) => `${prefix}/original/${start + i}`);
+  const indexes = Array.from({ length: count }, (_, i) => i).filter(i => !errors.has(i)).map(i => start + i);
   try {
-    const files = await Promise.all(waves.map(async (wave, i) => ({ name: project.files[start + i].name, buffer: await wave.arrayBuffer() })));
-    for (const { buffer } of files) {
-      const { channels, rate } = readWav(buffer);
-      if (channels !== 1 || rate !== 16_000) throw new VoiceError("Use 16 kHz mono WAVs for transcription.");
+    if (indexes.length) {
+      const files = await Promise.all(waves.map(async (wave, i) => ({ name: project.files[indexes[i]].name, buffer: await wave.arrayBuffer() })));
+      for (const { buffer } of files) {
+        const { channels, rate } = readWav(buffer);
+        if (channels !== 1 || rate !== 16_000) throw new VoiceError("Use 16 kHz mono WAVs for transcription.");
+      }
+      const account = await getAccount(env.DB, subject) ?? await ensureAccount(env.DB, subject, new Date());
+      await Promise.all(originals.map((file, i) => env.VOICE.put(`${prefix}/original/${indexes[i]}`, file, { httpMetadata: { contentType: "application/octet-stream" } })));
+      const batch = await uploadVoiceFiles(env, account, files);
+      for (const [i, audio] of batch.audio.entries()) project.files[indexes[i]].audioId = audio.audio_id;
+      project.jobs.push(batch.job_id);
     }
-    const account = await getAccount(env.DB, subject) ?? await ensureAccount(env.DB, subject, new Date());
-    await Promise.all(originals.map((file, i) => env.VOICE.put(originalKeys[i], file, { httpMetadata: { contentType: "application/octet-stream" } })));
-    const batch = await uploadVoiceFiles(env, account, files);
-    for (const [i, audio] of batch.audio.entries()) project.files[start + i].audioId = audio.audio_id;
-    project.jobs.push(batch.job_id);
+    for (const [index, message] of errors) project.files[start + index].error = message;
     delete project.uploading;
     if (!await writeJson(env.VOICE, key, project, reserved)) return conflict();
   } catch (error) {
@@ -95,6 +109,7 @@ async function getProject(env, subject, project, prefix) {
   const batches = await Promise.all(project.jobs.map(job_id => callVoiceTool(env, { subject }, "", "get_job_status", { job_id })));
   const byId = new Map(batches.flatMap(batch => batch.audio.map(file => [file.audio_id, file])));
   const files = await Promise.all(project.files.map(async (file, i) => {
+    if (file.error) return { name: file.name, status: "rejected", error: file.error };
     const audio = byId.get(file.audioId);
     const state = audio?.status === "ready" ? await env.VOICE.get(`${prefix}/draft/${i}.json`) : null;
     const draft = await state?.json();

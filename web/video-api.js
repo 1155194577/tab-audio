@@ -66,15 +66,34 @@ export function pcmWave(samples, sampleRate = 16_000) {
   return new Blob([bytes], { type: "audio/wav" });
 }
 
-export async function uploadVideoChunk(id, offset, files) {
+export function orderVideoResumeFiles(files, names) {
+  const remaining = [...files];
+  return names.slice(0, files.length).map(name => {
+    const index = remaining.findIndex(file => file.name === name);
+    return index === -1 ? undefined : remaining.splice(index, 1)[0];
+  });
+}
+
+export async function prepareVideoChunk(offset, files, decode = decodeVideoAudio) {
   const form = new FormData();
   form.append("offset", String(offset));
-  for (const file of files) {
-    let audio;
-    try { audio = await decodeVideoAudio(file, 16_000, 1); }
-    catch (error) { throw new Error(`${file.name}: ${error.name === "EncodingError" ? "This browser cannot decode the file." : error.message}`); }
-    form.append("original", file, "audio.bin");
-    form.append("wave", pcmWave(audio.getChannelData(0)), "asr.wav");
+  const rejected = [];
+  for (const [index, file] of files.entries()) {
+    try {
+      if (!file.size || file.size > maxOriginalBytes) throw new Error("Use a nonempty recording no larger than 12 MiB.");
+      const audio = await decode(file, 16_000, 1);
+      const wave = pcmWave(audio.getChannelData(0));
+      form.append("original", file, "audio.bin");
+      form.append("wave", wave, "asr.wav");
+    } catch (error) {
+      const message = error.name === "EncodingError" ? "This browser cannot decode the file." : error.message;
+      rejected.push({ index, message: message?.trim().slice(0, 200) || "Could not prepare the recording." });
+    }
   }
-  return videoRequest(`/${id}/upload`, { method: "POST", input: form });
+  if (rejected.length) form.append("rejected", JSON.stringify(rejected));
+  return form;
+}
+
+export async function uploadVideoChunk(id, offset, files) {
+  return videoRequest(`/${id}/upload`, { method: "POST", input: await prepareVideoChunk(offset, files) });
 }

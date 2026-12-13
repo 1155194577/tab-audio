@@ -6,7 +6,7 @@ import { strFromU8, unzipSync } from "fflate";
 import worker from "../worker/index.js";
 import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "../worker/video-draft.js";
 import { readWav } from "../worker/voice-wav.js";
-import { isVideoReviewSelected, pcmWave } from "./video-api.js";
+import { isVideoReviewSelected, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
 import { videoPptx, videoSrt, videoTimeline } from "./video-media.js";
 
 const words = [
@@ -22,6 +22,12 @@ test("a review response belongs to the original project and recording", async ()
   assert.equal(await pending, false);
   assert.equal(isVideoReviewSelected(selection, "first-batch", 1), true);
   assert.equal(isVideoReviewSelected({ id: "second-batch", index: 1 }, "first-batch", 1), false);
+});
+
+test("resume orders the selected recordings by their pending batch slots", () => {
+  const a = { name: "a.wav" }, b = { name: "b.wav" };
+  assert.deepEqual(orderVideoResumeFiles([b, a], [a.name, b.name]), [a, b]);
+  assert.deepEqual(orderVideoResumeFiles([b], [a.name, b.name]), [undefined]);
 });
 
 test("timed cues fit and template slides refer to real word ranges", async () => {
@@ -160,4 +166,29 @@ test("anonymous project owns uploaded originals, queues existing ASR, and persis
   assert.deepEqual(saved.current.slides, edit.current.slides);
   assert.deepEqual((await (await request(project)).json()).files.map(({ status, approved }) => [status, approved]),
     [["ready", true], ["ready", false], ["ready", false]]);
+});
+
+test("a rejected recording keeps its batch slot and does not block valid or later recordings", async () => {
+  const { env, jobs } = fixture();
+  const request = (path, input) => worker.fetch(new Request(`https://app.test/api/video${path}`, {
+    method: input === undefined ? "GET" : "POST",
+    headers: { Authorization: `Bearer tv_${"a".repeat(64)}`, ...(input instanceof FormData ? {} : { "Content-Type": "application/json" }) },
+    body: input instanceof FormData || input === undefined ? input : JSON.stringify(input),
+  }), env);
+  const files = ["long.wav", "good.wav", "empty.wav", "later.wav"].map(name => new File([name === "empty.wav" ? "" : name], name));
+  const created = await request("", { names: files.map(file => file.name) });
+  const project = `/${(await created.json()).id}`;
+  const decode = async file => {
+    if (file.name === "long.wav") throw new Error("Recordings must be no longer than 2 minutes.");
+    return { getChannelData: () => new Float32Array(32000) };
+  };
+  assert.equal((await request(`${project}/upload`, await prepareVideoChunk(0, files.slice(0, 2), decode))).status, 201);
+  assert.equal((await request(`${project}/upload`, await prepareVideoChunk(2, files.slice(2, 3), decode))).status, 201);
+  assert.equal((await request(`${project}/upload`, await prepareVideoChunk(3, files.slice(3), decode))).status, 201);
+  assert.deepEqual((await (await request(project)).json()).files.map(({ status }) => status), ["rejected", "queued", "rejected", "queued"]);
+  assert.equal((await (await request(project)).json()).files[0].error, "Recordings must be no longer than 2 minutes.");
+  assert.equal((await request(`${project}/0/original`)).status, 404);
+  assert.equal(await (await request(`${project}/1/original`)).text(), "good.wav");
+  assert.equal(await (await request(`${project}/3/original`)).text(), "later.wav");
+  assert.equal(jobs.length, 2);
 });

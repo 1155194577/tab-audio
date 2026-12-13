@@ -7,11 +7,11 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { editorTheme } from "./theme.js";
-import { isVideoReviewSelected, maxOriginalBytes, maxVideoFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
+import { isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 
 const theme = editorTheme("light");
-const stage = { waiting: "Not uploaded", queued: "Queued", processing: "Transcribing", failed: "ASR failed", ready: "Drafting slides" };
+const stage = { waiting: "Not uploaded", rejected: "Upload rejected", queued: "Queued", processing: "Transcribing", failed: "ASR failed", ready: "Drafting slides" };
 const rowPath = (id, index, part) => `/${id}/${index}/${part}`;
 const stem = name => name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}_. -]/gu, "_").replace(/^[. ]+|[. ]+$/g, "").slice(0, 105) || "recording";
 const stamp = time => `${Number(time).toFixed(2)} s`;
@@ -243,16 +243,21 @@ function Studio() {
   }, [id, index, selected?.drafted, refresh]);
 
   async function upload(list, resume = false) {
-    const files = Array.from(list);
+    let files = Array.from(list);
     if (!files.length || busy) return;
     setError("");
-    if (files.length > maxVideoFiles || files.some(file => !file.size || file.size > maxOriginalBytes || file.name.length > 150)) {
-      setError("Choose up to 20 nonempty recordings, no more than 12 MiB each and with names up to 150 characters.");
+    if (files.length > maxVideoFiles || files.some(file => file.name.length > 150)) {
+      setError("Choose up to 20 recordings with names up to 150 characters.");
       return;
     }
-    if (resume && (files.length > project.files.length - waiting || files.some((file, i) => file.name !== project.files[waiting + i]?.name))) {
-      setError("Select the remaining recordings in the same order shown in the batch.");
-      return;
+    if (resume) {
+      const pending = project.files.slice(waiting).map(file => file.name);
+      const ordered = orderVideoResumeFiles(files, pending);
+      if (ordered.length !== files.length || ordered.includes(undefined)) {
+        setError("Select the next recordings still marked Not uploaded.");
+        return;
+      }
+      files = ordered;
     }
     if (!resume && dirty && !window.confirm("Discard your unsaved work and start a new batch?")) return;
     setBusy("Preparing and uploading audio");
@@ -382,7 +387,7 @@ function Studio() {
             } : previous);
           }} /> : <Card sx={{ alignSelf: "start" }}><CardContent><Stack gap={1}>
           <Typography component="h2" variant="h2" sx={{ overflowWrap: "anywhere" }}>{selected?.name}</Typography>
-          <Typography color="text.secondary">{selected?.status === "failed" ? "Transcription failed for this recording. Other recordings can still be reviewed." :
+          <Typography color="text.secondary">{selected?.status === "rejected" ? selected.error : selected?.status === "failed" ? "Transcription failed for this recording. Other recordings can still be reviewed." :
             selected?.status === "waiting" ? "Waiting for the file to upload." : "Preparing the timed transcript, slides, and subtitles…"}</Typography>
           {selected && ["queued", "processing", "ready"].includes(selected.status) && <LinearProgress aria-label="Preparing recording" />}
         </Stack></CardContent></Card>}
