@@ -129,7 +129,86 @@ fn drawtext_word(text: &str, start: f64, end: f64, font: &Path) -> String {
     )
 }
 
-fn drawtext_on_screen(scene: &Scene, font: &Path) -> Option<String> {
+/// Vertical platforms reserve the top ~12-15% of the frame for their own UI;
+/// landscape feeds have no app chrome. Scene titles sit just below the band.
+fn title_y(size: RenderSize) -> &'static str {
+    if size.height > size.width {
+        "0.16*h"
+    } else {
+        "0.10*h"
+    }
+}
+
+/// Delivery loudness: -14 LUFS integrated, -1.0 dBTP true peak, the target
+/// every social platform normalizes to.
+const LOUDNORM: &str = "loudnorm=I=-14:TP=-1.0:LRA=11";
+
+/// Measured input values from a loudnorm first pass, applied on the second
+/// pass with `linear=true` so the target is hit exactly.
+#[derive(Default, Clone, Copy)]
+struct LoudnessMeasure {
+    input_i: f64,
+    input_tp: f64,
+    input_lra: f64,
+    input_thresh: f64,
+    target_offset: f64,
+}
+
+fn parse_loudnorm_json(stderr: &str) -> Option<LoudnessMeasure> {
+    let json = stderr.rfind('{')?;
+    let end = stderr[json..].find('}')? + json;
+    let value: serde_json::Value = serde_json::from_str(&stderr[json..=end]).ok()?;
+    let num = |key: &str| value.get(key)?.as_str()?.parse::<f64>().ok();
+    Some(LoudnessMeasure {
+        input_i: num("input_i")?,
+        input_tp: num("input_tp")?,
+        input_lra: num("input_lra")?,
+        input_thresh: num("input_thresh")?,
+        target_offset: num("target_offset")?,
+    })
+}
+
+/// First loudnorm pass: run the exact mix chain audio-only and read the
+/// measured values loudnorm prints. Falls back to single-pass on failure.
+fn measure_loudness(wav: &Path, bgm: Option<&Path>) -> Option<LoudnessMeasure> {
+    let mix = if bgm.is_some() {
+        "[1:a]volume=0.15[bg];[0:a][bg]amix=inputs=2:duration=first,LOUDNORM:print_format=json"
+    } else {
+        "[0:a]LOUDNORM:print_format=json"
+    };
+    let filter = mix.replace("LOUDNORM", LOUDNORM);
+    let ffmpeg = std::env::var_os("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into());
+    let mut command = Command::new(ffmpeg);
+    let bgm_paths: Vec<String> = bgm
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    command
+        .args(["-hide_banner", "-nostats", "-i"])
+        .arg(wav)
+        .args(bgm_paths.iter().flat_map(|path| ["-i", path.as_str()]))
+        .args(["-filter_complex", &filter, "-f", "null", "-"])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let mut stderr = child.stderr.take()?;
+    let mut output = String::new();
+    let _ = std::io::Read::read_to_string(&mut stderr, &mut output);
+    let _ = child.wait();
+    parse_loudnorm_json(&output)
+}
+
+fn loudnorm_filter(measure: Option<LoudnessMeasure>) -> String {
+    match measure {
+        Some(m) => format!(
+            "{LOUDNORM}:measured_I={:.2}:measured_TP={:.2}:measured_LRA={:.2}:measured_thresh={:.2}:offset={:.2}:linear=true",
+            m.input_i, m.input_tp, m.input_lra, m.input_thresh, m.target_offset
+        ),
+        None => LOUDNORM.to_owned(),
+    }
+}
+
+fn drawtext_on_screen(scene: &Scene, font: &Path, title_y: &str) -> Option<String> {
     let text = scene.on_screen.join("  \u{b7}  ");
     if text.is_empty() {
         return None;
@@ -137,10 +216,11 @@ fn drawtext_on_screen(scene: &Scene, font: &Path) -> Option<String> {
     let text = text.replace('\'', "\u{2019}").replace('\\', "");
     Some(format!(
         "drawtext=fontfile={}:text='{}':fontsize=90:fontcolor=0xd0bcff:borderw=4:\
-         bordercolor=black@0.5:x=(w-text_w)/2:y=0.10*h:\
+         bordercolor=black@0.5:x=(w-text_w)/2:y={}:\
          enable='between(t,{:.3},{:.3})'",
         font.display(),
         text,
+        title_y,
         scene.start,
         scene.end
     ))
@@ -164,9 +244,10 @@ pub fn render(
     let frames = (duration * FPS as f64).ceil() as u64;
 
     let mut filters: Vec<String> = Vec::new();
+    let title_y = title_y(size);
     if let Some(font) = &font {
         for scene in scenes {
-            if let Some(card) = drawtext_on_screen(scene, font) {
+            if let Some(card) = drawtext_on_screen(scene, font, title_y) {
                 filters.push(card);
             }
         }
@@ -183,10 +264,14 @@ pub fn render(
     } else {
         format!("[0:v]{}[v]", filters.join(","))
     };
-    let mut audio_map = "1:a";
+    let audio_map = "[a]";
+    let loudnorm = loudnorm_filter(measure_loudness(wav, bgm));
     if bgm.is_some() {
-        filter_complex.push_str(";[2:a]volume=0.15[bg];[1:a][bg]amix=inputs=2:duration=first[a]");
-        audio_map = "[a]";
+        filter_complex.push_str(&format!(
+            ";[2:a]volume=0.15[bg];[1:a][bg]amix=inputs=2:duration=first[amix];[amix]{loudnorm},aresample=48000[a]"
+        ));
+    } else {
+        filter_complex.push_str(&format!(";[1:a]{loudnorm},aresample=48000[a]"));
     }
 
     let bgm_paths: Vec<String> = bgm
@@ -574,6 +659,39 @@ pub fn render_file(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_loudnorm_measurement_from_stderr() {
+        let stderr = "[Parsed_loudnorm_0 @ 0x0]\n{\n\t\"input_i\" : \"-26.25\",\n\t\"input_tp\" : \"-6.35\",\n\t\"input_lra\" : \"1.30\",\n\t\"input_thresh\" : \"-36.67\",\n\t\"output_i\" : \"-15.00\",\n\t\"output_tp\" : \"-1.50\",\n\t\"output_lra\" : \"1.20\",\n\t\"output_thresh\" : \"-25.11\",\n\t\"normalization_type\" : \"dynamic\",\n\t\"target_offset\" : \"2.07\"\n}\n";
+        let m = parse_loudnorm_json(stderr).expect("should parse");
+        assert_eq!(m.input_i, -26.25);
+        assert_eq!(m.input_tp, -6.35);
+        assert_eq!(m.input_lra, 1.30);
+        assert_eq!(m.input_thresh, -36.67);
+        assert_eq!(m.target_offset, 2.07);
+        assert!(parse_loudnorm_json("no json here").is_none());
+    }
+
+    #[test]
+    fn linear_loudnorm_includes_measured_values() {
+        let m = LoudnessMeasure {
+            input_i: -26.25,
+            input_tp: -6.35,
+            input_lra: 1.30,
+            input_thresh: -36.67,
+            target_offset: 2.07,
+        };
+        let filter = loudnorm_filter(Some(m));
+        assert!(filter.contains("measured_I=-26.25"));
+        assert!(filter.contains("linear=true"));
+        assert_eq!(loudnorm_filter(None), LOUDNORM);
+    }
+
+    #[test]
+    fn scene_title_sits_below_the_portrait_ui_band() {
+        assert_eq!(title_y(PORTRAIT), "0.16*h");
+        assert_eq!(title_y(LANDSCAPE), "0.10*h");
+    }
 
     fn word(text: &str, start: f64, end: f64) -> Word {
         Word {

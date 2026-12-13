@@ -52,6 +52,28 @@ deterministically — nothing in the render depends on a model.
 Unknown platform names are an error. Pass several, e.g.
 `--platforms douyin,bilibili,xiaohongshu`, to render all of them in one run.
 
+## Delivery spec
+
+The renderer follows the measured platform delivery spec from
+[kajisho5/ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill):
+
+- **Loudness** — narration and BGM are mixed, then normalized with a two-pass
+  `loudnorm` to −14 LUFS integrated / −1.0 dBTP true peak, the target every
+  social platform normalizes to. If the content's crest factor makes a linear
+  gain exceed the true-peak ceiling (typical for robotic espeak narration),
+  loudnorm falls back to dynamic mode and lands within the platforms' ±2 LU
+  tolerance; a natural TTS voice lands on target.
+- **Safe zones** — vertical platforms reserve the top ~12–15% and bottom 22% of
+  the frame for their own UI. Scene titles render below the top band
+  (`y = 0.16·h` on portrait, `0.10·h` on landscape); word captions at mid-frame
+  clear the bottom caption block.
+
+For post-production beyond Tab Audio's render — reframing, trimming, re-exports,
+cover art variants — give your coding agent the
+[ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill): it drives the same
+FFmpeg locally with a machine-readable contract, and its `check.py` validates a
+Tab Audio render against each platform's loudness, aspect, and duration limits.
+
 ## Output layout
 
 ```
