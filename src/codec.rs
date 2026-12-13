@@ -213,13 +213,16 @@ impl TokenTrack {
         {
             return 0..0;
         }
+        // Tolerate float error so a boundary exactly on a frame edge (0.3 s at 10 fps
+        // is 3.0000000000000004 frames) does not spill into the neighbouring frame.
+        const EPS: f64 = 1e-6;
         let fps = self.spec.fps();
         let len = self.frames.len();
-        let a = ((cut.start * fps).floor() as usize).min(len);
+        let a = ((cut.start * fps + EPS).floor() as usize).min(len);
         let b = if cut.end >= self.time(len) {
             len
         } else {
-            ((cut.end * fps).ceil() as usize).min(len)
+            ((cut.end * fps - EPS).ceil() as usize).min(len)
         };
         if a < b {
             a..b
@@ -489,6 +492,17 @@ mod tests {
                 end: 0.17
             }),
             1..2
+        );
+    }
+
+    #[test]
+    fn cut_on_frame_edges_keeps_neighbouring_frames() {
+        assert_eq!(
+            track().range(Cut {
+                start: 0.1,
+                end: 0.3
+            }),
+            1..3
         );
     }
 
