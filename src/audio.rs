@@ -361,7 +361,9 @@ mod tests {
         fn wav_with_bits(bits: u16) -> Vec<u8> {
             let (channels, rate) = (1u16, 8000u32);
             let block = channels * (bits / 8).max(1);
-            let data: &[u8] = &[0, 0];
+            // Size the data chunk to the block align so hound reaches the
+            // bit-depth guard instead of rejecting the header first.
+            let data: Vec<u8> = vec![0; block as usize];
             let mut out = Vec::new();
             out.extend_from_slice(b"RIFF");
             out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
@@ -376,10 +378,12 @@ mod tests {
             out.extend_from_slice(&bits.to_le_bytes());
             out.extend_from_slice(b"data");
             out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            out.extend_from_slice(data);
+            out.extend_from_slice(&data);
             out
         }
-        for bits in [0u16, 64] {
+        // 40 bits is accepted by hound but rejected by our guard, so it would
+        // panic with a shift overflow if the guard were removed.
+        for bits in [0u16, 40, 64] {
             assert!(
                 Audio::read(Cursor::new(wav_with_bits(bits))).is_err(),
                 "bits={bits}"

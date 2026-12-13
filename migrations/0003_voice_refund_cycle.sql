@@ -1,0 +1,2 @@
+ALTER TABLE voice_batches ADD COLUMN cycle INTEGER;
+ALTER TABLE voice_audio ADD COLUMN refunded INTEGER NOT NULL DEFAULT 0;

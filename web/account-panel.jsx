@@ -5,7 +5,7 @@ import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownR
 import LoginRoundedIcon from "@mui/icons-material/LoginRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
 import VpnKeyOutlinedIcon from "@mui/icons-material/VpnKeyOutlined";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { mcpKey } from "./account.js";
 
 function Usage({ usage }) {
@@ -28,6 +28,8 @@ function McpKeyDialog({ close }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef(null);
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
   const change = async (method, confirmation) => {
     if (!window.confirm(confirmation)) return;
     setBusy(true);
@@ -50,11 +52,15 @@ function McpKeyDialog({ close }) {
         field.style.opacity = "0";
         document.body.append(field);
         field.select();
-        document.execCommand("copy");
-        field.remove();
+        try {
+          if (!document.execCommand("copy")) throw new Error("copy rejected");
+        } finally {
+          field.remove();
+        }
       }
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setCopied(false), 1500);
     } catch {
       setError("Could not copy the key. Select it and copy manually.");
     }

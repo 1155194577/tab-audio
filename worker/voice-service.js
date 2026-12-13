@@ -14,7 +14,7 @@ async function withCharge(env, account, count, operation) {
     throw new VoiceError("Monthly plan allowance exceeded. Check Plan & billing.");
   }
   try {
-    return await operation();
+    return await operation(charged);
   } catch (error) {
     await refund(env.DB, charged, count);
     throw error;
@@ -39,11 +39,11 @@ async function upload(env, account, { files, glossary = [] }) {
   if (decoded.reduce((sum, file) => sum + file.buffer.byteLength, 0) > maxBatchBytes) {
     throw new VoiceError("A batch must be at most 16 MiB decoded.");
   }
-  return withCharge(env, account, decoded.length, async () => {
+  return withCharge(env, account, decoded.length, async charged => {
     const batchId = crypto.randomUUID();
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO voice_batches (id, subject, created_at) VALUES (?, ?, ?)")
-        .bind(batchId, account.subject, Date.now()),
+      env.DB.prepare("INSERT INTO voice_batches (id, subject, created_at, cycle) VALUES (?, ?, ?, ?)")
+        .bind(batchId, account.subject, Date.now(), charged.cycle),
       ...decoded.map(file => env.DB.prepare("INSERT INTO voice_audio (id, batch_id, name, duration, status) VALUES (?, ?, ?, ?, 'queued')")
         .bind(file.id, batchId, file.name, file.duration)),
     ]);
@@ -59,15 +59,23 @@ async function upload(env, account, { files, glossary = [] }) {
 }
 
 async function failJob(env, id) {
-  const row = await env.DB.prepare("UPDATE voice_audio SET status = 'failed' WHERE id = ? AND status IN ('queued', 'processing') RETURNING id")
-    .bind(id).first();
-  if (!row) return;
-  const account = await env.DB.prepare(
-    "SELECT b.subject, a.created_at FROM voice_audio v JOIN voice_batches b ON b.id = v.batch_id JOIN accounts a ON a.subject = b.subject WHERE v.id = ?",
+  // Refund the cycle that was actually charged at upload time. `accounts.cycle`
+  // only moves on the next upload, so recomputing it here would refund a
+  // different cycle after a monthly rollover.
+  const row = await env.DB.prepare(
+    "SELECT b.subject, b.cycle, a.created_at FROM voice_audio v JOIN voice_batches b ON b.id = v.batch_id JOIN accounts a ON a.subject = b.subject WHERE v.id = ?",
   ).bind(id).first();
-  if (!account) return;
-  const { cycle } = usageCycle(account.created_at, new Date());
-  await refund(env.DB, { subject: account.subject, cycle }, 1);
+  if (!row) return;
+  const cycle = row.cycle ?? usageCycle(row.created_at, new Date()).cycle;
+  // One batch is one D1 transaction: the status flip and the refund commit
+  // together, and `changes()` makes the refund run only when the flip
+  // actually happened, so a redelivery cannot refund twice.
+  await env.DB.batch([
+    env.DB.prepare("UPDATE voice_audio SET status = 'failed', refunded = 1 WHERE id = ? AND status IN ('queued', 'processing') AND refunded = 0")
+      .bind(id),
+    env.DB.prepare("UPDATE accounts SET used = MAX(0, used - 1) WHERE changes() = 1 AND subject = ? AND cycle = ?")
+      .bind(row.subject, cycle),
+  ]);
 }
 
 export async function consumeVoiceJobs(batch, env) {
@@ -87,7 +95,7 @@ export async function consumeVoiceJobs(batch, env) {
         await env.VOICE.put(transcriptKey(id), JSON.stringify(aligned), {
           onlyIf: new Headers({ "If-None-Match": "*" }),
         });
-        await env.DB.prepare("UPDATE voice_audio SET status = 'ready' WHERE id = ?").bind(id).run();
+        await env.DB.prepare("UPDATE voice_audio SET status = 'ready' WHERE id = ? AND status = 'processing'").bind(id).run();
       }
       message.ack();
     } catch (error) {

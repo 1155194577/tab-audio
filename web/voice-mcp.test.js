@@ -8,7 +8,7 @@ import { readWav, renderWavs } from "../worker/voice-wav.js";
 
 function fixture() {
   const sqlite = new DatabaseSync(":memory:");
-  for (const name of ["0001_accounts", "0002_voice_mcp"]) {
+  for (const name of ["0001_accounts", "0002_voice_mcp", "0003_voice_refund_cycle"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
   const objects = new Map();
@@ -186,6 +186,26 @@ test("a transcription that ultimately fails refunds the uploaded credit, but ret
   env.AI.run = async () => { throw new Error("transcription unavailable"); };
   await deliver(jobs[1], 3, { retry: () => assert.fail("unexpected retry"), ack: () => acks++ });
   assert.equal(used(), 11, "an already-ready job is not refunded");
+  sqlite.close();
+});
+
+test("a failed job refunds the cycle it was charged in, not the account's current cycle", async () => {
+  const { env, sqlite, jobs } = fixture();
+  const created = new Date();
+  created.setUTCMonth(created.getUTCMonth() - 2);
+  sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, 0)").run("editor", created.toISOString());
+  const own = client(env, (await manageKey(env.DB, "editor", "POST")).key);
+  const call = async (name, args) => result(await own("tools/call", { name, arguments: args }));
+  const used = () => sqlite.prepare("SELECT used FROM accounts WHERE subject = 'editor'").get().used;
+  const { audio: [first] } = (await call("upload_audio_batch", { files: [{ name: "part.wav", wav_base64: base64 }] })).structuredContent;
+  const { cycle } = sqlite.prepare("SELECT cycle FROM voice_batches WHERE id = (SELECT batch_id FROM voice_audio WHERE id = ?)").get(first.audio_id);
+  assert.equal(used(), 1);
+  // A newer upload has already moved the account to the next cycle.
+  sqlite.prepare("UPDATE accounts SET cycle = ?, used = 4").run(cycle + 1);
+  env.AI.run = async () => { throw new Error("transcription unavailable"); };
+  await worker.queue({ messages: [{ body: jobs[0].body, attempts: 3, retry: () => assert.fail("unexpected retry"), ack: () => {} }] }, env);
+  assert.equal(used(), 4, "the refund must not touch the newer cycle");
+  assert.equal(sqlite.prepare("SELECT refunded FROM voice_audio WHERE id = ?").get(first.audio_id).refunded, 1);
   sqlite.close();
 });
 
