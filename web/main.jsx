@@ -279,8 +279,8 @@ function App({ engine, initial, initialTransport, startupError }) {
     log(accepted ? "approval" : "rejection", { index, text, suggestion: session.suggestions[index] }, flow);
   };
   const rewrite = async (sources, instruction) => {
-    const flow = rewriteFlow.current ?? flowId();
-    rewriteFlow.current = null;
+    const flow = (instruction != null && rewriteFlow.current) || flowId();
+    if (instruction != null) rewriteFlow.current = null;
     log("input", { action: "rewrite", sources, instruction }, flow);
     const before = session.suggestions;
     const error = await engine.rewrite(sources, instruction);
@@ -583,6 +583,7 @@ function App({ engine, initial, initialTransport, startupError }) {
                   suggestions={session.suggestions} actions={monacoActions} mac={mac}
                   onProposal={setProposal} onRewrite={rewrite} onFeedback={openFeedback}
                   onRewriteDraft={(text) => log("input", { value: text }, rewriteFlow.current ??= flowId(), "rewrite instruction")}
+                  onRewriteClose={() => { rewriteFlow.current = null; }}
                   completion={async (text) => {
                     const result = await engine.completion(text);
                     if (result) {

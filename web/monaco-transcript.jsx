@@ -14,11 +14,11 @@ function rangeAt(model, { start, end }) {
 }
 
 export function MonacoTranscript({ visible, text, reference: initialReference, theme, readOnly,
-  onChange, onSave, onReview, onReviewDone, onReviewHistory, onProposal, onRewrite, onRewriteDraft, onFeedback, completion, words, suggestions, actions, mac }) {
+  onChange, onSave, onReview, onReviewDone, onReviewHistory, onProposal, onRewrite, onRewriteDraft, onRewriteClose, onFeedback, completion, words, suggestions, actions, mac }) {
   const host = useRef(null);
   const editor = useRef(null);
   const current = useRef(null);
-  current.current = { onChange, onSave, onReview, onReviewDone, onReviewHistory, onProposal, onRewrite, onRewriteDraft, onFeedback,
+  current.current = { onChange, onSave, onReview, onReviewDone, onReviewHistory, onProposal, onRewrite, onRewriteDraft, onRewriteClose, onFeedback,
     completion, words, suggestions, visible, readOnly };
   useEffect(() => {
     const model = monaco.editor.createModel(text, "plaintext");
