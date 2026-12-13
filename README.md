@@ -164,6 +164,16 @@ cargo run --locked -- video interview.wav interview.json interview-pitch.mp4
 
 Scenes are planned automatically from pauses of 0.4 s or longer; pass a JSON array of `{"start":..,"end":..}` ranges as a fourth argument to set them by hand. A scene may carry `"background": "frames/f%03d.ppm"` (binary P6 PPM frames, any size, cover-cropped to the output, `"background_fps"` defaults to 30) — render scene visuals with any tool, such as an agent-adapted style from [cpp-3d-styles](https://github.com/petergpt/cpp-3d-styles), and the captions and token timeline composite over them. Captions need a bold sans font; the render looks for DejaVu Sans Bold and common macOS fonts, or set `TAB_AUDIO_FONT`. Set `FFMPEG_BIN` if `ffmpeg` is not on `PATH`. See `docs/voice-to-video.md` for the design.
 
+### Produce educational short videos from a lesson plan
+
+The `lesson` subcommand turns a knowledge point into finished, multi-platform short video packages. An agent authors a `lesson.json` storyboard — narration, on-screen titles, textbook citations, and explicit `unverified` marks for anything not covered by the sources — and Tab Audio deterministically renders everything else:
+
+```sh
+cargo run --locked --release -- lesson lesson.json out --tts fish --platforms douyin,bilibili
+```
+
+Each platform directory gets `video.mp4` (word-synced captions and scene titles over the background, narration plus ducked BGM), `subtitles.srt` (sentence-level cues), `cover.png` (title card from the first frame), and `post.txt` (title, description, sources, unverified notes, hashtags) — a ready-to-upload package per platform. Douyin, Shipinhao, Weixin, Xiaohongshu, TikTok, and Reels render 1080×1920 portrait; Bilibili and YouTube render 1280×720 landscape. TTS is Fish Audio when `FISH_API_KEY` is set (`--tts fish`), with `espeak-ng` as the offline fallback (`--tts espeak`). See `docs/lesson-template.md` for the storyboard schema and the agent prompt that fills it.
+
 ## Ask the editing agent
 
 Press **Ctrl+I** (**Cmd+I** on macOS), describe the edit, and press **Enter**. With a transcript selection the agent only plans inside those words; otherwise it considers the whole clip. It proposes non-destructive cuts and checks a short preview around each join with the current engine. **Tab** accepts, **Esc** skips. Flagged joins stay in the queue with a warning so you can listen and decide.
