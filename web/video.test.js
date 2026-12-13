@@ -79,9 +79,10 @@ test("Open Slide ZIP preserves ordered pages and keeps slide text out of executa
   const deck = JSON.parse(strFromU8(files["slides/recording/deck.json"]));
   assert.deepEqual(deck, {
     title: slides[0].title,
-    pages: slides.map(({ title, bullets, notes }, i) => ({
-      title, bullets, notes, duration: i === 0 ? words[1].end - words[0].start : words[2].end - words[2].start,
-    })),
+    pages: [
+      { title: slides[0].title, bullets: slides[0].bullets, notes: "Suggested time: 0.5 s\n\n你好。\n第二行" },
+      { title: "Next", bullets: [], notes: "Suggested time: 0.5 s\n\nSpeaker notes" },
+    ],
   });
   const entry = strFromU8(files["slides/recording/index.tsx"]);
   assert.match(entry, /import deck from "\.\/deck\.json"/);

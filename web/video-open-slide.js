@@ -20,7 +20,6 @@ import deck from "./deck.json";
 import "./slide.css";
 
 export const meta = { title: deck.title };
-export const durations = deck.pages.map(page => page.duration ?? undefined);
 
 function SlidePage({ page: { title, bullets } }: { page: { title: string; bullets: string[] } }) {
   const { current, total } = useSlidePageNumber();
@@ -86,8 +85,10 @@ const pageStyles = `.tab-audio-slide {
 `;
 
 export function videoOpenSlide({ current, words }, duration) {
-  const pages = videoTimeline(current.slides, words, duration).map(({ title, bullets, notes, start, end }) =>
-    ({ title, bullets, notes, duration: words.length && end > start ? end - start : undefined }));
+  const pages = videoTimeline(current.slides, words, duration).map(({ title, bullets, notes, start, end }) => {
+    const budget = words.length && end > start ? `Suggested time: ${Math.max(0.1, end - start).toFixed(1)} s` : "";
+    return { title, bullets, notes: [budget, notes].filter(Boolean).join("\n\n") };
+  });
   const files = {
     "package.json": JSON.stringify(workspace, null, 2),
     "slides/recording/deck.json": JSON.stringify({ title: pages[0].title, pages }, null, 2),
