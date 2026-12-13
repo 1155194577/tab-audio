@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callCampusTool, prepareRender, produceEditions } from "../worker/campus-agents.js";
 import worker from "../worker/index.js";
-import { lineCues } from "./campus-cues.js";
+import { lineCues, trackCues } from "./campus-cues.js";
 import { parseCampusCsv } from "./campus-csv.js";
 
 test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
@@ -72,5 +72,16 @@ test("CSV preserves BOM, multiline plans, quote escapes and per-row script choic
 test("subtitle cues keep thousands separators inside numbers", () => {
   assert.deepEqual(lineCues("共有1,250本書，還有１２，５００支筆，請算一算。"), [
     "共有1,250本書，", "還有１２，５００支筆，", "請算一算。",
+  ]);
+});
+
+test("subtitle cues inherit the audit of each sentence in edited narration", () => {
+  const render = callCampusTool("campus_produce", { input: "等值分數", platforms: ["douyin"] }).renders[0];
+  render.edition.scenes[0].narration = "可以用實物或圖示來理解等值分數。月球由乳酪構成，海水可以代替墨水。";
+  const { edition, tracks } = prepareRender({ broadcast: render });
+  assert.deepEqual(trackCues(tracks[0].lines, new Map(edition.audit.map(claim => [claim.text, claim.status]))), [
+    { text: "可以用實物或圖示來理解等值分數。", status: "verified" },
+    { text: "月球由乳酪構成，", status: "unverified" },
+    { text: "海水可以代替墨水。", status: "unverified" },
   ]);
 });

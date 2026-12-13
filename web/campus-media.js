@@ -3,7 +3,7 @@ import { AudioBufferSource, BufferTarget, canEncodeAudio, canEncodeVideo, Canvas
 import { strToU8, zipSync } from "fflate";
 import { alignBySpeech, sampleRate } from "./alignment.js";
 import { readPcm16 } from "./alignment-tts.js";
-import { lineCues } from "./campus-cues.js";
+import { trackCues } from "./campus-cues.js";
 import { prepareRender } from "../worker/campus-agents.js";
 
 const palette = {
@@ -55,8 +55,7 @@ export async function buildMedia(input, onProgress = () => {}) {
   const cues = [];
   const claimStatus = new Map(edition.audit.map(claim => [claim.text, claim.status]));
   for (const [index, track] of tracks.entries()) {
-    const lines = track.lines.flatMap(line =>
-      lineCues(line).map(text => ({ text, status: claimStatus.get(line) })));
+    const lines = trackCues(track.lines, claimStatus);
     const clips = [];
     for (const line of lines) clips.push(await narration(line.text, voice));
     const speechTime = clips.reduce((sum, clip) => sum + clip.length / sampleRate, 0);

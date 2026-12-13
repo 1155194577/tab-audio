@@ -61,7 +61,7 @@ const scenes = (words, id, seconds, claims = []) => {
   const [title, narration, visual] = words[id];
   return { id, title, narration, visual, seconds, claims };
 };
-const splitClaims = text => text.match(/[^。！？!?\n]+[。！？!?]?/gu)?.flatMap(part =>
+export const splitClaims = text => text.match(/[^。！？!?\n]+[。！？!?]?/gu)?.flatMap(part =>
   part.split(/\.(?=\s|$)|[；;]/u).map(value => value.trim()).filter(Boolean)) ?? [];
 
 export function auditScenes(scenes, language) {
