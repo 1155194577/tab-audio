@@ -9,6 +9,19 @@ Open [Audio to Video](/video) on the Tab Audio Worker. No account is required. E
 
 The Worker stores the batch and up to 20 revisions per file in private R2; reopening the page in the same browser resumes the current batch for seven days. Clearing browser storage removes the workspace token needed to access it. Starting a new batch replaces the current batch in the workspace UI. The IP rate limit and a 50-file monthly workspace allowance apply to anonymous uploads. Configure the existing `voice/` seven-day R2 lifecycle rule as described in the README.
 
+## Edit a deck in Open Slide
+
+To keep working on an approved deck in [Open Slide](https://open-slide.dev/), select **Export Open Slide workspace** in the recording's review. Unzip the download, then run these commands from the extracted folder using Node.js 20.19+ (20.x) or 22.12+:
+
+```sh
+npm install
+npm run dev
+```
+
+Open the local address printed by the command. Edit slide copy in `slides/recording/deck.json`, or customize the React pages and CSS alongside it. Edit speaker notes in Open Slide; it saves those edits in `slides/recording/index.tsx`. Run `npm run build` to generate a static presentation in `dist/`.
+
+The workspace contains the saved slide content and speaker notes. When speech was detected, each slide's notes show a suggested time based on its word range; this is a reference, not a countdown. The workspace does not include the audio or subtitles, and changes in Open Slide do not sync back to Tab Audio. Use the existing Tab Audio exports for synced MP4, editable PPTX, subtitles, or the batch ZIP.
+
 ## Design: from voice to video to deck
 
 The sections below describe the original RFC for deriving a pitch video and pitch deck from an edited voice track, including possible future surfaces. The cloud studio uses the same timing principle, but starts from uploaded recordings and runs the final MP4 encoding in the browser.

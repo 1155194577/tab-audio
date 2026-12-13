@@ -11,6 +11,7 @@ import { EditLogExport } from "./edit-log-export.jsx";
 import { editorTheme, linearity } from "./theme.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
+import { videoOpenSlide } from "./video-open-slide.js";
 
 const theme = editorTheme("light");
 const stage = { waiting: "Not uploaded", rejected: "Upload rejected", queued: "Queued", processing: "Transcribing", failed: "ASR failed", ready: "Drafting slides" };
@@ -142,6 +143,9 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
         <Button variant="contained" disabled={disabled || dirty || !state.approved} onClick={() => onExport("mp4")}>Export MP4</Button>
         <Button variant="outlined" disabled={disabled || dirty || !state.approved} onClick={() => onExport("pptx")}>Export PPTX</Button>
         <Button variant="outlined" disabled={disabled || dirty || !state.approved} onClick={() => onExport("srt")}>Export SRT</Button>
+        <Button variant="outlined" disabled={disabled || dirty || !state.approved} onClick={() => onExport("open-slide")}>
+          Export Open Slide workspace
+        </Button>
       </Stack>
     </Stack></CardContent></Card>
     <Card><CardContent><Stack gap={2}>
@@ -342,11 +346,12 @@ function Studio() {
       let data;
       if (format === "pptx") data = await videoPptx(review.current.slides);
       else if (format === "srt") data = videoSrt(review.current.cues);
+      else if (format === "open-slide") data = videoOpenSlide(review, selected.duration);
       else {
         const original = await videoRequest(rowPath(id, index, "original"), { binary: true });
         data = await exportVideoMp4(review, original, setProgress);
       }
-      download(data, `${stem(selected.name)}.${format}`);
+      download(data, `${stem(selected.name)}${format === "open-slide" ? "-open-slide.zip" : `.${format}`}`);
     } catch (error) { setError(error.message); }
     finally { setBusy(""); }
   }
