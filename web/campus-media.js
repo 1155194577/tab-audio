@@ -3,6 +3,7 @@ import { AudioBufferSource, BufferTarget, canEncodeAudio, canEncodeVideo, Canvas
 import { strToU8, zipSync } from "fflate";
 import { alignBySpeech, sampleRate } from "./alignment.js";
 import { readPcm16 } from "./alignment-tts.js";
+import { lineCues } from "./campus-cues.js";
 import { prepareRender } from "../worker/campus-agents.js";
 
 const palette = {
@@ -11,7 +12,6 @@ const palette = {
   sunset: { shirt: "#B75D43", skin: "#F0BA96", hair: "#30252F" },
 };
 const phonetics = { calm: ["cmn+f3", "155", "47"], bright: ["cmn+m3", "175", "58"] };
-const lineCues = line => line.match(/[^。！？；，、!?;,]+[。！？；，、!?;,]?/gu) ?? [line];
 const segmenters = new Map();
 
 function words(text, language) {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callCampusTool, prepareRender, produceEditions } from "../worker/campus-agents.js";
 import worker from "../worker/index.js";
+import { lineCues } from "./campus-cues.js";
 import { parseCampusCsv } from "./campus-csv.js";
 
 test("curriculum retrieval reports the source passage and does not cite a misleading edit", () => {
@@ -66,4 +67,10 @@ test("CSV preserves BOM, multiline plans, quote escapes and per-row script choic
   ]);
   assert.throws(() => parseCampusCsv('input\n"bad', defaults), /unclosed/);
   assert.throws(() => parseCampusCsv("input,language\n分数,zh", defaults), /row 1/);
+});
+
+test("subtitle cues keep thousands separators inside numbers", () => {
+  assert.deepEqual(lineCues("共有1,250本書，還有１２，５００支筆，請算一算。"), [
+    "共有1,250本書，", "還有１２，５００支筆，", "請算一算。",
+  ]);
 });
