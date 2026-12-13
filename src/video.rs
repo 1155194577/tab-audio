@@ -385,10 +385,10 @@ fn load_background(
     size: RenderSize,
     cache: &mut Option<(u64, Vec<u8>)>,
 ) -> crate::AnyResult<Vec<u8>> {
-    if let Some((cached, data)) = cache {
-        if *cached == index {
-            return Ok(data.clone());
-        }
+    if let Some((cached, data)) = cache
+        && *cached == index
+    {
+        return Ok(data.clone());
     }
     let mut index = index;
     let path = loop {
@@ -488,9 +488,7 @@ fn cover_crop(size: RenderSize, width: u32, height: u32, data: &[u8]) -> Vec<u8>
 
 fn active_word(words: &[Word], duration: f64, t: f64) -> usize {
     let mut current = words.partition_point(|w| w.start <= t);
-    if current > 0 {
-        current -= 1;
-    }
+    current = current.saturating_sub(1);
     let active_until = words
         .get(current + 1)
         .map_or(duration.min(words[current].end + 0.4), |next| next.start);
@@ -551,9 +549,8 @@ fn paint_frame(
     }
     let rows = scenes.len().max(1);
     let row_gap = 6.0;
-    let row_height = ((band_bottom - band_top - row_gap * (rows - 1) as f64) / rows as f64)
-        .min(26.0)
-        .max(6.0);
+    let row_height =
+        ((band_bottom - band_top - row_gap * (rows - 1) as f64) / rows as f64).clamp(6.0, 26.0);
     for (row, scene) in scenes.iter().enumerate() {
         let y = band_top + row as f64 * (row_height + row_gap);
         for (wi, word) in words.iter().enumerate() {

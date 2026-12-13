@@ -144,9 +144,12 @@ fn srt_time(seconds: f64) -> String {
     )
 }
 
+/// Scene index paired with its word tokens and timings.
+type TimedScene = (usize, Vec<(String, f64, f64)>);
+
 /// Group timed words into subtitle cues: a cue ends at a sentence ending or at
 /// the end of a scene.
-fn srt_from_scenes(timed: &[(usize, Vec<(String, f64, f64)>)]) -> String {
+fn srt_from_scenes(timed: &[TimedScene]) -> String {
     let mut srt = String::new();
     let mut cue = 1;
     for (_, words) in timed {
@@ -302,7 +305,7 @@ pub fn run(args: &[std::ffi::OsString]) -> crate::AnyResult<()> {
     let platforms = platforms_of(&lesson, args)?;
 
     std::fs::create_dir_all(synthesis_dir(&out_dir))?;
-    let mut timed: Vec<(usize, Vec<(String, f64, f64)>)> = Vec::new();
+    let mut timed: Vec<TimedScene> = Vec::new();
     let mut video_scenes: Vec<crate::video::Scene> = Vec::new();
     let mut words: Vec<Word> = Vec::new();
     let mut narration = std::fs::File::create(out_dir.join("narration.wav"))?;
