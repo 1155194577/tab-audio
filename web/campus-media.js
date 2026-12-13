@@ -54,6 +54,7 @@ async function cloudNarration(text, language, approved) {
 }
 
 export const fontFamily = language => language === "zh-Hans" ? '"Noto Sans SC", sans-serif' : '"Noto Sans TC", sans-serif';
+export const serverVoiceEnabled = () => Boolean(document.querySelector('meta[name="campus-server-tts"][content="enabled"]'));
 
 export async function buildMedia(input, onProgress = () => {}) {
   const render = prepareRender({ broadcast: input });
@@ -71,7 +72,7 @@ export async function buildMedia(input, onProgress = () => {}) {
   const fittedScenes = [];
   const synthesized = [];
   const speechCache = new Map();
-  let useCloud = true;
+  let useCloud = serverVoiceEnabled();
   let totalSeconds = 0;
   const claimStatus = new Map(edition.audit.map(claim => [claim.text, claim.status]));
   for (const [index, track] of tracks.entries()) {

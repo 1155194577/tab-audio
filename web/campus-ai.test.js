@@ -29,6 +29,7 @@ test("inference failure preserves a reviewable template draft and citation audit
 test("only approved, valid speech requests within the allowance invoke Mandarin TTS", async () => {
   const requests = [];
   const env = {
+    CAMPUS_TTS_MODEL: " @cf/example/mandarin-tts ",
     AI: { run: async (...args) => { requests.push(args); return { audio: "SUQz" }; } },
     CAMPUS_TTS_LIMIT: { limit: async ({ key }) => ({ success: key === "203.0.113.1" }) },
   };
@@ -38,11 +39,16 @@ test("only approved, valid speech requests within the allowance invoke Mandarin 
   const input = { text: "可以用實物或圖示來理解等值分數。", language: "zh-Hant" };
   assert.equal((await send(input)).status, 403);
   assert.equal((await send({ ...input, approved: true, text: "分".repeat(1201) })).status, 400);
+  const model = env.CAMPUS_TTS_MODEL;
+  delete env.CAMPUS_TTS_MODEL;
+  assert.equal((await send({ ...input, approved: true })).status, 503);
+  env.CAMPUS_TTS_MODEL = model;
   assert.equal((await send({ ...input, approved: true }, "203.0.113.2")).status, 429);
   assert.deepEqual(requests, []);
   const audio = await send({ ...input, approved: true });
   assert.equal(audio.status, 200);
   assert.equal(audio.headers.get("content-type"), "audio/mpeg");
+  assert.equal(audio.headers.get("x-campus-tts-model"), "@cf/example/mandarin-tts");
   assert.equal(await audio.text(), "ID3");
-  assert.deepEqual(requests, [["@cf/myshell-ai/melotts", { prompt: input.text, lang: "zh" }]]);
+  assert.deepEqual(requests, [["@cf/example/mandarin-tts", { prompt: input.text, lang: "zh" }]]);
 });

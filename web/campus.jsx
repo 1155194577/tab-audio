@@ -13,7 +13,7 @@ import { createRoot } from "react-dom/client";
 import { prepareRender } from "../worker/campus-agents.js";
 import { platformIDs, presenters, profiles, voices } from "../worker/campus-script.js";
 import { parseCampusCsv } from "./campus-csv.js";
-import { buildMedia, createPreview, exportCampus, fontFamily, paintCampus } from "./campus-media.js";
+import { buildMedia, createPreview, exportCampus, fontFamily, paintCampus, serverVoiceEnabled } from "./campus-media.js";
 import { editorTheme } from "./theme.js";
 
 const defaultSettings = { language: "zh-Hant", kind: "knowledge", presenter: "jade", voice: "calm" };
@@ -191,6 +191,9 @@ function Studio({ job, onApply, onApprove, onInvalidate }) {
               sx={{ alignSelf: "center", width: "100%", maxWidth: 250, height: "auto", aspectRatio: "9/16", bgcolor: "#142133", borderRadius: 3 }} />
             <Button variant="contained" disabled={mediaLocked} startIcon={playing ? <StopRounded /> : <PlayArrowRounded />}
               onClick={playing ? stopPlayback : preview}>{playing ? "Stop preview" : "Play video preview"}</Button>
+            {!serverVoiceEnabled() && <Typography variant="caption" color="text.secondary" textAlign="center">
+              Local voice · Mandarin audio is generated on this device.
+            </Typography>}
           </Stack>
         </Box>
         <Divider />
