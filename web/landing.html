@@ -160,7 +160,12 @@
       }
       .transcript { font-size: 0.98rem; line-height: 2; }
       .transcript .ghost { opacity: 0.45; }
-      .transcript .cut { opacity: 0.4; text-decoration: line-through; text-decoration-thickness: 1px; }
+      .transcript .cut {
+        color: #d32f2f;
+        text-decoration: line-through;
+        text-decoration-thickness: 1.5px;
+        opacity: 0.85;
+      }
       .transcript .pause { color: var(--muted); font-size: 0.8rem; letter-spacing: 0.05em; }
       .badge {
         display: inline-block;
@@ -171,6 +176,9 @@
         color: var(--primary);
         font-size: 0.8rem;
         font-weight: 600;
+      }
+      @media (prefers-color-scheme: dark) {
+        .transcript .cut { color: #f2b8b5; }
       }
       .prompt-quote {
         font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -523,6 +531,10 @@
             </div>
           </div>
           <div class="ab" aria-label="Before and after listening comparison">
+            <p class="transcript">
+              “We <span class="cut">must</span> wait <span class="cut">for the moment</span>
+              there is nothing to be done.”
+            </p>
             <div class="ab-track">
               <span class="ab-label">Before</span>
               <audio controls preload="none" src="/before-original.wav"></audio>
