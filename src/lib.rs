@@ -31,6 +31,12 @@ use std::{
 
 pub type AnyResult<T> = Result<T, Box<dyn Error>>;
 
+#[derive(Clone, Copy)]
+enum AsrKind {
+    Whisper,
+    Nemotron,
+}
+
 pub fn demo() -> AnyResult<(Audio, Vec<Word>, String)> {
     Ok((
         Audio::demo()?,
@@ -42,28 +48,55 @@ pub fn demo() -> AnyResult<(Audio, Vec<Word>, String)> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open(input: &Path, trailing: &[OsString]) -> AnyResult<(Audio, Vec<Word>, String)> {
     let audio = Audio::read_wav(input)?;
-    let model = match trailing {
-        [json] if json != "--model" => {
+    let (kind, model) = match trailing {
+        [json] if json != "--model" && json != "--nemotron" => {
             let words = serde_json::from_reader(File::open(json)?)?;
             return Ok((audio, words, title(input)));
         }
-        [] => std::env::var_os("WHISPER_MODEL").map(PathBuf::from),
-        [flag, path] if flag == "--model" => Some(PathBuf::from(path)),
-        _ => return Err("Expected a transcript JSON file or --model <path>".into()),
-    }
-    .ok_or("Provide a transcript JSON file or set WHISPER_MODEL and enable the whisper feature")?;
-    #[cfg(feature = "whisper")]
-    {
-        let words = ml::transcribe(&audio, &model)?;
-        Ok((audio, words, title(input)))
-    }
-    #[cfg(not(feature = "whisper"))]
-    {
-        let _ = model;
-        Err(
-            "Build with --features whisper to use a model; alternatively provide transcript JSON"
-                .into(),
-        )
+        [] => {
+            if let Some(model) = std::env::var_os("NEMOTRON_MODEL") {
+                (AsrKind::Nemotron, Some(PathBuf::from(model)))
+            } else {
+                (
+                    AsrKind::Whisper,
+                    std::env::var_os("WHISPER_MODEL").map(PathBuf::from),
+                )
+            }
+        }
+        [flag, path] if flag == "--model" => (AsrKind::Whisper, Some(PathBuf::from(path))),
+        [flag, path] if flag == "--nemotron" => (AsrKind::Nemotron, Some(PathBuf::from(path))),
+        _ => {
+            return Err(
+                "Expected a transcript JSON file, --model <path>, or --nemotron <path>".into(),
+            );
+        }
+    };
+    match kind {
+        #[cfg(feature = "nemotron")]
+        AsrKind::Nemotron => {
+            let model = model.ok_or("Provide --nemotron <model.gguf> or set NEMOTRON_MODEL")?;
+            let words = ml::transcribe_nemotron(&audio, &model)?;
+            Ok((audio, words, title(input)))
+        }
+        #[cfg(not(feature = "nemotron"))]
+        AsrKind::Nemotron => {
+            let _ = model;
+            Err("Build with --features nemotron to use --nemotron; alternatively provide transcript JSON".into())
+        }
+        #[cfg(feature = "whisper")]
+        AsrKind::Whisper => {
+            let model = model.ok_or("Provide --model <path> or set WHISPER_MODEL")?;
+            let words = ml::transcribe(&audio, &model)?;
+            Ok((audio, words, title(input)))
+        }
+        #[cfg(not(feature = "whisper"))]
+        AsrKind::Whisper => {
+            let _ = model;
+            Err(
+                "Build with --features whisper to use --model; alternatively provide transcript JSON"
+                    .into(),
+            )
+        }
     }
 }
 

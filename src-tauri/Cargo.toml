@@ -12,6 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = []
 mimi = ["tab-audio/mimi"]
 whisper = ["tab-audio/whisper"]
+nemotron = ["tab-audio/nemotron"]
 silero = ["tab-audio/silero"]
 fish = ["tab-audio/fish"]
 

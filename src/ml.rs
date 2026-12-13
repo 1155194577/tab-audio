@@ -66,7 +66,7 @@ pub fn transcribe(
     Ok(words)
 }
 
-#[cfg(feature = "whisper")]
+#[cfg(any(feature = "whisper", feature = "nemotron"))]
 fn align_words(
     tokens: Vec<(String, f64, f64)>,
     start: f64,
@@ -124,7 +124,7 @@ fn align_words(
         .collect()
 }
 
-#[cfg(all(test, feature = "whisper"))]
+#[cfg(all(test, any(feature = "whisper", feature = "nemotron")))]
 mod tests {
     use super::*;
 
@@ -148,6 +148,133 @@ mod tests {
         assert_eq!(words[2].start, 0.6);
         assert_eq!(words[4].end, 1.0);
     }
+}
+
+#[cfg(feature = "nemotron")]
+pub fn transcribe_nemotron(
+    audio: &crate::audio::Audio,
+    model: &std::path::Path,
+) -> crate::AnyResult<Vec<crate::edit::Word>> {
+    let wav = std::env::temp_dir().join(format!("tab-audio-nemotron-{}.wav", std::process::id()));
+    {
+        let mut writer = hound::WavWriter::create(
+            &wav,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        for sample in audio.mono_at(16000) {
+            writer.write_sample((sample.clamp(-1.0, 1.0) * 32767.0) as i16)?;
+        }
+        writer.finalize()?;
+    }
+    let bin = std::env::var("NEMOTRON_BIN").unwrap_or_else(|_| "transcribe-cli".into());
+    let output = std::process::Command::new(bin)
+        .arg("-m")
+        .arg(model)
+        .args(["--batch-jsonl", "--timestamps", "word"])
+        .arg(&wav)
+        .output();
+    let _ = std::fs::remove_file(&wav);
+    let output = output?;
+    if !output.status.success() {
+        return Err(format!(
+            "transcribe-cli failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    let tokens = parse_nemotron_output(&String::from_utf8_lossy(&output.stdout))?;
+    let words = align_words(tokens, 0.0, audio.duration(), 0);
+    if words.is_empty() {
+        return Err("transcribe-cli produced no words".into());
+    }
+    Ok(words)
+}
+
+#[cfg(feature = "nemotron")]
+fn parse_nemotron_output(stdout: &str) -> crate::AnyResult<Vec<(String, f64, f64)>> {
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("{\"file\":"))
+        .ok_or("transcribe-cli produced no JSON line")?;
+    let json: serde_json::Value = serde_json::from_str(line)?;
+    if let Some(error) = json.get("error") {
+        return Err(format!("transcribe-cli error: {error}").into());
+    }
+    let mut tokens = Vec::new();
+    if let Some(segments) = json.get("segments").and_then(|s| s.as_array()) {
+        for segment in segments {
+            let text = segment
+                .get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or_default();
+            let t0 = segment.get("t0_ms").and_then(|t| t.as_f64());
+            let t1 = segment.get("t1_ms").and_then(|t| t.as_f64());
+            for word in text.split_whitespace() {
+                tokens.push((
+                    word.to_owned(),
+                    t0.unwrap_or(-1.0) / 1000.0,
+                    t1.unwrap_or(-1.0) / 1000.0,
+                ));
+            }
+        }
+    }
+    if tokens.is_empty() {
+        if let Some(text) = json.get("text").and_then(|t| t.as_str()) {
+            tokens = text
+                .split_whitespace()
+                .map(|w| (w.to_owned(), -1.0, -1.0))
+                .collect();
+        }
+    }
+    if tokens.is_empty() {
+        return Err("transcribe-cli produced no words".into());
+    }
+    Ok(tokens)
+}
+
+#[cfg(feature = "nemotron")]
+#[test]
+fn nemotron_parser_handles_word_segments() {
+    let stdout = "audio: a.wav\nsamples: 16000\n{\"file\":\"a.wav\",\"text\":\"Hello world\",\"segments\":[{\"t0_ms\":0,\"t1_ms\":400,\"text\":\"Hello\"},{\"t0_ms\":500,\"t1_ms\":900,\"text\":\"world\"}]}";
+    let tokens = parse_nemotron_output(stdout).unwrap();
+    assert_eq!(tokens[0], ("Hello".into(), 0.0, 0.4));
+    assert_eq!(tokens[1], ("world".into(), 0.5, 0.9));
+}
+
+#[cfg(feature = "nemotron")]
+#[test]
+fn nemotron_parser_handles_sentence_segments() {
+    let stdout = "{\"file\":\"a.wav\",\"text\":\"Hello there world\",\"segments\":[{\"t0_ms\":0,\"t1_ms\":900,\"text\":\"Hello there world\"}]}";
+    let tokens = parse_nemotron_output(stdout).unwrap();
+    assert_eq!(tokens.len(), 3);
+    assert_eq!(tokens[2], ("world".into(), 0.0, 0.9));
+}
+
+#[cfg(feature = "nemotron")]
+#[test]
+fn nemotron_parser_splits_text_without_segments() {
+    let stdout = "{\"file\":\"a.wav\",\"text\":\"hello world\"}";
+    let tokens = parse_nemotron_output(stdout).unwrap();
+    assert_eq!(tokens.len(), 2);
+    assert_eq!(tokens[1], ("world".into(), -1.0, -1.0));
+}
+
+#[cfg(feature = "nemotron")]
+#[test]
+fn nemotron_parser_rejects_errors() {
+    let stdout = "{\"file\":\"a.wav\",\"error\":\"model not loaded\"}";
+    assert!(parse_nemotron_output(stdout).is_err());
+}
+
+#[cfg(feature = "nemotron")]
+#[test]
+fn nemotron_parser_rejects_no_json() {
+    assert!(parse_nemotron_output("audio: a.wav\nsamples: 10\n").is_err());
 }
 
 #[cfg(feature = "silero")]
