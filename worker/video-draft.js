@@ -1,6 +1,12 @@
 const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const lineLength = 42;
-const maxSlides = 12;
+export const maxSlides = 12;
+export const videoSlideLayouts = {
+  bullets: "Title and bullets",
+  title: "Title only",
+  columns: "Two columns",
+  quote: "Big quote",
+};
 const length = text => Array.from(text).length;
 const truncate = (text, limit) => Array.from(text).slice(0, limit).join("");
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
@@ -79,7 +85,8 @@ export function validVideoSlides(slides, words) {
         typeof slide.title !== "string" || !slide.title.trim() || length(slide.title) > 100 ||
         !Array.isArray(slide.bullets) || slide.bullets.length > 5 ||
         slide.bullets.some(bullet => typeof bullet !== "string" || !bullet.trim() || length(bullet) > 140) ||
-        typeof slide.notes !== "string" || length(slide.notes) > 4000) return false;
+        typeof slide.notes !== "string" || length(slide.notes) > 4000 ||
+        (slide.layout !== undefined && (typeof slide.layout !== "string" || !Object.hasOwn(videoSlideLayouts, slide.layout)))) return false;
     last = slide.lastWord;
     return true;
   });
@@ -129,12 +136,13 @@ export async function generateVideoSlides(ai, words, name, current, feedback) {
           ? JSON.parse(response.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1"))
           : response;
         failure = "validation";
-        const slides = layout.map(({ firstWord, lastWord }, i) => {
+        const slides = layout.map(({ firstWord, lastWord, layout: slideLayout }, i) => {
           const number = i + 1;
           const title = copy?.[`title_${number}`];
           const bullets = copy?.[`bullets_${number}`];
           const notes = copy?.[`notes_${number}`];
-          return { firstWord, lastWord, title: typeof title === "string" ? truncate(title.trim(), 100) : title,
+          return { firstWord, lastWord, ...(slideLayout === undefined ? {} : { layout: slideLayout }),
+            title: typeof title === "string" ? truncate(title.trim(), 100) : title,
             bullets: Array.isArray(bullets) ? bullets.filter(bullet => typeof bullet === "string" && bullet.trim()).slice(0, 5)
               .map(bullet => truncate(bullet.trim(), 140)) : bullets,
             notes: typeof notes === "string" && notes.trim() ? truncate(notes.trim(), 4000) : sections[i].transcript };

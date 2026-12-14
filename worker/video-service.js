@@ -146,9 +146,10 @@ async function handleDraft(request, env, subject, file, duration, key, readBody)
   let version;
   if (input.action === "edit") {
     if (!validVideoSlides(input.slides, words) || !validVideoCues(input.cues, duration)) {
-      return fail("Use ordered slide word ranges and non-overlapping subtitles of at most two 42-character lines.", 400);
+      return fail("Use ordered, non-overlapping slide word ranges, supported layouts, and subtitles of at most two 42-character lines.", 400);
     }
-    version = { slides: input.slides.map(({ firstWord, lastWord, title, bullets, notes }) => ({ firstWord, lastWord, title, bullets, notes })),
+    version = { slides: input.slides.map(({ firstWord, lastWord, title, bullets, notes, layout }) =>
+      ({ firstWord, lastWord, title, bullets, notes, ...(layout === undefined ? {} : { layout }) })),
       cues: input.cues.map(({ text, start, end }) => ({ text, start, end })), generation: current.generation, kind: "Edit" };
   } else if (input.action === "revise") {
     if (typeof input.feedback !== "string" || !input.feedback.trim() || input.feedback.length > 1500) {

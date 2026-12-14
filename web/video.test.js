@@ -7,8 +7,9 @@ import worker from "../worker/index.js";
 import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "../worker/video-draft.js";
 import { readWav } from "../worker/voice-wav.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
-import { videoPptx, videoSrt, videoTimeline } from "./video-media.js";
+import { paintVideo, videoPptx, videoSrt, videoTimeline } from "./video-media.js";
 import { videoOpenSlide } from "./video-open-slide.js";
+import { insertVideoSlide, moveVideoSlide } from "./video-slides.js";
 
 const words = [
   { id: 1, text: "Good", start: 0.08, end: 0.3 },
@@ -62,10 +63,63 @@ test("PPTX contains Unicode text and speaker notes; SRT uses the audio timeline"
   assert.equal(videoSrt(createVideoCues(words)), "1\n00:00:00,080 --> 00:00:00,600\nGood morning.\n\n2\n00:00:01,400 --> 00:00:01,900\n大家好。\n");
 });
 
+test("adding and moving slides keep the timed draft ordered and non-overlapping", () => {
+  const first = { firstWord: 1, lastWord: 2, title: "Opening", bullets: [], notes: "Opening notes", layout: "title" };
+  const last = { firstWord: 3, lastWord: 3, title: "Closing", bullets: [], notes: "Closing notes", layout: "quote" };
+  const slides = [first, last];
+  const split = insertVideoSlide(slides, words, 0);
+  assert.deepEqual(split.map(({ firstWord, lastWord }) => [firstWord, lastWord]), [[1, 1], [2, 2], [3, 3]]);
+  assert.ok(validVideoSlides(split, words));
+  assert.equal(first.lastWord, 2);
+  assert.equal(insertVideoSlide(slides, words, 1), null);
+  assert.deepEqual(insertVideoSlide([{ ...first, lastWord: 1 }, last], words, 0)[1],
+    { firstWord: 2, lastWord: 2, title: "New slide", bullets: [], notes: "" });
+  const moved = moveVideoSlide(slides, 1, 0);
+  assert.deepEqual(moved, [
+    { ...last, firstWord: 1, lastWord: 2 },
+    { ...first, firstWord: 3, lastWord: 3 },
+  ]);
+  assert.ok(validVideoSlides(moved, words));
+  assert.equal(validVideoSlides([{ ...first, layout: "toString" }], words), false);
+});
+
+test("timed canvas and PPTX reflect the same slide layouts and retain captions or notes", async () => {
+  const bullets = ["Left column", "Right column"];
+  const slides = [
+    { firstWord: 1, lastWord: 2, title: "Compare", bullets, notes: "Compare notes", layout: "columns" },
+    { firstWord: 3, lastWord: 3, title: "Short quote", bullets, notes: "Quote notes", layout: "quote" },
+  ];
+  const drawn = [];
+  const canvas = { getContext: () => ({
+    createLinearGradient: () => ({ addColorStop() {} }),
+    fillRect() {},
+    fillText: (text, x, y) => drawn.push({ text, x, y }),
+    measureText: text => ({ width: text.length * 10 }),
+  }) };
+  const timeline = videoTimeline(slides, words, 2);
+  paintVideo(canvas, timeline, createVideoCues(words), 0.3);
+  const left = drawn.find(({ text }) => text === bullets[0]);
+  const right = drawn.find(({ text }) => text === bullets[1]);
+  assert.ok(right.x > left.x);
+  assert.equal(right.y, left.y);
+  drawn.length = 0;
+  paintVideo(canvas, timeline, createVideoCues(words), 1.5);
+  assert.ok(drawn.some(({ text, x }) => text === "“Short quote”" && x === 640));
+  assert.ok(drawn.some(({ text }) => text === "大家好。"));
+  assert.ok(drawn.every(({ text }) => !bullets.includes(text)));
+
+  const deck = unzipSync(await videoPptx(slides));
+  assert.match(strFromU8(deck["ppt/slides/slide1.xml"]), /Left column.*Right column/s);
+  const quote = strFromU8(deck["ppt/slides/slide2.xml"]);
+  assert.match(quote, /“Short quote”/);
+  assert.doesNotMatch(quote, /Left column|Right column/);
+  assert.match(strFromU8(deck["ppt/notesSlides/notesSlide2.xml"]), /Quote notes/);
+});
+
 test("Open Slide ZIP preserves ordered pages and keeps slide text out of executable source", async () => {
   const slides = [
     { firstWord: 1, lastWord: 2, title: '簡報 ${alert(1)}', bullets: ["第一點", "<img src=x onerror=alert(1)>"], notes: "你好。\n第二行" },
-    { firstWord: 3, lastWord: 3, title: "Next", bullets: [], notes: "Speaker notes" },
+    { firstWord: 3, lastWord: 3, title: "Next", bullets: [], notes: "Speaker notes", layout: "quote" },
   ];
   const blob = videoOpenSlide({ current: { slides, cues: [{ text: "private subtitle" }] }, words }, 2);
   const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
@@ -81,14 +135,14 @@ test("Open Slide ZIP preserves ordered pages and keeps slide text out of executa
     title: slides[0].title,
     pages: [
       { title: slides[0].title, bullets: slides[0].bullets, notes: "Suggested time: 0.5 s\n\n你好。\n第二行" },
-      { title: "Next", bullets: [], notes: "Suggested time: 0.5 s\n\nSpeaker notes" },
+      { title: "Next", bullets: [], notes: "Suggested time: 0.5 s\n\nSpeaker notes", layout: "quote" },
     ],
   });
   const entry = strFromU8(files["slides/recording/index.tsx"]);
   assert.match(entry, /import deck from "\.\/deck\.json"/);
   assert.match(entry, /export const notes = \[\s*deck\.pages\[0\]\.notes,\s*deck\.pages\[1\]\.notes,\s*\]/);
   assert.match(entry, /export default \[Page1, Page2\]/);
-  assert.deepEqual([...entry.matchAll(/function Page\d+\(\) \{[^}]*\} = deck\.pages\[(\d+)\];[\s\S]*?<h1>\{title\}<\/h1>/g)]
+  assert.deepEqual([...entry.matchAll(/function Page\d+\(\) \{[^}]*\} = deck\.pages\[(\d+)\];[\s\S]*?<h1>\{layout === "quote"[^}]+\}<\/h1>/g)]
     .map(([, index]) => Number(index)), [0, 1]);
   assert.doesNotMatch(entry, /alert\(1\)|dangerouslySetInnerHTML/);
 });
@@ -209,14 +263,16 @@ test("anonymous project owns uploaded originals, queues existing ASR, and persis
   assert.equal(base.current.slides[0].title, "Draft deck");
   assert.deepEqual(base.current.cues, createVideoCues(words));
   const edit = await post({ action: "edit", revision: base.revision,
-    slides: [{ ...base.current.slides[0], title: "Reviewed", firstWord: 2 }], cues: [{ start: 0.2, end: 0.7, text: "Hello" }] });
+    slides: [{ ...base.current.slides[0], title: "Reviewed", firstWord: 2, layout: "columns" }], cues: [{ start: 0.2, end: 0.7, text: "Hello" }] });
   assert.equal(edit.current.slides[0].firstWord, 2);
+  assert.equal(edit.current.slides[0].layout, "columns");
   const approved = await post({ action: "approval", revision: edit.revision, approved: true });
   assert.equal(approved.approved, true);
   await post({ action: "revise", revision: edit.revision, feedback: "Too old" }, 409);
   const revised = await post({ action: "revise", revision: approved.revision, feedback: "Tighten it" });
   assert.equal(revised.approved, false);
   assert.equal(revised.current.slides[0].title, "Revised");
+  assert.equal(revised.current.slides[0].layout, "columns");
   assert.equal(prompts.at(-1).current[0].title, "Reviewed");
   assert.equal(prompts.at(-1).feedback, "Tighten it");
   assert.deepEqual(revised.current.cues, edit.current.cues);
