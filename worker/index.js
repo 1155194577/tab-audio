@@ -9,8 +9,11 @@ import { handleMcp } from "./mcp.js";
 import { exportPath, handleEditLog } from "./edit-log.js";
 import { handleVideo } from "./video-service.js";
 import { editorAIInput, completeEditorTurn, logEditorTurn } from "./video-editor-ai.js";
+import { collabPath, handleVideoCollab } from "./video-editor-collab.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 import { editorAIRequestLimit } from "../web/video-editor-ai.js";
+
+export { VideoEditorRoom } from "./video-editor-collab.js";
 
 const routes = {
   "/api/usage": "GET",
@@ -59,6 +62,7 @@ export default {
     const path = url.pathname;
     if (path === "/api/score") return scoreAudio(request, env, url);
     if (path === "/api/video-editor-ai/chat/completions") return editorCompletion(request, env, ctx);
+    if (path === collabPath || path.startsWith(collabPath + "/")) return handleVideoCollab(request, env, url);
     if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
     if (path === "/video") return env.ASSETS.fetch(new Request(new URL("/video.html", url), request));
     if (path === "/video/editor" || path === "/video/editor/") {

@@ -20,6 +20,7 @@ const overlays = [
   ["scripts/openreel-tab-audio-ai.ts", "apps/web/src/services/tab-audio-ai.ts"],
   ["web/video-editor-ai.js", "apps/web/src/services/video-editor-ai.js"],
   ["scripts/openreel-tab-audio-ai-button.tsx", "apps/web/src/components/TabAudioAIButton.tsx"],
+  ["scripts/openreel-tab-audio-collab.ts", "apps/web/src/services/tab-audio-collab.ts"],
 ];
 const accountBridge = "web/account.js";
 const patch = join(import.meta.dirname, "openreel-tab-audio.patch");

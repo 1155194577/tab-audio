@@ -283,3 +283,143 @@
 +        pageTextClips(clips, args.offset as number | undefined, args.limit as number | undefined);
 +      return { ok: true, summary: "Text overlays", data };
 +    }
+--- a/apps/web/src/services/collab/collab-session.ts
++++ b/apps/web/src/services/collab/collab-session.ts
+@@ -2 +2 @@
+-import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
++import { collabDefaultServer, CollabJoinError, isTabAudioCollabServer, rememberTabAudioInvite, tabAudioRoomRequest, tabAudioRoomSocket, tabAudioRoomTicket } from "../tab-audio-collab";
+@@ -50 +50 @@
+-    const url = new URL(input || OPENREEL_CLOUD_URL);
++    const url = new URL(input || collabDefaultServer);
+@@ -132 +132 @@
+-  start(): void {
++  start(ticket?: string): void {
+@@ -135 +135 @@
+-    this.connect();
++    void this.connect(ticket);
+@@ -146,3 +146,14 @@
+-  private connect(): void {
+-    if (this.stopped) return;
+-    const socket = new WebSocket(socketUrl(this.invite.server, this.invite.roomId));
++  private async connect(ticket?: string): Promise<void> {
++    if (this.stopped) return;
++    let socket: WebSocket | null;
++    try {
++      socket = isTabAudioCollabServer(this.invite.server)
++        ? await tabAudioRoomSocket(this.invite.roomId, () => this.stopped, ticket)
++        : new WebSocket(socketUrl(this.invite.server, this.invite.roomId));
++    } catch (error) {
++      if (this.stopped) return;
++      if (error instanceof CollabJoinError) return this.fail(error.message);
++      this.engine.handleClose();
++      return this.reconnect();
++    }
++    if (!socket) return;
+@@ -169,2 +180 @@
+-      const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.attempt++);
+-      this.reconnectTimer = setTimeout(() => this.connect(), delay);
++      this.reconnect();
+@@ -174,0 +185,5 @@
++  private reconnect(): void {
++    const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.attempt++);
++    this.reconnectTimer = setTimeout(() => void this.connect(), delay);
++  }
++
+@@ -247 +262 @@
+-function begin(invite: CollabInvite, name: string, adoptCurrentProject: boolean, invites: { editor: string; viewer: string } | null): void {
++function begin(invite: CollabInvite, name: string, adoptCurrentProject: boolean, invites: { editor: string; viewer: string } | null, ticket?: string): void {
+@@ -256 +271 @@
+-  session.start();
++  session.start(ticket);
+@@ -263 +278,3 @@
+-  const response = await fetch(`${server}/v1/collab/rooms`, { method: "POST", headers: { Authorization: `Bearer ${anonymousUserId()}` } });
++  const response = isTabAudioCollabServer(server)
++    ? await tabAudioRoomRequest()
++    : await fetch(`${server}/v1/collab/rooms`, { method: "POST", headers: { Authorization: `Bearer ${anonymousUserId()}` } });
+@@ -269 +286 @@
+-  const link = (key: string) => buildInviteLink(base, { roomId: room.roomId, key, server }, OPENREEL_CLOUD_URL);
++  const link = (key: string) => buildInviteLink(base, { roomId: room.roomId, key, server }, collabDefaultServer);
+@@ -274 +291 @@
+-export function joinCollab(invite: CollabInvite, name: string): void {
++export async function joinCollab(invite: CollabInvite, name: string): Promise<void> {
+@@ -280 +297,11 @@
+-  begin({ ...invite, server }, name, false, null);
++  if (invite.editorOrigin && invite.editorOrigin !== location.origin) {
++    location.assign(buildInviteLink(`${invite.editorOrigin}/video/editor/`, invite, invite.editorOrigin));
++    return;
++  }
++  let ticket: string | undefined;
++  if (isTabAudioCollabServer(server)) {
++    rememberTabAudioInvite(invite);
++    ticket = await tabAudioRoomTicket(invite.roomId);
++  }
++  rememberTabAudioInvite();
++  begin({ ...invite, server }, name, false, null, ticket);
+--- a/apps/web/src/hooks/useCollabInvite.ts
++++ b/apps/web/src/hooks/useCollabInvite.ts
+@@ -3,0 +4 @@
++import { pendingTabAudioInvite } from "../services/tab-audio-collab";
+@@ -12 +13 @@
+-    const invite = parseInviteHash(window.location.hash);
++    const invite = parseInviteHash(window.location.hash) ?? parseInviteHash(pendingTabAudioInvite());
+--- a/apps/web/src/components/editor/CollaborationDialog.tsx
++++ b/apps/web/src/components/editor/CollaborationDialog.tsx
+@@ -6 +6 @@
+-import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
++import { collabDefaultServer, isTabAudioCollabServer, rememberTabAudioInvite } from "../../services/tab-audio-collab";
+@@ -122,2 +122,4 @@
+-      mod.joinCollab(invite, who);
++      await mod.joinCollab(invite, who);
+       setLink("");
++    } catch (e) {
++      useCollabStore.getState().setError(e instanceof Error ? e.message : "Could not join the collaboration room.");
+@@ -158 +158,3 @@
+-                <p className="text-xs text-fg-muted">{t("Anyone with a link can join, so share it only with people you trust. The key lives after the # and is never sent to a web server.")}</p>
++                <p className="text-xs text-fg-muted">{isTabAudioCollabServer(sessionInfo.server)
++                  ? t("Anyone signed in to Tab Audio with this link can join. Share it only with people you trust.")
++                  : t("Anyone with a link can join, so share it only with people you trust. The key lives after the # and is never sent to a web server.")}</p>
+@@ -176 +180 @@
+-                {pendingInvite.server && pendingInvite.server !== OPENREEL_CLOUD_URL && (
++                {pendingInvite.server && pendingInvite.server !== collabDefaultServer && (
+@@ -182 +186 @@
+-                  <Button type="button" variant="secondary" onClick={() => useCollabStore.getState().setPendingInvite(null)}>{t("Not now")}</Button>
++                  <Button type="button" variant="secondary" onClick={() => { rememberTabAudioInvite(); useCollabStore.getState().setPendingInvite(null); }}>{t("Not now")}</Button>
+@@ -195 +199 @@
+-                  {advanced && <Input aria-label={t("Collaboration server")} placeholder={OPENREEL_CLOUD_URL} value={server} onChange={(event) => setServer(event.target.value)} />}
++                  {advanced && <Input aria-label={t("Collaboration server")} placeholder={collabDefaultServer} value={server} onChange={(event) => setServer(event.target.value)} />}
+@@ -199,0 +204,5 @@
++                  {invite?.editorOrigin && invite.editorOrigin !== location.origin && (
++                    <p className="rounded-md border border-border bg-status-warning/10 px-3 py-2 text-xs">
++                      {t("This invite opens the editor on another server:")} <strong>{invite.editorOrigin}</strong>
++                    </p>
++                  )}
+--- a/apps/web/src/services/collab/collab-store.ts
++++ b/apps/web/src/services/collab/collab-store.ts
+@@ -12,0 +13 @@
++  editorOrigin?: string;
+@@ -75 +76,10 @@
+-  return parseInviteHash(index >= 0 ? trimmed.slice(index) : trimmed);
++  const invite = parseInviteHash(index >= 0 ? trimmed.slice(index) : trimmed);
++  if (!invite || invite.server) return invite;
++  try {
++    const url = new URL(trimmed);
++    if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password &&
++        /^\/video\/editor\/?$/.test(url.pathname) && url.hash.startsWith("#/editor?")) {
++      return { ...invite, server: url.origin, editorOrigin: url.origin };
++    }
++  } catch { /* A bare invite fragment uses the default server. */ }
++  return invite;
+--- a/apps/web/src/services/collab/collab-store.test.ts
++++ b/apps/web/src/services/collab/collab-store.test.ts
+@@ -19,0 +20,11 @@
++
++  it("uses the deployment origin of a hosted editor link without overriding its explicit server", () => {
++    const fragment = `#/editor?collab=${ROOM}&ck=k`;
++    const origin = "https://preview.example";
++    expect(parseInviteLink(`${origin}/video/editor/${fragment}`)).toEqual({
++      roomId: ROOM, key: "k", server: origin, editorOrigin: origin,
++    });
++    expect(parseInviteLink(`${origin}/video/editor${fragment}&cs=https://remote.example`))
++      .toEqual({ roomId: ROOM, key: "k", server: "https://remote.example" });
++    expect(parseInviteLink(fragment)).toEqual({ roomId: ROOM, key: "k", server: "" });
++  });
