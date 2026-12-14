@@ -9,7 +9,7 @@ import { readWav } from "../worker/voice-wav.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
 import { paintVideo, videoPptx, videoSrt, videoTimeline } from "./video-media.js";
 import { videoOpenSlide } from "./video-open-slide.js";
-import { insertVideoSlide, moveVideoSlide } from "./video-slides.js";
+import { clampVideoSlideIndex, insertVideoSlide, moveVideoSlide } from "./video-slides.js";
 
 const words = [
   { id: 1, text: "Good", start: 0.08, end: 0.3 },
@@ -61,6 +61,13 @@ test("PPTX contains Unicode text and speaker notes; SRT uses the audio timeline"
   assert.match(strFromU8(deck["ppt/slides/slide1.xml"]), /簡報.*第 1 點/s);
   assert.match(strFromU8(deck["ppt/notesSlides/notesSlide1.xml"]), /你好，這是講者筆記。/);
   assert.equal(videoSrt(createVideoCues(words)), "1\n00:00:00,080 --> 00:00:00,600\nGood morning.\n\n2\n00:00:01,400 --> 00:00:01,900\n大家好。\n");
+});
+
+test("the presentation index stays in range when a restored draft has fewer slides", () => {
+  const index = clampVideoSlideIndex(4, 2);
+  assert.equal(index, 1);
+  assert.equal(clampVideoSlideIndex(index - 1, 2), 0);
+  assert.equal(clampVideoSlideIndex(index + 1, 2), 1);
 });
 
 test("adding and moving slides keep the timed draft ordered and non-overlapping", () => {

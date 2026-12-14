@@ -1,5 +1,7 @@
 import { maxSlides } from "../worker/video-draft.js";
 
+export const clampVideoSlideIndex = (index, count) => Math.max(0, Math.min(index, count - 1));
+
 export function moveVideoSlide(slides, from, to) {
   if (from === to || !slides[from] || !slides[to]) return slides;
   const ordered = [...slides];

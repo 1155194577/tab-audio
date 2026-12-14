@@ -2,7 +2,7 @@ import { Box, Button, Dialog, MenuItem, Stack, TextField, Typography } from "@mu
 import { useEffect, useRef, useState } from "react";
 import { maxSlides, videoSlideLayouts } from "../worker/video-draft.js";
 import { paintVideoSlide, videoFonts, videoHeight, videoTimeline, videoWidth } from "./video-media.js";
-import { insertVideoSlide, moveVideoSlide } from "./video-slides.js";
+import { clampVideoSlideIndex, insertVideoSlide, moveVideoSlide } from "./video-slides.js";
 
 const stamp = time => `${Number(time).toFixed(2)} s`;
 const numeric = value => value === "" ? "" : Number(value);
@@ -24,13 +24,15 @@ function SlideCanvas({ slide, index, total, presenting = false }) {
 
 export function VideoSlideEditor({ slides, words, duration, disabled, changeSlide, replaceSlides }) {
   const [selected, setSelected] = useState(0);
-  const [presenting, setPresenting] = useState(null);
-  const index = Math.min(selected, slides.length - 1);
+  const [presentationIndex, setPresenting] = useState(null);
+  const presenting = presentationIndex === null ? null : clampVideoSlideIndex(presentationIndex, slides.length);
+  const index = clampVideoSlideIndex(selected, slides.length);
   const slide = slides[index];
   const { start, end } = videoTimeline([slide], words, duration)[0];
   const insertion = insertVideoSlide(slides, words, index);
   const update = patch => changeSlide(index, patch);
-  const present = offset => setPresenting(current => Math.max(0, Math.min(slides.length - 1, current + offset)));
+  const present = offset => setPresenting(current => current === null ? null :
+    clampVideoSlideIndex(clampVideoSlideIndex(current, slides.length) + offset, slides.length));
   function wordLabel(id) {
     const word = words.find(item => item.id === id);
     return word ? `${word.text} · ${stamp(word.start)}` : "";
