@@ -275,12 +275,12 @@ export async function handleMediaStorage(request, env, url, readBody) {
     if (section === "projects") {
       if (!id) {
         if (method !== "GET") return methodNotAllowed("GET");
-        const { results } = await env.DB.prepare(`SELECT p.project_id, p.name, p.size, p.modified_at,
-          (SELECT COUNT(*) FROM media_objects m WHERE m.subject = p.subject AND m.project_id = p.project_id AND m.media_id != '' AND m.status = 'ready') AS media,
-          (SELECT COALESCE(SUM(size), 0) FROM media_objects m WHERE m.subject = p.subject AND m.project_id = p.project_id AND m.media_id != '' AND m.status = 'ready') AS media_bytes
-          FROM media_objects p WHERE p.subject = ? AND p.media_id = '' AND p.status = 'ready' ORDER BY p.modified_at DESC LIMIT 200`).bind(subject).all();
-        return json({ projects: results.map(row => ({ projectId: row.project_id, name: row.name, modifiedAt: row.modified_at,
-          size: row.size + row.media_bytes, media: row.media })) });
+        const { results } = await env.DB.prepare(`SELECT project_id, MAX(CASE WHEN media_id = '' THEN name END) AS name,
+          COALESCE(MAX(CASE WHEN media_id = '' THEN modified_at END), MAX(created_at)) AS modified_at, SUM(size) AS size,
+          SUM(media_id != '') AS media, MAX(media_id = '') AS saved
+          FROM media_objects WHERE subject = ? AND status = 'ready' GROUP BY project_id ORDER BY modified_at DESC LIMIT 200`).bind(subject).all();
+        return json({ projects: results.map(row => ({ projectId: row.project_id, name: row.name ?? "Unfinished sync",
+          modifiedAt: row.modified_at, size: row.size, media: row.media, incomplete: !row.saved })) });
       }
       if (!idPattern.test(id) || more !== undefined) return notFound();
       if (sub === undefined) {

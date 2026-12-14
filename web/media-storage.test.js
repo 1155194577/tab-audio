@@ -164,6 +164,7 @@ test("cloud storage enforces plan caps, uploads in parts, expires Free raw video
   const listed = await (await call("/projects", { headers: alice })).json();
   assert.equal(listed.projects.length, 1);
   assert.equal(listed.projects[0].media, 1);
+  assert.equal(listed.projects[0].incomplete, false);
 
   const used = (await (await call("", { headers: alice })).json()).used;
   assert.ok(used > bytes.byteLength);
@@ -210,6 +211,14 @@ test("cloud storage enforces plan caps, uploads in parts, expires Free raw video
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM media_objects").get().n, 1);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM media_shares").get().n, 0);
   assert.equal([...VOICE.objects.keys()].filter(key => key.includes("/media/")).length, 0);
+
+  const orphan = await (await call("/projects/p9/media/x", { method: "POST", headers: alice,
+    json: { name: "x.mp3", type: "audio/mpeg", size: 3 } })).json();
+  const orphanPart = await (await call(`/objects/${orphan.objectId}/parts/1`, { method: "PUT", headers: alice, body: new Uint8Array(3) })).json();
+  await call(`/objects/${orphan.objectId}/complete`, { method: "POST", headers: alice, json: { parts: [orphanPart] } });
+  const unfinished = (await (await call("/projects", { headers: alice })).json()).projects.find(item => item.projectId === "p9");
+  assert.deepEqual([unfinished.incomplete, unfinished.size], [true, 3]);
+  assert.equal((await call("/projects/p9", { method: "DELETE", headers: alice })).status, 200);
 
   const small = await (await call("/projects/p1/media/m3", { method: "POST", headers: alice,
     json: { name: "a.mp3", type: "audio/mpeg", size: 3, fingerprint } })).json();

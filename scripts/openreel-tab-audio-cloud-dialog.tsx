@@ -126,7 +126,7 @@ export function TabAudioCloudDialog({ open, onOpenChange }: { open: boolean; onO
                   <li key={item.projectId} className="flex items-center gap-2 text-xs">
                     <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
                     <span className="text-fg-2">{formatBytes(item.size)}</span>
-                    <Button type="button" size="sm" variant="ghost" disabled={!!busy || item.projectId === project.id} onClick={() => void run("open", async signal => {
+                    <Button type="button" size="sm" variant="ghost" disabled={!!busy || item.incomplete || item.projectId === project.id} title={item.incomplete ? t("This sync did not finish. Delete it or sync the project again.") : undefined} onClick={() => void run("open", async signal => {
                       const { restored, failed } = await openCloudProject(item.projectId, setProgress, signal);
                       return t("Opened {name} with {count} files.", { name: item.name, count: restored }) + failedNote(failed);
                     })}>{t("Open")}</Button>
