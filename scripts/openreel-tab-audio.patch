@@ -740,11 +740,11 @@
  import "./editor-responsive.css";
  import { useT } from "@openreel/i18n/react";
 +import { ChromeLayoutMenu, useHiddenChrome, type ChromeRegion } from "../../services/tab-audio-chrome";
-+import { useChatPip } from "../../services/tab-audio-chat-pip";
++import { closeChatPip, useChatPip } from "../../services/tab-audio-chat-pip";
  
  // Spotlight tours: loaded on the web build (first-run auto-start) or when a tour is requested; never on the desktop first-paint path.
  const TourHost = React.lazy(() => import("./tour/TourHost"));
-@@ -392,6 +394,10 @@
+@@ -392,6 +394,13 @@
    const [timelineVh, setTimelineVh] = useDockSize("timelineVh");
  
    const chatVisible = panels.agentChat?.visible ?? false;
@@ -752,9 +752,57 @@
 +  const isHidden = (region: ChromeRegion) => hiddenChrome.includes(region);
 +  const chatDetached = useChatPip((state) => state.window !== null);
 +  const chatInGrid = chatVisible && !chatDetached;
++  useEffect(() => {
++    if (!chatVisible && chatDetached) closeChatPip();
++  }, [chatVisible, chatDetached]);
    useEffect(() => {
      if (chatVisible) {
        setHasOpenedChat(true);
+@@ -443,20 +452,23 @@
+       const target = resizeRef.current;
+       if (!root || !target) return;
+       const rect = root.getBoundingClientRect();
+-      const chatOpen =
+-        useUIStore.getState().panels.agentChat?.visible ?? false;
+-      const leftWidth = chatOpen ? chatRef.current : mediaRef.current;
++      const chatOpen = useUIStore.getState().panels.agentChat?.visible && !useChatPip.getState().window;
++      const hidden = useHiddenChrome.getState().hidden;
++      const leftWidth = hidden.includes("left") ? 0 : (chatOpen ? chatRef.current : mediaRef.current) + RESIZE_HANDLE;
++      const rightWidth = hidden.includes("right") ? 0 : inspectorRef.current + RESIZE_HANDLE;
++      const railWidth = hidden.includes("rail") ? 0 : RAIL_WIDTH;
++      const stageMin = hidden.includes("stage") ? 0 : MIN_STAGE_W;
+-
++
+       if (target === "media") {
+         const maxByStage =
+-          rect.width - RAIL_WIDTH - inspectorRef.current - 2 * RESIZE_HANDLE - MIN_STAGE_W;
++          rect.width - railWidth - rightWidth - RESIZE_HANDLE - stageMin;
+         setMediaWidth(
+-          clamp(e.clientX - rect.left - RAIL_WIDTH, MIN_MEDIA_W, Math.min(MAX_MEDIA_W, maxByStage)),
++          clamp(e.clientX - rect.left - railWidth, MIN_MEDIA_W, Math.min(MAX_MEDIA_W, maxByStage)),
+         );
+         return;
+       }
+       if (target === "inspector") {
+         const maxByStage =
+-          rect.width - RAIL_WIDTH - leftWidth - 2 * RESIZE_HANDLE - MIN_STAGE_W;
++          rect.width - railWidth - leftWidth - RESIZE_HANDLE - stageMin;
+         setInspectorWidth(
+           clamp(
+@@ -466,11 +478,7 @@
+       }
+       if (target === "chat") {
+-        const maxByStage =
+-          rect.width -
+-          RAIL_WIDTH - inspectorRef.current -
+-          2 * RESIZE_HANDLE -
+-          MIN_STAGE_W;
++        const maxByStage = rect.width - railWidth - rightWidth - RESIZE_HANDLE - stageMin;
+         setChatWidth(
+           clamp(
+-            e.clientX - rect.left - RAIL_WIDTH,
++            e.clientX - rect.left - railWidth,
+             MIN_CHAT_W,
 @@ -540,9 +546,17 @@
    // Grid template uses inline CSS for the resizable columns. The CSS
    // variables `--media-w`, `--inspector-w`, `--tl-height` are kept in
@@ -783,7 +831,7 @@
 -        gridTemplateColumns: `${RAIL_WIDTH}px ${chatVisible ? chatWidth : mediaWidth}px ${RESIZE_HANDLE}px minmax(0, 1fr) ${RESIZE_HANDLE}px ${inspectorWidth}px`,
 -        gridTemplateRows: `minmax(0, 1fr) ${RESIZE_HANDLE}px ${effectiveTimelineVh}vh`,
 -        gridTemplateAreas: chatVisible
-+        gridTemplateColumns: `${railVisible ? RAIL_WIDTH : 0}px ${leftVisible ? leftWidth : 0}px ${leftVisible ? RESIZE_HANDLE : 0}px ${stageVisible ? "minmax(0, 1fr)" : 0}px ${rightVisible ? RESIZE_HANDLE : 0}px ${rightVisible ? inspectorWidth : 0}px`,
++        gridTemplateColumns: `${railVisible ? RAIL_WIDTH : 0}px ${leftVisible ? leftWidth : 0}px ${leftVisible ? RESIZE_HANDLE : 0}px ${stageVisible ? "minmax(0, 1fr)" : "0px"} ${rightVisible ? RESIZE_HANDLE : 0}px ${rightVisible ? inspectorWidth : 0}px`,
 +        gridTemplateRows: `minmax(0, 1fr) ${timelineHidden ? 0 : RESIZE_HANDLE}px ${effectiveTimelineVh}vh`,
 +        gridTemplateAreas: chatInGrid
            ? "'rail chat mh stage ih inspector' 'th th th th th th' 'timeline timeline timeline timeline timeline timeline'"
@@ -794,7 +842,7 @@
        className={`editor-shell w-full h-full bg-bg text-fg overflow-hidden font-sans select-none relative z-20 flex flex-col ${compact ? "editor-compact" : ""} ${phone ? "editor-phone" : ""}`}
      >
 -      <Toolbar />
-+      {!isHidden("toolbar") && <Toolbar />}
++      <div hidden={isHidden("toolbar")} className="contents"><Toolbar /></div>
        <ProjectLockBanner />
        <MissingFontsBanner />
  
@@ -816,7 +864,8 @@
            style={{ gridArea: "media" }}
          >
 @@ -597,13 +611,13 @@
-           hidden={compact}
+-          hidden={compact}
++          hidden={compact || !leftVisible}
            className="editor-resizer grid place-items-center cursor-col-resize group/h"
            style={{ gridArea: "mh" }}
 -          onMouseDown={beginResize(chatVisible ? "chat" : "media")}
@@ -840,6 +889,13 @@
          >
            <PanelErrorBoundary name="Stage">
              <Preview />
+@@ -627,5 +642,5 @@
+         <><div
+-          hidden={compact}
++          hidden={compact || !rightVisible}
+           className="editor-resizer grid place-items-center cursor-col-resize group/h"
+           style={{ gridArea: "ih" }}
+           onMouseDown={beginResize("inspector")}
 @@ -634,16 +649,16 @@
  
          <div
@@ -865,10 +921,17 @@
              <div
                id="editor-panel-chat"
 -              hidden={phone || !chatVisible || (compact && compactPanel !== "chat")}
-+              hidden={phone || !chatInGrid || (compact && compactPanel !== "chat")}
++              hidden={phone || !leftVisible || !chatInGrid || (compact && compactPanel !== "chat")}
                className="editor-panel bg-bg-1 min-w-0 min-h-0 overflow-hidden workspace-surface"
                style={{ gridArea: "chat" }}
              >
+@@ -686,5 +701,5 @@
+         <div
+-          hidden={compact}
++          hidden={compact || timelineHidden}
+           className="editor-resizer grid place-items-center cursor-row-resize group/h"
+           style={{ gridArea: "th" }}
+           onMouseDown={beginResize("timeline")}
 @@ -694,7 +709,7 @@
  
          <div
@@ -939,15 +1002,46 @@
  
    useEffect(() => {
      const el = scrollRef.current?.querySelector<HTMLDivElement>("[data-radix-scroll-area-viewport]");
-@@ -244,7 +248,7 @@
+@@ -176,10 +180,12 @@
++  const openConnection = () => {
++    if (pipWindow) closeChatPip();
++    useEditorWorkspaceStore.getState().setAIConnectionOpen(true);
++  };
+   const actionMenu = (
+-            <DropdownMenuContent align="end" className="w-64">
++            <DropdownMenuContent align="end" className="w-64" portalContainer={pipWindow?.document.body}>
+               {phone && <DropdownMenuItem disabled={busy || !messages.length} onSelect={() => { newChat(); setDraft(""); setHistoryOpen(false); }}><Plus/>{t("New chat")}</DropdownMenuItem>}
+               <DropdownMenuItem
+-                onSelect={() =>
+-                  useEditorWorkspaceStore.getState().setAIConnectionOpen(true)
+-                }
++                onSelect={openConnection}
+               >
+                 <Settings />
+                 {t("AI connection settings")}
+@@ -250,9 +256,9 @@
        <span className={configured ? "is-configured" : ""} aria-hidden/><span>{configured ? `${providerName} · ${aiModelLabel(connection.provider, connection.model)}` : t("Connect a model")}</span>
      </ShadcnButton></DropdownMenuTrigger>{actionMenu}</DropdownMenu>}
      auxiliary={auxiliary}>{conversation}</MobileAISheet></Suspense>;
 -  return (
 +  const chatPanel = (
-     <div className="workspace-chat relative flex h-full flex-col bg-bg-1" data-tour="ai-chat">
+-    <div className="workspace-chat relative flex h-full flex-col bg-bg-1" data-tour="ai-chat">
++    <div className="workspace-chat relative flex h-full flex-col bg-bg-1 text-fg" data-tour="ai-chat">
        <header className="workspace-chat-header">
          <span className="shrink-0 text-[13px] font-semibold text-fg">
+           {t("Assistant")}
+         </span>
+@@ -257,9 +263,7 @@
+           title={configured ? `${providerName} · ${connection.model}` : t("No model connected. Open AI connection settings")}
+           variant="secondary"
+           className="workspace-provider-pill"
+-          onClick={() =>
+-            useEditorWorkspaceStore.getState().setAIConnectionOpen(true)
+-          }
++          onClick={openConnection}
+         >
+           <ConnectionStatus
+             ready={configured}
 @@ -268,6 +272,18 @@
          </ShadcnButton>
          <div className="workspace-chat-actions ml-auto flex items-center">
@@ -967,6 +1061,15 @@
              aria-label={t("New chat")}
              title={t("New chat")}
              variant="ghost"
+@@ -289,7 +305,7 @@
+           >
+             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+           </ShadcnButton>
+-          <DropdownMenu>
++          <DropdownMenu modal={!pipWindow}>
+             <DropdownMenuTrigger asChild>
+               <ShadcnButton
+                 variant="ghost"
 @@ -310,5 +326,6 @@
        <Suspense fallback={null}><CoachMarks/></Suspense>
      </div>
@@ -982,11 +1085,94 @@
  import { translateNow } from "@openreel/i18n/translate";
  import { useT } from "@openreel/i18n/react";
  import { getPrimarySelectedTrackId } from "./timeline/primary-track";
-@@ -1484,6 +1485,7 @@
+@@ -1482,6 +1483,7 @@
+           </PopoverContent>
+         </ShadcnPopover>
++        <ChromeClose region="timeline" />
          <RenderCacheControls />
          <div className="workspace-timeline-summary">{t("{count} tracks ·", { count: tracks.length })} {project.timeline.duration > 0 ? t("{count} clips", { count: tracks.reduce((sum,track) => sum+track.clips.length,0)+(project.textClips?.length??0)+(project.shapeClips?.length??0)+(project.svgClips?.length??0)+(project.stickerClips?.length??0) }) : t("empty")}</div>
          <Slider aria-label={t("Timeline zoom")} className="workspace-timeline-zoom" min={ZOOM_PRESETS.MIN} max={ZOOM_PRESETS.MAX} value={[pixelsPerSecond]} onValueChange={([value]) => setZoom(value)} />
-+        <ChromeClose region="timeline" />
        </div>
-   );
- 
+--- a/apps/web/src/components/editor/EditorInterface.responsive.test.tsx
++++ b/apps/web/src/components/editor/EditorInterface.responsive.test.tsx
+@@ -3,3 +3,4 @@
+ import { EditorInterface } from "./EditorInterface";
++import { useHiddenChrome } from "../../services/tab-audio-chrome";
+ import { useProjectStore } from "../../stores/project-store";
+ import { useUIStore } from "../../stores/ui-store";
+@@ -112,4 +113,22 @@
+     expect(useProjectStore.getState().getClip("graph")?.keyframes).toEqual(keys);
+     expect(useProjectStore.getState().canUndo()).toBe(false);
+   });
++
++  it("restores interface regions without remounting the toolbar", async () => {
++    coarsePointer = false; hover = true; resize(1440);
++    const view = render(<EditorInterface/>);
++    try {
++      const toolbar = await view.findByRole("banner");
++      const grid = view.container.querySelector<HTMLElement>(".editor-workspace")!;
++      expect(grid.style.gridTemplateColumns).toContain("minmax(0, 1fr)");
++      expect(grid.style.gridTemplateColumns).not.toContain("minmax(0, 1fr)px");
++      fireEvent.click(view.getByRole("button", { name: "Interface layout" }));
++      fireEvent.click(view.getByRole("button", { name: /Toolbar/ }));
++      fireEvent.click(view.getByRole("button", { name: /Preview/ }));
++      expect(toolbar.parentElement).toHaveAttribute("hidden");
++      expect(grid.style.gridTemplateColumns).not.toContain("minmax");
++      fireEvent.click(view.getByRole("button", { name: "Show everything" }));
++      expect(view.getByRole("banner")).toBe(toolbar);
++    } finally { act(() => useHiddenChrome.getState().showAll()); }
++  });
+ });
+--- a/apps/web/src/components/editor/chat/ChatPanel.mobile.test.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.mobile.test.tsx
+@@ -2,3 +2,4 @@
+-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
++import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { ChatPanel } from "./ChatPanel";
++import { useChatPip } from "../../../services/tab-audio-chat-pip";
+@@ -68,4 +69,28 @@
+     expect(screen.getByRole("button",{name:"Undo all edits in the last AI turn"})).toBeDisabled();
+     expect(useProjectStore.getState().getAllTextClips()).toHaveLength(2);
+   });
+ });
++
++it("opens assistant actions inside the floating document and preserves the draft when docking", async () => {
++  resize(false);
++  mount();
++  const editorInput = screen.getByRole("textbox", { name: "AI edit request" });
++  fireEvent.change(editorInput, { target: { value: "Preserve this draft" } });
++  const frame = document.body.appendChild(document.createElement("iframe"));
++  try {
++    const floating = within(frame.contentDocument!.body);
++    act(() => useChatPip.getState().setWindow(frame.contentWindow));
++    const trigger = floating.getByRole("button", { name: "Assistant actions" });
++    fireEvent.keyDown(trigger, { key: "ArrowDown" });
++    const history = await floating.findByRole("menuitemcheckbox", { name: "Conversation history" });
++    expect(screen.queryByRole("menu")).toBeNull();
++    fireEvent.click(history);
++    await waitFor(() => expect(floating.queryByRole("menu")).toBeNull());
++    expect(floating.getByRole("textbox", { name: "AI edit request" })).toHaveValue("Preserve this draft");
++    act(() => useChatPip.getState().setWindow(null));
++    expect(screen.getByRole("textbox", { name: "AI edit request" })).toHaveValue("Preserve this draft");
++  } finally {
++    act(() => useChatPip.getState().setWindow(null));
++    frame.remove();
++  }
++});
+--- a/packages/ui/src/components/dropdown-menu.tsx
++++ b/packages/ui/src/components/dropdown-menu.tsx
+@@ -53,8 +53,10 @@
+ const DropdownMenuContent = React.forwardRef<
+   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
+-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
+->(({ className, sideOffset = 4, ...props }, ref) => (
+-  <DropdownMenuPrimitive.Portal>
++  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & {
++    portalContainer?: React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Portal>["container"]
++  }
++>(({ className, sideOffset = 4, portalContainer, ...props }, ref) => (
++  <DropdownMenuPrimitive.Portal container={portalContainer}>
+     <DropdownMenuPrimitive.Content
+       ref={ref}
+       sideOffset={sideOffset}
