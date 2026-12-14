@@ -758,16 +758,29 @@
    useEffect(() => {
      if (chatVisible) {
        setHasOpenedChat(true);
-@@ -443,20 +452,23 @@
+@@ -415,12 +424,6 @@
+-  const mediaRef = useRef(mediaWidth);
++  const workspaceRef = useRef<HTMLDivElement>(null);
++  const leftResizerRef = useRef<HTMLDivElement>(null);
+   const inspectorRef = useRef(inspectorWidth);
+-  const chatRef = useRef(chatWidth);
+-  useEffect(() => {
+-    mediaRef.current = mediaWidth;
+-  }, [mediaWidth]);
+   useEffect(() => {
+     inspectorRef.current = inspectorWidth;
+   }, [inspectorWidth]);
+-  useEffect(() => {
+-    chatRef.current = chatWidth;
+-  }, [chatWidth]);
+@@ -442,37 +445,39 @@
        const target = resizeRef.current;
        if (!root || !target) return;
        const rect = root.getBoundingClientRect();
 -      const chatOpen =
 -        useUIStore.getState().panels.agentChat?.visible ?? false;
 -      const leftWidth = chatOpen ? chatRef.current : mediaRef.current;
-+      const chatOpen = useUIStore.getState().panels.agentChat?.visible && !useChatPip.getState().window;
 +      const hidden = useHiddenChrome.getState().hidden;
-+      const leftWidth = hidden.includes("left") ? 0 : (chatOpen ? chatRef.current : mediaRef.current) + RESIZE_HANDLE;
 +      const rightWidth = hidden.includes("right") ? 0 : inspectorRef.current + RESIZE_HANDLE;
 +      const railWidth = hidden.includes("rail") ? 0 : RAIL_WIDTH;
 +      const stageMin = hidden.includes("stage") ? 0 : MIN_STAGE_W;
@@ -784,12 +797,23 @@
          return;
        }
        if (target === "inspector") {
++        const gridRect = workspaceRef.current?.getBoundingClientRect();
++        if (!gridRect) return;
++        const leftEdge = hidden.includes("left")
++          ? gridRect.left + railWidth
++          : leftResizerRef.current?.getBoundingClientRect().right ?? gridRect.left + railWidth;
          const maxByStage =
 -          rect.width - RAIL_WIDTH - leftWidth - 2 * RESIZE_HANDLE - MIN_STAGE_W;
-+          rect.width - railWidth - leftWidth - RESIZE_HANDLE - stageMin;
++          gridRect.right - leftEdge - RESIZE_HANDLE - stageMin;
          setInspectorWidth(
            clamp(
-@@ -466,11 +478,7 @@
+-            rect.right - e.clientX,
++            gridRect.right - e.clientX,
+             MIN_INSPECTOR_W,
+             Math.min(MAX_INSPECTOR_W, maxByStage),
+           ),
+         );
+         return;
        }
        if (target === "chat") {
 -        const maxByStage =
@@ -803,7 +827,7 @@
 -            e.clientX - rect.left - RAIL_WIDTH,
 +            e.clientX - rect.left - railWidth,
              MIN_CHAT_W,
-@@ -540,9 +546,30 @@
+@@ -540,9 +545,30 @@
    // Grid template uses inline CSS for the resizable columns. The CSS
    // variables `--media-w`, `--inspector-w`, `--tl-height` are kept in
    // sync via the effect above so other components can use them too.
@@ -837,7 +861,7 @@
    const gridStyle: React.CSSProperties = compact
      ? {
          gridTemplateColumns: "minmax(0, 1fr)",
-@@ -552,9 +579,9 @@
+@@ -552,9 +578,9 @@
          gridTemplateAreas: compactPanel === "media" ? "'stage' 'rail' 'media'" : `'stage' '${compactPanel}'`,
        }
      : {
@@ -850,7 +874,7 @@
            ? "'rail chat mh stage ih inspector' 'th th th th th th' 'timeline timeline timeline timeline timeline timeline'"
            : "'rail media mh stage ih inspector' 'th th th th th th' 'timeline timeline timeline timeline timeline timeline'",
        };
-@@ -566,7 +593,7 @@
+@@ -566,7 +592,7 @@
        data-platform={phone ? /Android/i.test(navigator.userAgent) ? "android" : "ios" : undefined}
        className={`editor-shell w-full h-full bg-bg text-fg overflow-hidden font-sans select-none relative z-20 flex flex-col ${compact ? "editor-compact" : ""} ${phone ? "editor-phone" : ""}`}
      >
@@ -859,10 +883,11 @@
        <ProjectLockBanner />
        <MissingFontsBanner />
  
-@@ -578,13 +605,13 @@
+@@ -578,13 +604,14 @@
        <div className="editor-body flex-1 min-h-0 flex">
  
          <div
++          ref={workspaceRef}
 -          className={`editor-workspace flex-1 min-w-0 min-h-0 grid gap-0 bg-bg ${chatVisible && !compact ? "ai-workspace-grid" : ""}`}
 +          className={`editor-workspace flex-1 min-w-0 min-h-0 grid gap-0 bg-bg ${chatInGrid && !compact ? "ai-workspace-grid" : ""}`}
            style={gridStyle}
@@ -876,8 +901,9 @@
            className="editor-panel bg-bg-1 min-w-0 min-h-0 overflow-hidden workspace-surface"
            style={{ gridArea: "media" }}
          >
-@@ -597,13 +624,13 @@
+@@ -597,13 +624,14 @@
 -          hidden={compact}
++          ref={leftResizerRef}
 +          hidden={compact || !leftVisible}
            className="editor-resizer grid place-items-center cursor-col-resize group/h"
            style={{ gridArea: "mh" }}
@@ -894,7 +920,7 @@
          >
            <span className="h-10 w-1 rounded-full bg-transparent group-hover/h:bg-accent/40 transition-colors" />
          </div>
-@@ -611,6 +638,7 @@
+@@ -611,6 +639,7 @@
          <div
            className="editor-stage relative bg-stage-bg min-w-0 min-h-0 overflow-hidden workspace-surface"
            style={{ gridArea: "stage" }}
@@ -902,14 +928,14 @@
          >
            <PanelErrorBoundary name="Stage">
              <Preview />
-@@ -627,5 +655,5 @@
+@@ -627,5 +656,5 @@
          <><div
 -          hidden={compact}
 +          hidden={compact || !rightVisible}
            className="editor-resizer grid place-items-center cursor-col-resize group/h"
            style={{ gridArea: "ih" }}
            onMouseDown={beginResize("inspector")}
-@@ -634,16 +662,16 @@
+@@ -634,16 +663,16 @@
  
          <div
            id="editor-panel-inspector"
@@ -929,7 +955,7 @@
            <>
              <div
                hidden
-@@ -662,7 +690,7 @@
+@@ -662,7 +691,7 @@
  
              <div
                id="editor-panel-chat"
@@ -938,14 +964,14 @@
                className="editor-panel bg-bg-1 min-w-0 min-h-0 overflow-hidden workspace-surface"
                style={{ gridArea: "chat" }}
              >
-@@ -686,5 +714,5 @@
+@@ -686,5 +715,5 @@
          <div
 -          hidden={compact}
 +          hidden={compact || timelineHidden}
            className="editor-resizer grid place-items-center cursor-row-resize group/h"
            style={{ gridArea: "th" }}
            onMouseDown={beginResize("timeline")}
-@@ -694,7 +722,7 @@
+@@ -694,7 +723,7 @@
  
          <div
            id="editor-panel-timeline"
@@ -954,7 +980,7 @@
            className="editor-panel bg-tl-bg min-w-0 min-h-0 overflow-hidden flex flex-col workspace-surface"
            style={{ gridArea: "timeline" }}
          >
-@@ -741,7 +769,7 @@
+@@ -741,7 +770,7 @@
        </div>
  
        {!phone && (
@@ -963,7 +989,7 @@
            <BackgroundTasksIndicator />
          </footer>
        )}
-@@ -811,6 +839,7 @@
+@@ -811,6 +840,7 @@
        <WorkspaceSaveDialog />
        <ClipSpeedDialog />
        {tourHostWanted ? <React.Suspense fallback={null}><TourHost /></React.Suspense> : null}
@@ -1146,7 +1172,7 @@
 +import { DEFAULT_LAYOUT, useWorkspaceLayoutStore } from "../../stores/workspace-layout-store";
  import { useProjectStore } from "../../stores/project-store";
  import { useUIStore } from "../../stores/ui-store";
-@@ -112,4 +114,52 @@
+@@ -112,4 +114,78 @@
      expect(useProjectStore.getState().getClip("graph")?.keyframes).toEqual(keys);
      expect(useProjectStore.getState().canUndo()).toBe(false);
    });
@@ -1196,6 +1222,32 @@
 +        useHiddenChrome.getState().showAll();
 +        useWorkspaceLayoutStore.setState({ layout });
 +      });
++    }
++  });
++
++  it("does not shrink the inspector on a widening drag beside a compressed dock", async () => {
++    coarsePointer = false; hover = true; resize(1100);
++    const { layout } = useWorkspaceLayoutStore.getState();
++    useWorkspaceLayoutStore.setState({ layout: { ...DEFAULT_LAYOUT, mediaWidth: 640 } });
++    const view = render(<EditorInterface/>);
++    try {
++      await view.findByRole("banner");
++      const grid = view.container.querySelector<HTMLElement>(".editor-workspace")!;
++      const shell = grid.closest(".editor-shell")!;
++      const mediaHandle = view.getByRole("separator", { name: "Resize media panel" });
++      const inspectorHandle = grid.querySelector<HTMLElement>('[style="grid-area: ih;"]')!;
++      vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1100, 800));
++      vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1100, 800));
++      vi.spyOn(mediaHandle, "getBoundingClientRect").mockReturnValue(new DOMRect(398, 0, 1, 500));
++
++      fireEvent.mouseDown(inspectorHandle, { clientX: 779 });
++      fireEvent.mouseMove(window, { clientX: 740 });
++      fireEvent.mouseUp(window);
++
++      expect(useWorkspaceLayoutStore.getState().layout.inspectorWidth).toBe(DEFAULT_LAYOUT.inspectorWidth);
++      expect(useWorkspaceLayoutStore.getState().layout.mediaWidth).toBe(640);
++    } finally {
++      act(() => useWorkspaceLayoutStore.setState({ layout }));
 +    }
 +  });
  });
