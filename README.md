@@ -60,7 +60,7 @@ For recordings without a transcript, type what you said and select **Align**. Al
 
 The deployed site serves the static landing page at the root and at `/landing.html`. The editor lives at `/app` (unmatched paths fall back to the editor). Sign-in returns through the root and continues in the editor; billing returns directly to the editor.
 
-The web interface uses Material UI for React and shares the Rust editor and audio engine with the desktop app. To run it locally, install Node.js 22+ and [Trunk](https://trunkrs.dev/) 0.21.14, then run:
+The web interface uses Material UI for React and shares the Rust editor and audio engine with the desktop app. To run it locally, install Node.js 22.13+ and [Trunk](https://trunkrs.dev/) 0.21.14, then run:
 
 ```sh
 rustup target add wasm32-unknown-unknown
