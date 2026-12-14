@@ -21,6 +21,11 @@ const xkiroModels = [
   { id: "qwen/qwen3.8-max:free", contextTokens: 1_000_000, vision: true },
 ];
 const xkiroEndpoint = "https://api.xkiro.com/v1/chat/completions";
+const siliconFlowModels = [
+  { id: "Qwen/Qwen3-VL-8B-Thinking", contextTokens: 262_144, vision: true },
+  { id: "THUDM/GLM-4-9B-0414", contextTokens: 32_768 },
+];
+const siliconFlowEndpoint = "https://api.siliconflow.cn/v1/chat/completions";
 const vaayaModel = { id: "vaaya/free", contextTokens: 24_000 };
 const vaayaEndpoint = "https://vaaya.ai/api/llm/v1/chat/completions";
 export const editorAISystem = `You are the Tab Audio video editor assistant. Help with the user's latest request.
@@ -233,6 +238,15 @@ export function editorAIBackends(env, { fetcher = fetch } = {}) {
     });
     backends.push(...xkiroModels.map(model => openAIBackend(model, {
       provider: "xkiro", label: "xKiro", endpoint: xkiroTarget.url, apiKey: env.XKIRO_API_KEY, headers: xkiroTarget.headers,
+    }, fetcher)));
+  }
+  if (env.SILICONFLOW_API_KEY) {
+    const siliconFlowTarget = aiGatewayEndpoint(env, "custom-siliconflow/v1/chat/completions", siliconFlowEndpoint, {
+      metadata: { surface: "video-editor-ai", provider: "siliconflow" },
+    });
+    backends.push(...siliconFlowModels.map(model => openAIBackend(model, {
+      provider: "siliconflow", label: "SiliconFlow", endpoint: siliconFlowTarget.url,
+      apiKey: env.SILICONFLOW_API_KEY, headers: siliconFlowTarget.headers,
     }, fetcher)));
   }
   if (env.VAAYA_API_KEY) {
