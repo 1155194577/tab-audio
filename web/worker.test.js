@@ -7,6 +7,7 @@ import { checkout, updateSubscription, verifySignature } from "../worker/billing
 import { clientID, issuer } from "../worker/auth.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
+import { editorAISystem } from "../worker/video-editor-ai.js";
 import { editorAIRequestLimit } from "./video-editor-ai.js";
 
 test("Jev scoring reports missing configuration and does not proxy unauthenticated audio", async () => {
@@ -100,9 +101,19 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   const jev = { probs: [0, 0, 0.25, 0.75, 0], expected: 2.75, rating: 3.75 };
   let scoreRedirect = false;
   const scoreUsage = [];
+  const primaryNim = "thinkingmachines/inkling-2-mini";
+  const secondaryNim = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+  const nimCalls = [];
+  let nimStatus = 200;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({ issuer, jwks_uri: `${issuer}/keys` });
     if (String(url) === `${issuer}/keys`) return Response.json({ keys: [jwk] });
+    if (url === "https://integrate.api.nvidia.com/v1/chat/completions") {
+      const { model } = JSON.parse(options.body);
+      nimCalls.push(model);
+      if (nimStatus !== 200) return new Response(null, { status: nimStatus });
+      return Response.json({ choices: [{ message: { content: "NIM reply" } }] });
+    }
     if (url.startsWith("https://scorer.test/score")) {
       const question = new URL(url).searchParams.get("question");
       scoreUsage.push([account.used, question]);
@@ -224,7 +235,7 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.deepEqual(scoreUsage, [[50, "Rate this clip"]]);
   assert.equal(account.used, 48);
 
-  const editorModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+  const editorModel = "@cf/openai/gpt-oss-120b";
   const probe = { name: "report_ready", description: "Confirm readiness", parameters: { type: "object" } };
   const messages = [{ role: "user", content: "Check the timeline" }];
   const editorInput = { model: "ignored", messages, tools: [{ type: "function", function: probe }], stream: true, max_completion_tokens: 99999 };
@@ -235,10 +246,16 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   const writes = [];
   const ctx = { waitUntil: task => writes.push(task) };
   const writeGate = Promise.withResolvers();
-  const editorDB = { prepare: sql => sql.includes("edit_log") ? { bind: (...params) => ({
-    run: async () => { await writeGate.promise; sqlite.prepare(sql).run(...params); },
-    all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
-  }) } : env.DB.prepare(sql) };
+  const editorDB = { prepare: sql => {
+    if (sql.startsWith("UPDATE accounts SET used = MAX")) return { bind: (...params) => ({ run: async () => {
+      assert.deepEqual(params, [1, account.subject, account.cycle]);
+      account.used -= params[0];
+    } }) };
+    return sql.includes("edit_log") ? { bind: (...params) => ({
+      run: async () => { await writeGate.promise; sqlite.prepare(sql).run(...params); },
+      all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
+    }) } : env.DB.prepare(sql);
+  } };
   const token = `${jwt}.${Buffer.from(signature).toString("base64url")}`;
   const editorAuth = { Authorization: "Bearer access-token", "X-Authgear-ID-Token": token };
   const modelUsage = { prompt_tokens: 30, completion_tokens: 3, total_tokens: 33 };
@@ -247,12 +264,12 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
     return editorCalls.length === 1 ? { tool_calls: [{ name: probe.name, arguments: { ok: true } }] } :
       { choices: [{ message: { content: "Ready", function_call: null, tool_calls: null }, finish_reason: "stop" }], usage: modelUsage };
   } };
-  const editorRequest = (body = editorInput, padding = 0, headers = editorAuth, DB = editorDB, AI = ai) => worker.fetch(
+  const editorRequest = (body = editorInput, padding = 0, headers = editorAuth, DB = editorDB, AI = ai, nimKey) => worker.fetch(
     new Request("https://app.test/api/video-editor-ai/chat/completions", {
       method: "POST",
       headers,
       body: JSON.stringify(body) + " ".repeat(padding),
-    }), { ...env, DB, AI }, ctx);
+    }), { ...env, DB, AI, NVIDIA_API_KEY: nimKey }, ctx);
   assert.equal((await editorRequest(editorInput, 0, {})).status, 401);
   assert.equal(writes.length, 0);
   assert.equal((await editorRequest({ ...editorInput, messages: [{ role: "user", content: [] }] })).status, 400);
@@ -272,9 +289,10 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.equal(followUpReply.status, 200);
   assert.deepEqual((await followUpReply.json()).choices[0].message, { role: "assistant", content: "Ready" });
   assert.equal((await editorRequest()).status, 429);
+  const system = { role: "system", content: editorAISystem };
   assert.deepEqual(editorCalls, [
-    [49, editorModel, { messages, tools: [probe], max_tokens: 2048 }],
-    [50, editorModel, { messages: [messages[0], { ...choice.message, content: "" }, followUp[2]], tools: [probe], max_tokens: 2048 }],
+    [49, editorModel, { messages: [system, ...messages], tools: [probe], max_tokens: 2048 }],
+    [50, editorModel, { messages: [system, messages[0], { ...choice.message, content: "" }, followUp[2]], tools: [probe], max_tokens: 2048 }],
   ]);
   assert.equal(writes.length, 5);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM edit_log").get().count, 0);
@@ -289,7 +307,8 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   const events = await exportLog(editorAuth);
   assert.deepEqual(events.map(event => event.data.status), [400, 413, 200, 200, 429]);
   assert.ok(events.every(event => event.surface === "video" && Number.isFinite(Date.parse(event.at)) &&
-    event.data.source === "video-editor-ai" && event.data.model === editorModel && event.data.latencyMs >= 0));
+    event.data.source === "video-editor-ai" && event.data.provider === "workers-ai" &&
+    event.data.model === editorModel && event.data.latencyMs >= 0));
   assert.equal(events[1].data.error, "Editor AI request exceeds the model input budget");
   assert.equal(events[2].data.prompt, "Check the timeline");
   assert.deepEqual(events[2].data.toolCalls, [call.function]);
@@ -300,15 +319,30 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.deepEqual(await exportLog({ Authorization: `Bearer tv_${"a".repeat(64)}` }), []);
 
   account.used = 48;
-  const modelFailure = { run: async () => { throw new Error("private upstream details"); } };
+  const privateDetails = "private upstream details: " + "🎞".repeat(3000);
+  const modelFailure = { run: async () => { throw new Error(privateDetails); } };
   const longPrompt = "🎞".repeat(3000);
-  assert.equal((await editorRequest({ ...editorInput, messages: [{ role: "user", content: longPrompt }] },
-    0, editorAuth, editorDB, modelFailure)).status, 502);
+  const upstreamFailure = await editorRequest({ ...editorInput, messages: [{ role: "user", content: longPrompt }] },
+    0, editorAuth, editorDB, modelFailure);
+  assert.equal(upstreamFailure.status, 502);
+  assert.deepEqual(await upstreamFailure.json(), { error: "Tab Audio AI could not complete this turn" });
   await writes.at(-1);
   const { data } = (await exportLog(editorAuth)).at(-1);
   assert.equal(data.error, "Tab Audio AI could not complete this turn");
   assert.match(data.prompt, / \[truncated\]$/);
   assert.ok(Buffer.byteLength(data.prompt) <= 8 * 1024 && !data.prompt.includes("\ufffd"));
+  assert.match(data.upstreamError, /^private upstream details: .* \[truncated\]$/u);
+  assert.ok(Buffer.byteLength(data.upstreamError) <= 8 * 1024 && !data.upstreamError.includes("\ufffd"));
+  assert.equal(account.used, 49);
+
+  const dailyError = "4006: you have used up your daily free allocation of 10,000 neurons";
+  const dailyLimit = await editorRequest(editorInput, 0, editorAuth, editorDB,
+    { run: async () => { throw new Error(dailyError); } });
+  assert.equal(dailyLimit.status, 503);
+  assert.deepEqual(await dailyLimit.json(), { error: "Tab Audio AI has reached its daily service limit. Try again after 00:00 UTC.", code: "daily_ai_capacity" });
+  assert.equal(account.used, 49);
+  await writes.at(-1);
+  assert.equal((await exportLog(editorAuth)).at(-1).data.upstreamError, dailyError);
 
   const brokenLog = { prepare: sql => {
     if (sql.includes("edit_log")) throw new Error("D1 unavailable");
@@ -318,6 +352,23 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.equal((await editorRequest(editorInput, 0, editorAuth, brokenLog)).status, 200);
   await writes.at(-1);
   assert.equal(warn.mock.callCount(), 1);
+
+  account.used = 48;
+  const nimRequest = () => editorRequest(editorInput, 0, editorAuth, editorDB, ai, "fixture-test-key");
+  assert.equal((await nimRequest()).status, 200);
+  await writes.at(-1);
+  const primaryEvent = (await exportLog(editorAuth)).at(-1).data;
+  assert.equal(primaryEvent.provider, "nvidia-nim");
+  assert.equal(primaryEvent.model, primaryNim);
+  assert.equal(primaryEvent.reply, "NIM reply");
+  nimStatus = 503;
+  assert.equal((await nimRequest()).status, 200);
+  assert.deepEqual(nimCalls, [primaryNim, primaryNim, secondaryNim]);
+  assert.equal(account.used, 50);
+  await writes.at(-1);
+  const fallbackEvent = (await exportLog(editorAuth)).at(-1).data;
+  assert.equal(fallbackEvent.provider, "workers-ai");
+  assert.equal(fallbackEvent.model, editorModel);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {

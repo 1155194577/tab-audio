@@ -14,8 +14,9 @@ export function assertTabAudioTool(name) {
 }
 
 export const editorAIResponseTokens = 2048;
-// Estimate 3 UTF-8 bytes per token; leave room for the reply and the model's chat template.
-export const editorAIRequestLimit = 3 * (24_000 - editorAIResponseTokens - 2000);
+// Estimate 3 UTF-8 bytes per token and reserve room for the reply and template.
+export const editorAIContextBudget = contextTokens => 3 * (contextTokens - editorAIResponseTokens - 2000);
+export const editorAIRequestLimit = editorAIContextBudget(24_000);
 const encoder = new TextEncoder();
 const byteLength = text => encoder.encode(text).byteLength;
 const jsonBytes = value => byteLength(JSON.stringify(value));
