@@ -47,7 +47,7 @@ test("hosted tool output repairs numeric strings without rewriting IDs, text, or
     { clipId: "123", volume: 1, fadeIn: "fast", unknown: "2" });
 });
 
-test("NIM uses OpenAI tools and tries the second NIM model before Workers AI on HTTP limits, outages, or timeout", async t => {
+test("NIM uses OpenAI tools and tries the second NIM model before Workers AI on redirects, HTTP limits, outages, or transport failures", async t => {
   const primary = "thinkingmachines/inkling-2-mini";
   const secondary = "nvidia/nemotron-3.5-super-vl-120b-a12b";
   const workerModel = "@cf/openai/gpt-oss-120b";
@@ -71,7 +71,7 @@ test("NIM uses OpenAI tools and tries the second NIM model before Workers AI on 
   const options = { fetcher: async (url, request) => {
     assert.equal(url, "https://integrate.api.nvidia.com/v1/chat/completions");
     assert.equal(request.headers.Authorization, "Bearer fixture-test-key");
-    assert.equal(request.redirect, "error");
+    assert.equal(request.redirect, "manual");
     assert.equal(request.signal, controller.signal);
     const payload = JSON.parse(request.body);
     const { model } = payload;
@@ -79,6 +79,8 @@ test("NIM uses OpenAI tools and tries the second NIM model before Workers AI on 
       ...input, model, tools: [{ type: "function", function: fn }],
     });
     const status = statuses.get(model) ?? 200;
+    if (status === 307) return Response.redirect("https://elsewhere.test/completions", status);
+    if (status === "network") throw new TypeError("connection reset");
     if (status === "timeout") {
       return { ok: true, json: async () => {
         controller.abort(new DOMException("deadline expired", "TimeoutError"));
@@ -101,7 +103,7 @@ test("NIM uses OpenAI tools and tries the second NIM model before Workers AI on 
   const run = () => completeEditorTurn(backends, input, backend => attempted.push([backend.provider, backend.model]));
   assert.deepEqual((await run()).choices[0].message.tool_calls[0].function, { name: "list_tracks", arguments: "{}" });
   assert.deepEqual(attempted.splice(0), [["nvidia-nim", primary]]);
-  for (const status of [408, 429, 503, "timeout"]) {
+  for (const status of [307, 408, 429, 503, "network", "timeout"]) {
     statuses.set(primary, status);
     assert.equal((await run()).choices[0].finish_reason, "tool_calls");
     assert.deepEqual(attempted.splice(0), [["nvidia-nim", primary], ["nvidia-nim", secondary]]);
@@ -129,13 +131,13 @@ test("Vaaya uses its Worker secret to call OpenAI tools after NIM and before Wor
     AI: { run: async () => ({ response: "Workers AI reply" }) },
   };
   const options = { fetcher: async (url, request) => {
+    assert.equal(request.redirect, "manual");
     if (url === "https://integrate.api.nvidia.com/v1/chat/completions") {
       assert.equal(request.headers.Authorization, "Bearer fixture-nim-key");
       return new Response(null, { status: 503 });
     }
     assert.equal(url, "https://vaaya.ai/api/llm/v1/chat/completions");
     assert.equal(request.headers.Authorization, "Bearer fixture-vaaya-key");
-    assert.equal(request.redirect, "manual");
     assert.deepEqual(JSON.parse(request.body), { ...input, model: "vaaya/free", tools });
     if (vaayaStatus !== 200) return new Response(null, { status: vaayaStatus });
     return Response.json({ choices: [{ message: { content: "", tool_calls: calls } }] });
@@ -153,6 +155,35 @@ test("Vaaya uses its Worker secret to call OpenAI tools after NIM and before Wor
   const fallback = await completeEditorTurn(editorAIBackends({ VAAYA_API_KEY: env.VAAYA_API_KEY, AI: env.AI }, options), input, record);
   assert.equal(fallback.choices[0].message.content, "Workers AI reply");
   assert.deepEqual(attempted, ["vaaya", "workers-ai"]);
+});
+
+test("exhausted OpenAI backends expose safe transport diagnostics to the edit log", async () => {
+  const env = { NVIDIA_API_KEY: "fixture-nim-key", VAAYA_API_KEY: "fixture-vaaya-key" };
+  const input = editorAIInput({ messages: [{ role: "user", content: "Hello" }], tools: [] });
+  const backends = editorAIBackends(env, { fetcher: async (_, request) => {
+    throw new TypeError(`socket failure: Authorization: ${request.headers.Authorization}`, {
+      cause: { code: "ECONNRESET" },
+    });
+  } });
+  const attempted = [];
+  let upstreamError;
+  let fields;
+  const db = { prepare: () => ({ bind: (...args) => {
+    fields = args;
+    return { run: async () => {} };
+  } }) };
+  await assert.rejects(
+    () => completeEditorTurn(backends, input, backend => attempted.push(backend)),
+    error => {
+      assert.equal(error.message, "Vaaya request failed: connection reset");
+      upstreamError = error.message;
+      return true;
+    },
+  );
+  assert.deepEqual(attempted, backends);
+  await logEditorTurn(db, "user-1", { started: 100, status: 502, input, backend: attempted.at(-1), upstreamError });
+  assert.match(JSON.stringify(fields), /Vaaya request failed: connection reset/);
+  assert.doesNotMatch(JSON.stringify(fields), /fixture-(?:nim|vaaya)-key|Authorization/);
 });
 
 test("hosted AI advertises and executes only supported timeline tools", () => {

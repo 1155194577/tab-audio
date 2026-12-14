@@ -117,13 +117,24 @@ function toolArguments(args, schema) {
 }
 
 class OpenAIRequestError extends Error {
-  constructor(label, status) {
-    super(status === undefined ? `${label} request timed out` : `${label} returned HTTP ${status}`);
-    this.retryable = status === undefined || status === 408 || status === 429 || (status >= 500 && status < 600);
+  constructor(message, { retryable = true } = {}) {
+    super(message);
+    this.retryable = retryable;
   }
 }
 
-function openAIBackend({ id, contextTokens }, { provider, label, endpoint, apiKey, redirect }, fetcher) {
+function openAIFailureDetail(error) {
+  if (error instanceof SyntaxError) return "invalid JSON response";
+  const detail = `${error?.cause?.code ?? error?.code ?? ""} ${error?.message ?? ""}`;
+  if (/ECONNRESET|connection reset/i.test(detail)) return "connection reset";
+  if (/ECONNREFUSED|connection refused/i.test(detail)) return "connection refused";
+  if (/ENOTFOUND|EAI_AGAIN|DNS (?:error|failure)/i.test(detail)) return "DNS lookup failed";
+  if (/ETIMEDOUT|timed? ?out/i.test(detail)) return "connection timed out";
+  if (/redirect/i.test(detail)) return "redirect error";
+  return "network or response error";
+}
+
+function openAIBackend({ id, contextTokens }, { provider, label, endpoint, apiKey }, fetcher) {
   return {
     provider, model: id, contextTokens,
     async run({ tools, ...input }) {
@@ -132,20 +143,23 @@ function openAIBackend({ id, contextTokens }, { provider, label, endpoint, apiKe
         const response = await fetcher(endpoint, {
           method: "POST",
           headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-          redirect, signal,
+          redirect: "manual", signal,
           body: JSON.stringify({ ...input, model: id, ...(tools?.length ? {
             tools: tools.map(fn => ({ type: "function", function: fn })),
           } : {}) }),
         });
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
-          throw new OpenAIRequestError(label, response.status);
+          const { status } = response;
+          const retryable = (status >= 300 && status < 400) || status === 408 || status === 429 ||
+            (status >= 500 && status < 600);
+          throw new OpenAIRequestError(`${label} returned HTTP ${status}`, { retryable });
         }
         return await response.json();
       } catch (error) {
         if (error instanceof OpenAIRequestError) throw error;
-        if (signal.aborted || error?.name === "TimeoutError") throw new OpenAIRequestError(label);
-        throw new Error(`${label} request failed`);
+        if (signal.aborted || error?.name === "TimeoutError") throw new OpenAIRequestError(`${label} request timed out`);
+        throw new OpenAIRequestError(`${label} request failed: ${openAIFailureDetail(error)}`);
       }
     },
   };
@@ -153,10 +167,10 @@ function openAIBackend({ id, contextTokens }, { provider, label, endpoint, apiKe
 
 export function editorAIBackends(env, { fetcher = fetch } = {}) {
   const backends = env.NVIDIA_API_KEY ? nimModels.map(model => openAIBackend(model, {
-    provider: "nvidia-nim", label: "NVIDIA NIM", endpoint: nimEndpoint, apiKey: env.NVIDIA_API_KEY, redirect: "error",
+    provider: "nvidia-nim", label: "NVIDIA NIM", endpoint: nimEndpoint, apiKey: env.NVIDIA_API_KEY,
   }, fetcher)) : [];
   if (env.VAAYA_API_KEY) backends.push(openAIBackend(vaayaModel, {
-    provider: "vaaya", label: "Vaaya", endpoint: vaayaEndpoint, apiKey: env.VAAYA_API_KEY, redirect: "manual",
+    provider: "vaaya", label: "Vaaya", endpoint: vaayaEndpoint, apiKey: env.VAAYA_API_KEY,
   }, fetcher));
   if (env.AI) backends.push({
     provider: "workers-ai", model: workersAIModel.id, contextTokens: workersAIModel.contextTokens,
