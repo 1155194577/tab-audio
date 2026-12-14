@@ -42,7 +42,7 @@ const editText = object({
 }, ["operations"]);
 
 export const videoTools = [
-  { name: "get_project_state", description: "Read the open project: tracks, clips with stable IDs, captions, text/slides and the playhead. Call this before editing. When no editor tab is open it returns the last shared snapshot, marked stale.", inputSchema: object({}), readOnly: true },
+  { name: "get_project_state", description: "Read the open project: tracks, clips with stable IDs, captions (subtitles), captionClips (generated or imported caption tracks), text/slides and the playhead. Call this before editing. When no editor tab is open it returns the last shared snapshot, marked stale.", inputSchema: object({}), readOnly: true },
   { name: "list_media", description: "List media in the library with stable mediaIds, type, duration and whether the file is available in the tab.", inputSchema: object({}), readOnly: true },
   { name: "edit_timeline", description: "Apply up to 20 timeline operations in one agent step: split, trim, move, delete, volume or fade on a clipId. Each call is one undoable step; deletes wait for the user to confirm in the tab.", inputSchema: editTimeline, readOnly: false },
   { name: "edit_text_or_slide", description: "Create, update, retime or delete overlays, slide wording and captions. Use the clipId or subtitleId returned by get_project_state for existing elements. Use kind=caption to create a caption.", inputSchema: editText, readOnly: false },

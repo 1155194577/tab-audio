@@ -25,14 +25,12 @@ export function projectSummary(project, playhead = null) {
       start: clip.startTime, duration: clip.duration, inPoint: clip.inPoint, outPoint: clip.outPoint,
       volume: clip.volume ?? null, speed: clip.speed ?? null,
     })),
-    captions: list([
-      ...(project?.timeline?.subtitles ?? []).map(caption => ({
-        subtitleId: caption.id, text: caption.text, start: caption.startTime, end: caption.endTime ?? caption.startTime + caption.duration,
-      })),
-      ...textClips.filter(clip => captionTracks.has(clip.trackId)).map(clip => ({
-        clipId: clip.id, text: clip.text, start: clip.startTime, end: clip.startTime + clip.duration,
-      })),
-    ], caption => caption),
+    captions: list(project?.timeline?.subtitles ?? [], caption => ({
+      subtitleId: caption.id, text: caption.text, start: caption.startTime, end: caption.endTime ?? caption.startTime + caption.duration,
+    })),
+    captionClips: list(textClips.filter(clip => captionTracks.has(clip.trackId)), clip => ({
+      clipId: clip.id, trackId: clip.trackId, text: clip.text, start: clip.startTime, end: clip.startTime + clip.duration,
+    })),
     text: list(textClips.filter(clip => !captionTracks.has(clip.trackId)), clip => ({
       clipId: clip.id, trackId: clip.trackId, text: clip.text, start: clip.startTime, duration: clip.duration,
     })),

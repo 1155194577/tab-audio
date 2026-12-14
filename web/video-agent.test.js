@@ -82,19 +82,23 @@ test("caption track clips are discoverable and editable alongside subtitle entri
     timeline: { ...project.timeline, tracks: [...project.timeline.tracks,
       { id: "captions", name: "Renamed captions", type: "video", role: "captions", clips: [] },
       { id: "legacy", name: "Captions", type: "video", clips: [] },
-    ] },
+    ], subtitles: Array.from({ length: 201 }, (_, index) => ({
+      ...project.timeline.subtitles[0], id: `subtitle-${index}`,
+    })) },
     textClips: [...project.textClips,
       { id: "generated", trackId: "captions", text: "Generated line", startTime: 2, duration: 3 },
       { id: "imported", trackId: "legacy", text: "Imported line", startTime: 1, duration: 2 },
     ],
   });
-  assert.deepEqual(state.captions.items, [
-    { subtitleId: "s1", text: "Hello", start: 1, end: 3 },
-    { clipId: "generated", text: "Generated line", start: 2, end: 5 },
-    { clipId: "imported", text: "Imported line", start: 1, end: 3 },
+  assert.equal(state.captions.items.length, 200);
+  assert.equal(state.captions.total, 201);
+  assert.equal(state.captions.truncated, true);
+  assert.deepEqual(state.captionClips.items, [
+    { clipId: "generated", trackId: "captions", text: "Generated line", start: 2, end: 5 },
+    { clipId: "imported", trackId: "legacy", text: "Imported line", start: 1, end: 3 },
   ]);
   assert.deepEqual(state.text.items.map(clip => clip.clipId), ["t1"]);
-  const [, { clipId }, { clipId: imported }] = state.captions.items;
+  const [{ clipId }, { clipId: imported }] = state.captionClips.items;
   assert.deepEqual(videoToolInput("edit_text_or_slide", { operations: [
     { action: "update", kind: "caption", clipId, text: "New line" },
     { action: "timing", kind: "caption", clipId, startTime: 3, duration: 2 },
