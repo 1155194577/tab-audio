@@ -12,6 +12,7 @@ import { accountStorage, handleMediaStorage, storagePath, sweepMediaStorage } fr
 import { editorAIBackends, editorAIInput, editorAIRequestBudget, completeEditorTurn, logEditorTurn } from "./video-editor-ai.js";
 import { collabPath, handleVideoCollab } from "./video-editor-collab.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
+import { handleTickets, ticketsPath } from "./tickets.js";
 
 export { VideoEditorRoom } from "./video-editor-collab.js";
 
@@ -68,6 +69,7 @@ export default {
     if (path === "/api/video-editor-ai/chat/completions") return editorCompletion(request, env, ctx);
     if (path === collabPath || path.startsWith(collabPath + "/")) return handleVideoCollab(request, env, url);
     if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
+    if (path === ticketsPath || path.startsWith(ticketsPath + "/")) return handleTickets(request, env, url, readBody);
     if (path === "/video") return env.ASSETS.fetch(new Request(new URL("/video.html", url), request));
     if (path === "/video/editor" || path === "/video/editor/") {
       return env.ASSETS.fetch(new Request(new URL("/video/editor/index.html", url), request));

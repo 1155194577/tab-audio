@@ -31,12 +31,16 @@ const overlays = [
   ["scripts/openreel-tab-audio-agent-button.tsx", "apps/web/src/components/ConnectAgentButton.tsx"],
   ["scripts/openreel-tab-audio-cloud.ts", "apps/web/src/services/tab-audio-cloud.ts"],
   ["scripts/openreel-tab-audio-cloud-dialog.tsx", "apps/web/src/components/TabAudioCloudDialog.tsx"],
+  ["scripts/openreel-tab-audio-tickets.ts", "apps/web/src/services/tab-audio-tickets.ts"],
 ];
 const accountBridge = "web/account.js";
-const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch"].map(file => join(import.meta.dirname, file));
+const ticketBridge = "web/openreel-tickets.jsx";
+const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
+  "openreel-tab-audio-tickets.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
-  ...[accountBridge, "web/account-session.js", "worker/auth.js", "package-lock.json"].map(file => join(root, file))]) {
+  ...[accountBridge, "web/account-session.js", "worker/auth.js", ticketBridge, "web/tickets.jsx",
+    "web/theme.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
 const key = digest.digest("hex");
@@ -67,6 +71,9 @@ run("tar", ["-xzf", archive, "--strip-components=1", "-C", source]);
 for (const [from, to] of overlays) copyFileSync(join(root, from), join(source, to));
 run(join(root, "node_modules/.bin/esbuild"), [accountBridge, "--bundle", "--format=esm",
   `--outfile=${join(source, "apps/web/src/services/tab-audio-account.js")}`], root);
+run(join(root, "node_modules/.bin/esbuild"), [ticketBridge, "--bundle", "--format=esm", "--jsx=automatic",
+  "--external:react", "--external:react-dom",
+  `--outfile=${join(source, "apps/web/src/services/tab-audio-ticket-dialog.js")}`], root);
 for (const patch of patches) run("patch", ["-p1", "-i", patch], source);
 const pnpm = (...args) => run("npx", ["--yes", "--package=pnpm@11.7.0", "--", "pnpm", ...args], source);
 pnpm("--filter", "@openreel/web...", "install", "--frozen-lockfile", "--ignore-scripts");
