@@ -75,6 +75,17 @@ test("creates tickets without GitHub and scopes listing, details and screenshots
   assert.deepEqual(await screenshot.arrayBuffer(), await png.arrayBuffer());
 });
 
+test("counts multipart line endings as one character and stores normalized descriptions", async t => {
+  const { request, sqlite } = setup(t);
+  const description = "abc\n".repeat(999) + "abcd";
+  const response = await request("", { body: form({ description }) });
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).description, description);
+  assert.equal(sqlite.prepare("SELECT description FROM tickets").get().description, description);
+  assert.equal((await request("", { body: form({ description: description + "e" }) })).status, 400);
+  assert.equal((await request("", { body: form({ title: "Two\nlines" }) })).status, 400);
+});
+
 test("rejects invalid fields, invalid screenshots, cross-origin and rate-limited submissions", async t => {
   const { request, env, sqlite } = setup(t);
   assert.equal((await request("", { body: form({ kind: "bug" }) })).status, 400);

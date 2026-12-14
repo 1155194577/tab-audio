@@ -99,8 +99,8 @@ async function createTicket(request, env, owner, readBody) {
   };
   const kind = field("kind");
   const page = field("page");
-  const title = field("title");
-  const description = field("description");
+  const title = field("title")?.replaceAll("\r\n", "\n");
+  const description = field("description")?.replaceAll("\r\n", "\n");
   const contact = form.has("contact") ? field("contact") : "";
   if (!kinds.has(kind) || !pages.has(page) || !title || title.length > 120 ||
       /[\u0000-\u001f]/u.test(title) || !description || description.length > 4000 ||
