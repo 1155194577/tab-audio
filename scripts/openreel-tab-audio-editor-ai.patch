@@ -696,11 +696,51 @@ index b0ffdf2..9e7b36b 100644
          trackIndex,
          trackType: track.type,
          startSec,
+diff --git a/packages/core/src/editing/portable-project.test.ts b/packages/core/src/editing/portable-project.test.ts
+index 8382c21..78e37b0 100644
+--- a/packages/core/src/editing/portable-project.test.ts
++++ b/packages/core/src/editing/portable-project.test.ts
+@@ -8,6 +8,19 @@ function project(): Project {
+   return { id: "project-1", name: "Shared edit", createdAt: 1, modifiedAt: 1, settings: { width: 640, height: 360, frameRate: 24, sampleRate: 48000, channels: 2 }, mediaLibrary: { items: [{ id: "media-1", name: "sample.mp4", type: "video", blob: new Blob(["sample"]), fileHandle: null, thumbnailUrl: null, waveformData: null, sourceFile: { name: "sample.mp4", size: 6, lastModified: 1 }, metadata: { duration: 4, width: 640, height: 360, frameRate: 24, sampleRate: 48000, channels: 2, fileSize: 6, codec: "avc" } }] }, timeline: { tracks: [{ id: "track-1", type: "video", name: "Video", locked: false, hidden: false, muted: false, solo: false, transitions: [], clips: [{ id: "clip-1", trackId: "track-1", mediaId: "media-1", startTime: 0, duration: 4, inPoint: 0, outPoint: 4, effects: [], audioEffects: [], keyframes: [], volume: 1, transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, anchor: { x: 0.5, y: 0.5 }, opacity: 1, rotation: 0 } }] }], subtitles: [], markers: [], duration: 4 } };
+ }
+ describe("portable edit boundary", () => {
++  it("uses version 5 for clip names and caption metadata, including with version 4 timing", () => {
++    const before = project();
++    const [clip] = before.timeline.tracks[0].clips;
++    before.timeline.tracks[0].clips[0] = { ...clip, speed: -2, duration: 2, metadata: { displayName: "slide_1" } };
++    before.timeline.subtitles.push({ id: "cue", text: "Bonjour", startTime: 0, endTime: 1,
++      captionSource: { id: "source", name: "Lesson.srt" }, captionTrackId: "French", hidden: true });
++    const doc = createPortableEdit(before);
++    expect(doc.version).toBe(5);
++    for (const version of [1, 2, 3, 4]) expect(() => parsePortableEdit(JSON.stringify({ ...doc, version }))).toThrow();
++    const restored = materializePortableEdit(parsePortableEdit(JSON.stringify(doc)), before).project;
++    expect(restored.timeline.tracks[0].clips[0].metadata?.displayName).toBe("slide_1");
++    expect(restored.timeline.subtitles).toEqual(before.timeline.subtitles);
++  });
+   it("round-trips Reduce Reverb and the Enhance Speech Speech / Background balance in a clip's audio effects, and rejects out-of-range values", () => {
+     const before = project();
+     before.timeline.tracks[0].clips[0] = {
 diff --git a/packages/core/src/editing/portable-project.ts b/packages/core/src/editing/portable-project.ts
-index bb15af2..662b29e 100644
+index bb15af2..82af61c 100644
 --- a/packages/core/src/editing/portable-project.ts
 +++ b/packages/core/src/editing/portable-project.ts
-@@ -72,7 +72,7 @@ const essentialStateSchema = obj({
+@@ -3,6 +3,7 @@ import { toRuntimeVideoEffectParams, toNormalizedVideoEffectParams } from "../vi
+ import { TRANSITION_TYPES, AUDIO_EFFECT_TYPES } from "../types/effects";
+ import { LUMA_MAX_ENCODED_LENGTH } from "../video/transition-luma-limits";
+ import { EASING_TYPES } from "../types/timeline";
++import type { Subtitle } from "../types/timeline";
+ import { EFFECT_KEYFRAME_INPUT_ALTERNATIVES } from "../video/effect-instance-keyframes";
+ import { PRO_EFFECT_SPECS, PRO_EFFECT_TYPES } from "../video/pro-effects";
+ import { editObject as obj, editArray as arr, editEnum as en, editId as id, editString as str, editNumber as num, editTime as time, editBoolean as bool, validateEditJSON, type EditSchema } from "./safe-json";
+@@ -10,6 +11,7 @@ import { editObject as obj, editArray as arr, editEnum as en, editId as id, edit
+ const EDIT_FORMAT = "openreel-edit";
+ const EDIT_VERSION = 3;
+ const EDIT_FADE_ORIGIN_VERSION = 4;
++const EDIT_CAPTION_METADATA_VERSION = 5;
+ const pair = obj({ x: num(), y: num() }, ["x", "y"]);
+ export const transformSchema = obj({ position: pair, scale: pair, rotation: num(), anchor: pair, opacity: num(0, 1), fitMode: en(["contain", "cover", "stretch", "none"]), borderRadius: num(0, 10000), crop: obj({ x: num(0, 1), y: num(0, 1), width: num(0, 1), height: num(0, 1) }, ["x", "y", "width", "height"]) });
+ export const numericParams: EditSchema = { type: "object", additionalProperties: num(-100000, 100000) };
+@@ -72,7 +74,7 @@ const essentialStateSchema = obj({
    ducking: obj({ live: bool, previousVolumeLane: laneSchema, appliedVolumeLane: laneSchema }),
  }, ["options"]);
  const liveDuckingSchema = obj({ enabled: bool, amountDb: num(1, 40), attackMs: num(10, 3000), releaseMs: num(10, 3000), holdMs: num(0, 3000) }, ["enabled", "amountDb", "attackMs", "releaseMs", "holdMs"]);
@@ -709,11 +749,12 @@ index bb15af2..662b29e 100644
  const clipKeyframeSchema = { ...keyframeSchema, properties: { ...keyframeSchema.properties, time: num(-86400, 86400), bezierHandles: obj({ in: pair, out: pair }, ["in", "out"]), roving: bool, interpolationIn: en(["auto-bezier", "continuous-bezier"]), interpolationOut: en(["auto-bezier", "continuous-bezier"]) } };
  const automation = obj({ volume: arr(obj({ time, value: num(0, 4) }, ["time", "value"])), pan: arr(obj({ time, value: num(-1, 1) }, ["time", "value"])) });
  const clipSchema = obj({ id, mediaId: id, trackId: id, startTime: time, duration: num(0.001, 86400), inPoint: time, outPoint: time, effects: arr(effectSchema, 100), audioEffects: arr(audioEffectSchema, 100), transform: fullTransformSchema, volume: num(0, 4), fade: obj({ fadeIn: time, fadeOut: time, origin: obj({ offset: num(-86400, 86400), duration: num(0.000001, 86400), fadeIn: bool, fadeOut: bool, out: obj({ offset: num(-86400, 86400), duration: num(0.000001, 86400) }, ["offset", "duration"]) }, ["offset", "duration"]) }, ["fadeIn", "fadeOut"]), keyframes: arr(clipKeyframeSchema), automation, speed: num(-20, 20), reversed: bool, smoothSlowMo: bool, timeInterpolation: en(["frameSampling", "frameBlending", "opticalFlow"]), interpolationQuality: en(["low", "medium", "high"]), pitchCorrection: bool, audioType: en(["dialogue", "music", "sfx", "ambience"]), audioTrackIndex: num(0, 63), metadata: clipLinkMetadataSchema }, ["id", "mediaId", "trackId", "startTime", "duration", "inPoint", "outPoint", "effects", "audioEffects", "transform", "volume", "keyframes"]);
-@@ -82,7 +82,14 @@ const sourceSchema = obj({ name: str, size: num(0, 1e12), lastModified: num(0, 1
+@@ -82,18 +84,28 @@ const sourceSchema = obj({ name: str, size: num(0, 1e12), lastModified: num(0, 1
  const mediaSchema = obj({ id, name: str, type: en(["video", "audio", "image"]), metadata: metadataSchema, sourceFile: sourceSchema }, ["id", "name", "type", "metadata"]);
  export const settingsSchema = obj({ width: num(16, 8192), height: num(16, 8192), frameRate: num(1, 120), sampleRate: num(8000, 192000), channels: num(1, 8) }, ["width", "height", "frameRate", "sampleRate", "channels"]);
  const subtitleStyle = obj({ fontFamily: str, fontSize: num(1, 1000), color: str, backgroundColor: str, position: en(["top", "center", "bottom"]), highlightColor: str, upcomingColor: str });
 -const projectSchema = obj({ id, name: str, settings: settingsSchema, media: arr(mediaSchema), timeline: obj({ tracks: arr(obj({ id, name: str, type: en(["video", "audio", "image", "text", "graphics"]), mode: en(["standard"]), role: en(["general", "captions", "dialogue", "music", "effects", "ambience"]), groupId: id, locked: bool, syncLock: bool, hidden: bool, muted: bool, solo: bool, soloSafe: bool, clips: arr(clipSchema), transitions: arr(transitionSchema) }, ["id", "name", "type", "locked", "hidden", "muted", "solo", "clips", "transitions"]), 100), subtitles: arr(obj({ id, text: str, startTime: time, endTime: time, style: subtitleStyle }, ["id", "text", "startTime", "endTime"])), markers: arr(obj({ id, time, label: str, color: str, duration: time, comment: str, kind: en(["comment", "chapter", "segmentation", "web"]), author: str, status: en(["open", "resolved"]), createdAt: num(0, 1e15), replies: arr(obj({ id, author: str, text: str, createdAt: num(0, 1e15) }, ["id", "author", "text", "createdAt"]), 1000) }, ["id", "time", "label", "color"])), duration: time, backgroundFillMode: en(["color", "blur"]), layoutBackgroundColor: str }, ["tracks", "subtitles", "markers", "duration"]), textClips: arr(obj({ id, trackId: id, text: str, startTime: time, duration: num(0.001, 86400), style: { ...textStyleSchema, required: ["fontFamily", "fontSize", "fontWeight", "fontStyle", "color", "textAlign", "verticalAlign", "lineHeight", "letterSpacing"] }, transform: fullTransformSchema, keyframes: arr(keyframeSchema) }, ["id", "trackId", "text", "startTime", "duration", "style", "transform", "keyframes"])) }, ["id", "name", "settings", "media", "timeline", "textClips"]);
+-const portableEditSchema = obj({ format: { enum: [EDIT_FORMAT] }, version: { enum: [EDIT_VERSION, EDIT_FADE_ORIGIN_VERSION] }, project: projectSchema }, ["format", "version", "project"]);
 +const subtitle = obj({ id, text: str, startTime: time, endTime: time, style: subtitleStyle,
 +  captionTrackId: { ...str, maxLength: 200 }, speaker: str, hidden: bool,
 +  captionSource: obj({ id, name: str }, ["id", "name"]),
@@ -722,9 +763,59 @@ index bb15af2..662b29e 100644
 +    size: num(0, 100), align: en(["start", "center", "end", "left", "right"]) }),
 +}, ["id", "text", "startTime", "endTime"]);
 +const projectSchema = obj({ id, name: str, settings: settingsSchema, media: arr(mediaSchema), timeline: obj({ tracks: arr(obj({ id, name: str, type: en(["video", "audio", "image", "text", "graphics"]), mode: en(["standard"]), role: en(["general", "captions", "dialogue", "music", "effects", "ambience"]), groupId: id, locked: bool, syncLock: bool, hidden: bool, muted: bool, solo: bool, soloSafe: bool, clips: arr(clipSchema), transitions: arr(transitionSchema) }, ["id", "name", "type", "locked", "hidden", "muted", "solo", "clips", "transitions"]), 100), subtitles: arr(subtitle), markers: arr(obj({ id, time, label: str, color: str, duration: time, comment: str, kind: en(["comment", "chapter", "segmentation", "web"]), author: str, status: en(["open", "resolved"]), createdAt: num(0, 1e15), replies: arr(obj({ id, author: str, text: str, createdAt: num(0, 1e15) }, ["id", "author", "text", "createdAt"]), 1000) }, ["id", "time", "label", "color"])), duration: time, backgroundFillMode: en(["color", "blur"]), layoutBackgroundColor: str }, ["tracks", "subtitles", "markers", "duration"]), textClips: arr(obj({ id, trackId: id, text: str, startTime: time, duration: num(0.001, 86400), style: { ...textStyleSchema, required: ["fontFamily", "fontSize", "fontWeight", "fontStyle", "color", "textAlign", "verticalAlign", "lineHeight", "letterSpacing"] }, transform: fullTransformSchema, keyframes: arr(keyframeSchema) }, ["id", "trackId", "text", "startTime", "duration", "style", "transform", "keyframes"])) }, ["id", "name", "settings", "media", "timeline", "textClips"]);
- const portableEditSchema = obj({ format: { enum: [EDIT_FORMAT] }, version: { enum: [EDIT_VERSION, EDIT_FADE_ORIGIN_VERSION] }, project: projectSchema }, ["format", "version", "project"]);
++const portableEditSchema = obj({ format: { enum: [EDIT_FORMAT] }, version: { enum: [EDIT_VERSION, EDIT_FADE_ORIGIN_VERSION, EDIT_CAPTION_METADATA_VERSION] }, project: projectSchema }, ["format", "version", "project"]);
  
  interface PortableEdit {
+   format: typeof EDIT_FORMAT;
+-  version: typeof EDIT_VERSION | typeof EDIT_FADE_ORIGIN_VERSION;
++  version: typeof EDIT_VERSION | typeof EDIT_FADE_ORIGIN_VERSION | typeof EDIT_CAPTION_METADATA_VERSION;
+   project: Pick<Project, "id" | "name" | "settings" | "timeline"> & { media: Array<Pick<MediaItem, "id" | "name" | "type" | "metadata" | "sourceFile">>; textClips: NonNullable<Project["textClips"]> };
+ }
+ 
++const hasCaptionMetadata = (cue: Subtitle): boolean =>
++  [cue.captionTrackId, cue.speaker, cue.hidden, cue.captionSource, cue.cueSettings].some(value => value !== undefined);
++
+ function validatePortableEdit(doc: unknown): asserts doc is PortableEdit {
+   validateEditJSON(doc, portableEditSchema);
+-  const { project } = doc as PortableEdit;
++  const { project, version } = doc as PortableEdit;
+   const seen = new Set<string>();
+   const unique = (value: string) => { if (seen.has(value)) throw new Error(`Duplicate element ID: ${value}`); seen.add(value); };
+   const media = new Map(project.media.map((m) => [m.id, m]));
+@@ -109,7 +121,8 @@ function validatePortableEdit(doc: unknown): asserts doc is PortableEdit {
+       if (clip.outPoint <= clip.inPoint || asset.type !== "image" && clip.outPoint > asset.metadata.duration + 0.05) throw new Error(`Clip ${clip.id}: source range exceeds media duration`);
+       if (clip.speed !== undefined && Math.abs(clip.speed) < 0.1) throw new Error(`Clip ${clip.id}: playback speed is outside the supported range`);
+       if (Math.abs(clip.duration - (clip.outPoint - clip.inPoint) / Math.abs(clip.speed ?? 1)) > 0.05) throw new Error(`Clip ${clip.id}: duration does not match source range and speed`);
+-      if ((clip.fade?.origin || clip.automation || (clip.speed !== undefined && (clip.speed < 0 || clip.speed > 16)) || clip.keyframes.some(key => key.time < 0 || key.bezierHandles || key.roving !== undefined || key.interpolationIn !== undefined || key.interpolationOut !== undefined)) && (doc as PortableEdit).version !== EDIT_FADE_ORIGIN_VERSION) throw new Error(`Clip ${clip.id}: retained clip clocks require portable edit version 4`);
++      if ((clip.fade?.origin || clip.automation || (clip.speed !== undefined && (clip.speed < 0 || clip.speed > 16)) || clip.keyframes.some(key => key.time < 0 || key.bezierHandles || key.roving !== undefined || key.interpolationIn !== undefined || key.interpolationOut !== undefined)) && version < EDIT_FADE_ORIGIN_VERSION) throw new Error(`Clip ${clip.id}: retained clip clocks require portable edit version 4 or later`);
++      if (clip.metadata?.displayName !== undefined && version < EDIT_CAPTION_METADATA_VERSION) throw new Error(`Clip ${clip.id}: display names require portable edit version 5`);
+       const origin = clip.fade?.origin;
+       if (clip.fade && (clip.fade.fadeIn > (origin && origin.fadeIn !== false ? origin.duration : clip.duration) || clip.fade.fadeOut > (origin && origin.fadeOut !== false ? origin.out?.duration ?? origin.duration : clip.duration))) throw new Error(`Clip ${clip.id}: audio fade exceeds its authored duration`);
+       [...clip.effects, ...clip.audioEffects, ...clip.keyframes].forEach((x) => unique(x.id));
+@@ -129,7 +142,11 @@ function validatePortableEdit(doc: unknown): asserts doc is PortableEdit {
+     if (!track || track.mode !== "standard" && track.type !== "text") throw new Error(`Text ${text.id}: missing text track`);
+     text.keyframes.forEach((keyframe) => unique(keyframe.id));
+   }
+-  for (const subtitle of project.timeline.subtitles) { unique(subtitle.id); if (subtitle.endTime <= subtitle.startTime) throw new Error(`Subtitle ${subtitle.id}: invalid time range`); }
++  for (const subtitle of project.timeline.subtitles) {
++    unique(subtitle.id);
++    if (subtitle.endTime <= subtitle.startTime) throw new Error(`Subtitle ${subtitle.id}: invalid time range`);
++    if (hasCaptionMetadata(subtitle) && version < EDIT_CAPTION_METADATA_VERSION) throw new Error(`Subtitle ${subtitle.id}: caption metadata requires portable edit version 5`);
++  }
+   project.timeline.markers.forEach((m) => unique(m.id));
+ }
+ 
+@@ -177,7 +194,9 @@ export function createPortableEdit(project: Project): PortableEdit {
+     if (project[key]?.length) throw new Error(`Portable edits do not yet support ${key}; use the ordinary project format to retain them`);
+   }
+   if (project.creation) throw new Error("Portable edits do not yet support creation scenes");
+-  const version = project.timeline.tracks.some(track => track.clips.some(clip => clip.fade?.origin || clip.automation || (clip.speed !== undefined && (clip.speed < 0 || clip.speed > 16)) || clip.keyframes.some(key => key.time < 0 || key.bezierHandles || key.roving !== undefined || key.interpolationIn !== undefined || key.interpolationOut !== undefined))) ? EDIT_FADE_ORIGIN_VERSION : EDIT_VERSION;
++  const version = project.timeline.subtitles.some(hasCaptionMetadata) || project.timeline.tracks.some(track => track.clips.some(clip => clip.metadata?.displayName !== undefined))
++    ? EDIT_CAPTION_METADATA_VERSION
++    : project.timeline.tracks.some(track => track.clips.some(clip => clip.fade?.origin || clip.automation || (clip.speed !== undefined && (clip.speed < 0 || clip.speed > 16)) || clip.keyframes.some(key => key.time < 0 || key.bezierHandles || key.roving !== undefined || key.interpolationIn !== undefined || key.interpolationOut !== undefined))) ? EDIT_FADE_ORIGIN_VERSION : EDIT_VERSION;
+   const doc = JSON.parse(JSON.stringify({ format: EDIT_FORMAT, version, project: { id: project.id, name: project.name, settings: project.settings, timeline: project.timeline, textClips: project.textClips ?? [], media: project.mediaLibrary.items.map((m) => ({ id: m.id, name: m.name, type: m.type, metadata: portableMediaMetadata(m.metadata), ...(m.sourceFile ? { sourceFile: { name: m.sourceFile.name, size: m.sourceFile.size, lastModified: m.sourceFile.lastModified } } : {}) })) } })) as PortableEdit;
+   const normalized = { ...doc, project: { ...doc.project, timeline: mapTimelineEffectParams(doc.project.timeline, toNormalizedVideoEffectParams) } };
+   validatePortableEdit(normalized);
 diff --git a/packages/core/src/types/timeline.ts b/packages/core/src/types/timeline.ts
 index 18787d2..3551dd9 100644
 --- a/packages/core/src/types/timeline.ts
