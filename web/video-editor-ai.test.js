@@ -114,6 +114,47 @@ test("NIM uses OpenAI tools and tries the second NIM model before Workers AI on 
   assert.deepEqual(attempted, [["nvidia-nim", primary]]);
 });
 
+test("Vaaya uses its Worker secret to call OpenAI tools after NIM and before Workers AI", async () => {
+  const fn = { name: "list_tracks", description: "List tracks", parameters: {
+    type: "object", properties: {}, required: [], additionalProperties: false,
+  } };
+  const tools = [{ type: "function", function: fn }];
+  const input = editorAIInput({ messages: [{ role: "user", content: "List tracks" }], tools });
+  const calls = [{ id: "chatcmpl-tool-123", type: "function", function: { name: fn.name, arguments: "{}" } }];
+  const attempted = [];
+  let vaayaStatus = 200;
+  const env = {
+    NVIDIA_API_KEY: "fixture-nim-key",
+    VAAYA_API_KEY: "fixture-vaaya-key",
+    AI: { run: async () => ({ response: "Workers AI reply" }) },
+  };
+  const options = { fetcher: async (url, request) => {
+    if (url === "https://integrate.api.nvidia.com/v1/chat/completions") {
+      assert.equal(request.headers.Authorization, "Bearer fixture-nim-key");
+      return new Response(null, { status: 503 });
+    }
+    assert.equal(url, "https://vaaya.ai/api/llm/v1/chat/completions");
+    assert.equal(request.headers.Authorization, "Bearer fixture-vaaya-key");
+    assert.equal(request.redirect, "manual");
+    assert.deepEqual(JSON.parse(request.body), { ...input, model: "vaaya/free", tools });
+    if (vaayaStatus !== 200) return new Response(null, { status: vaayaStatus });
+    return Response.json({ choices: [{ message: { content: "", tool_calls: calls } }] });
+  } };
+  const record = backend => attempted.push(backend.provider);
+  const backends = editorAIBackends(env, options);
+  assert.equal(editorAIRequestBudget(backends), editorAIRequestLimit);
+  const reply = await completeEditorTurn(backends, input, record);
+  assert.deepEqual(reply.choices[0], {
+    message: { role: "assistant", content: null, tool_calls: calls }, finish_reason: "tool_calls",
+  });
+  assert.deepEqual(attempted.splice(0), ["nvidia-nim", "nvidia-nim", "vaaya"]);
+
+  vaayaStatus = 429;
+  const fallback = await completeEditorTurn(editorAIBackends({ VAAYA_API_KEY: env.VAAYA_API_KEY, AI: env.AI }, options), input, record);
+  assert.equal(fallback.choices[0].message.content, "Workers AI reply");
+  assert.deepEqual(attempted, ["vaaya", "workers-ai"]);
+});
+
 test("hosted AI advertises and executes only supported timeline tools", () => {
   const allowed = { function: { name: "list_text_clips" } };
   const unsupported = { function: { name: "inspect_media" } };
