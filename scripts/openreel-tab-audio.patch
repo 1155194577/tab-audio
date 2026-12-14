@@ -342,8 +342,12 @@
 @@ -274 +291 @@
 -export function joinCollab(invite: CollabInvite, name: string): void {
 +export async function joinCollab(invite: CollabInvite, name: string): Promise<void> {
-@@ -280 +297,7 @@
+@@ -280 +297,11 @@
 -  begin({ ...invite, server }, name, false, null);
++  if (invite.editorOrigin && invite.editorOrigin !== location.origin) {
++    location.assign(buildInviteLink(`${invite.editorOrigin}/video/editor/`, invite, invite.editorOrigin));
++    return;
++  }
 +  let ticket: string | undefined;
 +  if (isTabAudioCollabServer(server)) {
 +    rememberTabAudioInvite(invite);
@@ -383,3 +387,39 @@
 @@ -195 +199 @@
 -                  {advanced && <Input aria-label={t("Collaboration server")} placeholder={OPENREEL_CLOUD_URL} value={server} onChange={(event) => setServer(event.target.value)} />}
 +                  {advanced && <Input aria-label={t("Collaboration server")} placeholder={collabDefaultServer} value={server} onChange={(event) => setServer(event.target.value)} />}
+@@ -199,0 +204,5 @@
++                  {invite?.editorOrigin && invite.editorOrigin !== location.origin && (
++                    <p className="rounded-md border border-border bg-status-warning/10 px-3 py-2 text-xs">
++                      {t("This invite opens the editor on another server:")} <strong>{invite.editorOrigin}</strong>
++                    </p>
++                  )}
+--- a/apps/web/src/services/collab/collab-store.ts
++++ b/apps/web/src/services/collab/collab-store.ts
+@@ -12,0 +13 @@
++  editorOrigin?: string;
+@@ -75 +76,10 @@
+-  return parseInviteHash(index >= 0 ? trimmed.slice(index) : trimmed);
++  const invite = parseInviteHash(index >= 0 ? trimmed.slice(index) : trimmed);
++  if (!invite || invite.server) return invite;
++  try {
++    const url = new URL(trimmed);
++    if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password &&
++        /^\/video\/editor\/?$/.test(url.pathname) && url.hash.startsWith("#/editor?")) {
++      return { ...invite, server: url.origin, editorOrigin: url.origin };
++    }
++  } catch { /* A bare invite fragment uses the default server. */ }
++  return invite;
+--- a/apps/web/src/services/collab/collab-store.test.ts
++++ b/apps/web/src/services/collab/collab-store.test.ts
+@@ -19,0 +20,11 @@
++
++  it("uses the deployment origin of a hosted editor link without overriding its explicit server", () => {
++    const fragment = `#/editor?collab=${ROOM}&ck=k`;
++    const origin = "https://preview.example";
++    expect(parseInviteLink(`${origin}/video/editor/${fragment}`)).toEqual({
++      roomId: ROOM, key: "k", server: origin, editorOrigin: origin,
++    });
++    expect(parseInviteLink(`${origin}/video/editor${fragment}&cs=https://remote.example`))
++      .toEqual({ roomId: ROOM, key: "k", server: "https://remote.example" });
++    expect(parseInviteLink(fragment)).toEqual({ roomId: ROOM, key: "k", server: "" });
++  });
