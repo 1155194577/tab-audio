@@ -126,14 +126,22 @@ test("campusSpeechProvider routes ElevenLabs and Workers AI TTS through AI Gatew
   ]]);
 });
 
-test("transcribeWav routes Whisper through AI Gateway with skipCache", async () => {
+test("transcribeWav skips AI Gateway for ReadableStream inputs and uses it for buffered bytes", async () => {
   const aiCalls = [];
   const env = { ...gatewayEnv, AI: { run: async (...args) => { aiCalls.push(args); return { text: "ok" }; } } };
+  const stream = new Blob([new Uint8Array([1, 2, 3, 4])]).stream();
+  await transcribeWav(env, stream, { language: "en" });
   const wav = new Uint8Array([1, 2, 3, 4]);
   await transcribeWav(env, wav, { language: "en" });
-  assert.deepEqual(aiCalls, [[
-    "@cf/openai/whisper-large-v3-turbo",
-    { audio: { body: wav, contentType: "audio/wav" }, language: "en" },
-    { gateway: { id: "tab-audio", skipCache: true, metadata: { surface: "whisper" } } },
-  ]]);
+  assert.deepEqual(aiCalls, [
+    [
+      "@cf/openai/whisper-large-v3-turbo",
+      { audio: { body: stream, contentType: "audio/wav" }, language: "en" },
+    ],
+    [
+      "@cf/openai/whisper-large-v3-turbo",
+      { audio: { body: wav, contentType: "audio/wav" }, language: "en" },
+      { gateway: { id: "tab-audio", skipCache: true, metadata: { surface: "whisper" } } },
+    ],
+  ]);
 });

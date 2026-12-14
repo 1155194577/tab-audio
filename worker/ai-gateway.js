@@ -17,8 +17,20 @@ export function aiGatewayOptions(env, { skipCache, cacheTtl, metadata } = {}) {
   };
 }
 
+function isStreamBody(value) {
+  return (typeof ReadableStream === "function" && value instanceof ReadableStream)
+    || (typeof FormData === "function" && value instanceof FormData);
+}
+
+// Workers AI rejects gateway options when inputs include a ReadableStream or FormData.
+function hasStreamInput(input) {
+  if (!input || typeof input !== "object") return false;
+  return Object.values(input).some(value => isStreamBody(value)
+    || (value && typeof value === "object" && "body" in value && isStreamBody(value.body)));
+}
+
 export function runWorkersAI(env, model, input, options) {
-  const gateway = aiGatewayOptions(env, options);
+  const gateway = hasStreamInput(input) ? undefined : aiGatewayOptions(env, options);
   return gateway ? env.AI.run(model, input, gateway) : env.AI.run(model, input);
 }
 
@@ -27,9 +39,12 @@ export function withAIGateway(env, options) {
   const gateway = aiGatewayOptions(env, options);
   if (!gateway) return env.AI;
   return {
-    run: (model, input, extra) => env.AI.run(model, input, extra
-      ? { ...extra, gateway: { ...gateway.gateway, ...extra.gateway } }
-      : gateway),
+    run: (model, input, extra) => {
+      if (hasStreamInput(input)) return extra ? env.AI.run(model, input, extra) : env.AI.run(model, input);
+      return env.AI.run(model, input, extra
+        ? { ...extra, gateway: { ...gateway.gateway, ...extra.gateway } }
+        : gateway);
+    },
   };
 }
 
