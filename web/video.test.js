@@ -131,11 +131,12 @@ test("an OpenReel backup contains separate, synced slide, narration and caption 
   assert.equal(decoder.decode(backup.slice(offset + narration.size)), "slide image");
 });
 
-test("OpenReel exports full, editable slide text above text-free backgrounds and below captions", async (t) => {
+test("OpenReel exports full, editable slide text above branded backgrounds and below captions", async (t) => {
   const png = new Blob(["background"], { type: "image/png" });
   const ctx = {
     createLinearGradient: () => ({ addColorStop() {} }),
     fillRect: t.mock.fn(),
+    fillText: t.mock.fn(),
     measureText(text) { return { width: Array.from(text).length * parseInt(this.font.match(/\d+px/)[0]) }; },
   };
   const canvas = { getContext: () => ctx, toBlob: callback => callback(png) };
@@ -163,7 +164,11 @@ test("OpenReel exports full, editable slide text above text-free backgrounds and
   const offset = 16 + new DataView(backup).getUint32(12, true);
   const { projectJson } = JSON.parse(new TextDecoder().decode(backup.slice(16, offset)));
   const { project } = JSON.parse(projectJson);
-  assert.equal(ctx.fillRect.mock.callCount(), 1);
+  assert.equal(ctx.fillRect.mock.callCount(), 5);
+  assert.deepEqual(ctx.fillText.mock.calls.map(call => call.arguments[0]), [
+    "AUDIO TO VIDEO     ·     01 / 4", "AUDIO TO VIDEO", "AUDIO TO VIDEO     ·     02 / 4",
+    "AUDIO TO VIDEO     ·     03 / 4", "AUDIO TO VIDEO     ·     04 / 4",
+  ]);
   assert.deepEqual(project.timeline.tracks.map(({ name }) => name), ["Captions", "Slide Titles & Quotes",
     "Slide Bullets", "Slide Bullets · Right Column", "Slide Backgrounds", "Narration"]);
   assert.deepEqual(project.timeline.tracks.find(track => track.id === "slides").clips.map(({ startTime, duration }) =>

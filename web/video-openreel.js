@@ -131,13 +131,16 @@ export async function exportOpenReelProject({ current, words }, original, name, 
   const timeline = videoTimeline(slides, words, duration);
   await videoFonts(slides, cues);
   const canvas = Object.assign(document.createElement("canvas"), { width: videoWidth, height: videoHeight });
-  paintVideoBackground(canvas);
-  const blob = await new Promise((resolve, reject) => canvas.toBlob(value =>
-    value ? resolve(value) : reject(new Error("Could not render the OpenReel slide background.")), "image/png"));
   const ranges = openReelSlideRanges(timeline, duration);
-  const images = ranges.map(({ slide, start, end }) => ({ slide: timeline[slide], start, end, blob }));
+  const images = [];
+  for (const { slide, start, end } of ranges) {
+    paintVideoBackground(canvas, slide, timeline.length);
+    const blob = await new Promise((resolve, reject) => canvas.toBlob(value =>
+      value ? resolve(value) : reject(new Error("Could not render the OpenReel slide background.")), "image/png"));
+    images.push({ slide: timeline[slide], start, end, blob });
+    onProgress?.(images.length / ranges.length);
+  }
   const backup = createOpenReelPackage({ name, narration, duration, sampleRate, channels, slides: images, cues,
     measureContext: canvas.getContext("2d") });
-  onProgress?.(1);
   return backup;
 }

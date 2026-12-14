@@ -54,22 +54,22 @@ export function paintVideo(canvas, timeline, cues, t) {
   paintVideoSlide(canvas, slide, current, timeline.length, cue);
 }
 
-export function paintVideoBackground(canvas) {
+export function paintVideoBackground(canvas, index, total) {
   const ctx = canvas.getContext("2d");
   const background = ctx.createLinearGradient(0, 0, videoWidth, videoHeight);
   background.addColorStop(0, "#101c31");
   background.addColorStop(1, "#273352");
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, videoWidth, videoHeight);
-}
-
-export function paintVideoSlide(canvas, slide, index, total, cue) {
-  paintVideoBackground(canvas);
-  const ctx = canvas.getContext("2d");
   ctx.textBaseline = "top";
   ctx.fillStyle = "#91e0c5";
   ctx.font = `700 20px ${font}`;
-  ctx.fillText(slide ? `AUDIO TO VIDEO     ·     ${String(index + 1).padStart(2, "0")} / ${total}` : "AUDIO TO VIDEO", 77, 54);
+  ctx.fillText(index >= 0 ? `AUDIO TO VIDEO     ·     ${String(index + 1).padStart(2, "0")} / ${total}` : "AUDIO TO VIDEO", 77, 54);
+}
+
+export function paintVideoSlide(canvas, slide, index, total, cue) {
+  paintVideoBackground(canvas, slide ? index : -1, total);
+  const ctx = canvas.getContext("2d");
   if (slide) {
     ctx.fillStyle = "#fff";
     const quote = slide.layout === "quote";
