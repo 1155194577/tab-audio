@@ -1,0 +1,114 @@
+--- a/apps/web/src/services/agent/editing-session.ts
++++ b/apps/web/src/services/agent/editing-session.ts
+@@ -11,6 +11,7 @@
+ import { useUIStore } from "../../stores/ui-store";
+ import { getMediaBridge, initializeMediaBridge } from "../../bridges/media-bridge";
+ import { wireMediaItem } from "../collab/collab-host";
++import { saveMediaBlob } from "../media-storage";
+ 
+ function cloneEditSnapshot(snapshot: EditSnapshot): EditSnapshot {
+   return { ...JSON.parse(JSON.stringify({ ...snapshot, mediaLibrary: undefined })), mediaLibrary: { items: snapshot.mediaLibrary.items.map((m) => ({ ...m })) } } as EditSnapshot;
+@@ -42,6 +43,7 @@
+   }
+ 
+   getProject(): Project { this.requireOpenProject(); return this.draft; }
++  get abortSignal(): AbortSignal | undefined { return this.signal; }
+   capabilities() { return CAPABILITY_MANIFEST; }
+   beginTransaction(): TxnHandle {
+     this.requireOpenProject();
+@@ -120,6 +122,19 @@
+   }
+   requestExport(): void { this.exportRequested = true; }
+   replaceDraft(project: Project): void { this.draft = project; this.hasChanges = true; }
++  async importMediaFile(file: File): Promise<Project["mediaLibrary"]["items"][number]> {
++    this.getProject();
++    if (!getMediaBridge().isInitialized()) await initializeMediaBridge();
++    const result = await getMediaBridge().importFile(file, true);
++    if (!result.success || !result.media) throw new Error(result.error ?? "Could not decode media");
++    this.signal?.throwIfAborted();
++    const decoded = result.media;
++    const type = file.type.startsWith("image/") ? "image" : decoded.metadata.hasVideo ? "video" : decoded.metadata.hasAudio ? "audio" : "image";
++    const asset = { id: crypto.randomUUID(), name: file.name, type, blob: file, fileHandle: null, isPlaceholder: false, importedAt: Date.now(), sourceFile: { name: file.name, size: file.size, lastModified: file.lastModified }, metadata: { duration: decoded.metadata.duration ?? 0, width: decoded.metadata.width ?? 0, height: decoded.metadata.height ?? 0, frameRate: decoded.metadata.frameRate ?? 0, codec: decoded.metadata.codec ?? "", sampleRate: decoded.metadata.sampleRate ?? 0, channels: decoded.metadata.channels ?? 0, fileSize: file.size, hasVideo: decoded.metadata.hasVideo, hasAudio: decoded.metadata.hasAudio }, thumbnailUrl: decoded.thumbnails?.[0]?.dataUrl ?? null, waveformData: decoded.waveformData?.peaks ?? null } as Project["mediaLibrary"]["items"][number];
++    await saveMediaBlob(this.draft.id, asset.id, file, asset.metadata);
++    this.replaceDraft({ ...this.draft, mediaLibrary: { ...this.draft.mediaLibrary, items: [...this.draft.mediaLibrary.items, asset] } });
++    return asset;
++  }
+   async relinkMedia(mediaId: string, file: File): Promise<void> {
+     const old = this.draft.mediaLibrary.items.find((m) => m.id === mediaId);
+     if (!old) throw new Error("Missing media reference");
+--- a/apps/web/src/services/agent/editing-tools.ts
++++ b/apps/web/src/services/agent/editing-tools.ts
+@@ -12,6 +12,9 @@
+ import { addEditingTransition, getTransitionOptions } from "./transition-tools";
+ import { labelCaptionSource } from "../video-editor-mentions.js";
+ 
++const shellPathSchema = { type: "string", maxLength: 500 } as const;
++const shellTools = new Set(["run_shell", "copy_media_to_shell", "import_shell_file"]);
++
+ const clipId = { clipId: id };
+ const captionTrackId = { type: "string", maxLength: 200 } as const;
+ const subtitleFields = { text: str, startTime: time, endTime: time, captionTrackId };
+@@ -89,6 +92,9 @@
+   list_clip_keyframes: obj({ ...clipId, property: str }, ["clipId"]),
+   sample_keyframes: obj({ ...clipId, times: arr(time, 100) }, ["clipId", "times"]),
+   inspect_preview: visualSchemas.inspect_frames, open_export: obj({}),
++  run_shell: obj({ command: { type: "string", maxLength: 4000 }, cwd: shellPathSchema, timeoutSeconds: num(1, 600), background: bool }, ["command"]),
++  copy_media_to_shell: obj({ mediaId: id, path: shellPathSchema }, ["mediaId"]),
++  import_shell_file: obj({ path: shellPathSchema, name: { type: "string", maxLength: 200 } }, ["path"]),
+ };
+ const SPECIAL_DESCRIPTIONS: Record<string, string> = {
+   get_transition_options: "List adjacent clip pairs on unlocked tracks, in chronological order, with cutTime and maxDuration. Optional clipId restricts pairs to that clip. Use these stable clipAId/clipBId values for add_transition; the list reflects all pending draft edits. Supports offset/limit paging.",
+@@ -115,6 +121,9 @@
+   open_export: "After the turn commits, open the existing local export dialog. The user chooses output settings and starts encoding; no cloud upload is performed.",
+   apply_edit_preset: "Apply a reusable effect/transition preset to exactly one clip. Supply nextClipId for a transition. Preset IDs are regenerated; existing effects are retained.",
+   set_text_timing: "Move or trim a text overlay by stable clipId, preserving its content, style and unrelated elements.",
++  run_shell: "Run a jsh shell command (Node.js, npm, npx, git-free) in the user's private in-browser WebContainer workspace at /home/project. It has no FFmpeg, Python or native binaries. The workspace starts as an Open Slide project; read AGENTS.md first. Returns exitCode, combined output (capped) and any preview URLs. timeoutSeconds defaults to 60 (max 600). Set background for dev servers such as npm run dev; only one background command runs at a time. The user approves each command.",
++  copy_media_to_shell: "Copy an editor media asset (mediaId from list_media) into the shell workspace so shell commands can read it. path defaults to media/<asset name>. Files up to 100 MB.",
++  import_shell_file: "Import a video, audio or image file from the shell workspace (path relative to /home/project) into the editor media library. Returns mediaId; use add_clip to place it on the timeline. Files up to 100 MB.",
+ };
+ export function editingToolDefs(provider: "openai" | "anthropic"): unknown[] {
+   return Object.entries(EDIT_TOOL_SCHEMAS).map(([name, schema]) => {
+@@ -123,7 +132,34 @@
+   });
+ }
+ export const editingToolReadOnly = (name: string): boolean => ["inspect_preview", "inspect_media", "list_text_clips", "list_subtitles", "get_transition_options"].includes(name) || getTool(name)?.readOnly === true;
+-export const editingToolRequiresConfirm = (name: string): boolean => ["merge_subtitles", "cut_words", "transcribe_clip"].includes(name);
++export const editingToolRequiresConfirm = (name: string): boolean => ["merge_subtitles", "cut_words", "transcribe_clip", "run_shell"].includes(name);
++
++async function executeShellTool(name: string, args: Record<string, unknown>, host: EditingHost): Promise<ToolResult> {
++  const session = host instanceof EditingSession ? host : null;
++  const signal = session?.abortSignal;
++  try {
++    const shell = await import("../video-editor-shell.js");
++    if (name === "run_shell") return await shell.runShell(args, { signal });
++    if (name === "copy_media_to_shell") {
++      const media = host.getProject().mediaLibrary.items.find((item) => item.id === args.mediaId);
++      if (!media) throw new Error("Media ID was not found; use list_media first.");
++      const { mediaBlobOf } = await import("../source-transcripts/transcribe");
++      const blob = await mediaBlobOf(media);
++      if (!blob) throw new Error("Reconnect the source media before copying it.");
++      const copied = await shell.copyIntoShell(blob, (args.path as string | undefined) || `media/${shell.safeFileName(media.name)}`);
++      return { ok: true, summary: `Copied ${media.name} to ${copied.path}`, data: copied };
++    }
++    if (!session) throw new Error("Shell files can only be imported in the editor.");
++    const file = await shell.readShellFile(args.path as string, args.name as string | undefined);
++    const media = await session.importMediaFile(file);
++    return { ok: true, summary: `Imported ${media.name} into the media library`, data: { mediaId: media.id, name: media.name, type: media.type, duration: media.metadata.duration } };
++  } catch (error) {
++    signal?.throwIfAborted();
++    // Shell failures do not change the draft, so report them without discarding the turn.
++    const message = error instanceof Error ? error.message : String(error);
++    return { ok: true, summary: `${name} failed: ${message}`, data: { error: message } };
++  }
++}
+ 
+ function normalizeVideoEffectArgs(name: string, args: Record<string, unknown>, host: EditingHost): Record<string, unknown> {
+   if (name !== "add_video_effect" && name !== "update_video_effect") return args;
+@@ -261,6 +297,7 @@
+     args = normalizeVideoEffectArgs(name, args, host);
+     if (name === "apply_edit_preset") args = { ...args, preset: normalizeEditPreset(args.preset) };
+     validateEditJSON(args, schema);
++    if (shellTools.has(name)) return await executeShellTool(name, args, host);
+     if (name === "get_transition_options") {
+       const pairs = getTransitionOptions(host.getProject(), args.clipId as string | undefined);
+       const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? 50);

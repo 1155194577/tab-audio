@@ -27,6 +27,14 @@ const routes = {
 };
 
 const json = (body, status = 200, headers) => Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
+
+// The editor's in-browser shell (WebContainer) needs a cross-origin isolated page.
+export function crossOriginIsolated(response) {
+  const headers = new Headers(response.headers);
+  headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  headers.set("Cross-Origin-Embedder-Policy", "credentialless");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
 const fail = (error, status, headers) => json({ error }, status, headers);
 const maxWebhookBytes = 64 * 1024;
 const maxPlannerBytes = 128 * 1024;
@@ -72,7 +80,7 @@ export default {
     if (path === ticketsPath || path.startsWith(ticketsPath + "/")) return handleTickets(request, env, url, readBody);
     if (path === "/video") return env.ASSETS.fetch(new Request(new URL("/video.html", url), request));
     if (path === "/video/editor" || path === "/video/editor/") {
-      return env.ASSETS.fetch(new Request(new URL("/video/editor/index.html", url), request));
+      return crossOriginIsolated(await env.ASSETS.fetch(new Request(new URL("/video/editor/index.html", url), request)));
     }
     if (path === storagePath || path.startsWith(storagePath + "/")) return handleMediaStorage(request, env, url, readBody);
     if (path === "/api/video" || path.startsWith("/api/video/")) return handleVideo(request, env, url, readBody);

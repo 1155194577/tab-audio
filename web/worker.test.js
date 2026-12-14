@@ -459,3 +459,16 @@ test("billing validates portal returns and deduplicates Checkout across editors"
   assert.equal(body.get("success_url"), "https://app.test/app?billing=success");
   assert.equal(body.get("cancel_url"), "https://app.test/app?billing=cancelled");
 });
+
+test("the video editor page is cross-origin isolated for its in-browser shell", async () => {
+  const env = { ASSETS: { fetch: async request => new Response("editor", { headers: { "Content-Type": "text/html", "X-Asset": new URL(request.url).pathname } }) } };
+  for (const path of ["/video/editor", "/video/editor/"]) {
+    const response = await worker.fetch(new Request("https://app.test" + path), env);
+    assert.equal(await response.text(), "editor");
+    assert.equal(response.headers.get("X-Asset"), "/video/editor/index.html");
+    assert.equal(response.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
+    assert.equal(response.headers.get("Cross-Origin-Embedder-Policy"), "credentialless");
+  }
+  const landing = await worker.fetch(new Request("https://app.test/video"), env);
+  assert.equal(landing.headers.get("Cross-Origin-Embedder-Policy"), null);
+});

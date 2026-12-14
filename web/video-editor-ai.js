@@ -5,6 +5,7 @@ const timelineTools = new Set([
   "set_text_timing", "remove_text_clip", "rename_track", "open_export",
   "rename_clip", "list_subtitles", "add_subtitle", "update_subtitle", "remove_subtitle",
   "merge_subtitles", "import_subtitles", "cut_words", "transcribe_clip",
+  "run_shell", "copy_media_to_shell", "import_shell_file",
 ]);
 
 export function tabAudioTools(tools) {
