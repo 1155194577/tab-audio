@@ -17,11 +17,13 @@ const output = join(root, "web/generated/editor");
 const overlays = [
   ["web/video-api.js", "apps/web/src/services/video-api.js"],
   ["web/video-editor-transcribe.js", "apps/web/src/services/video-editor-transcribe.js"],
+  ["scripts/openreel-video-editor-transcribe.d.ts", "apps/web/src/services/video-editor-transcribe.d.ts"],
   ["web/video-editor-handoff.js", "apps/web/src/services/video-editor-handoff.js"],
   ["scripts/openreel-tab-audio.ts", "apps/web/src/services/tab-audio.ts"],
   ["scripts/openreel-tab-audio-ai.ts", "apps/web/src/services/tab-audio-ai.ts"],
   ["web/video-editor-ai.js", "apps/web/src/services/video-editor-ai.js"],
   ["web/video-editor-mentions.js", "apps/web/src/services/video-editor-mentions.js"],
+  ["scripts/openreel-video-editor-mentions.d.ts", "apps/web/src/services/video-editor-mentions.d.ts"],
   ["scripts/openreel-tab-audio-mentions.tsx", "apps/web/src/components/editor/chat/MediaMentions.tsx"],
   ["scripts/openreel-tab-audio-ai-button.tsx", "apps/web/src/components/TabAudioAIButton.tsx"],
   ["scripts/openreel-tab-audio-collab.ts", "apps/web/src/services/tab-audio-collab.ts"],
@@ -38,7 +40,8 @@ const accountBridge = "web/account.js";
 const accountPanelBridge = "web/openreel-account.jsx";
 const ticketBridge = "web/openreel-tickets.jsx";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
-  "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
+  "openreel-tab-audio-editor-ai.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",

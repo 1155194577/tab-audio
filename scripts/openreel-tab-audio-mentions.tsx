@@ -1,13 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type SyntheticEvent } from "react";
 import { useT } from "@openreel/i18n/react";
 import { useProjectStore } from "../../../stores/project-store";
-import { activeMediaMention, insertMediaMention, mediaMentionLabels } from "../../../services/video-editor-mentions.js";
+import { activeMediaMention, insertMediaMention, mediaMentionLabels, workspaceMentionItems } from "../../../services/video-editor-mentions.js";
 
 export function useMediaMentions(text: string, setText: (text: string) => void) {
   const t = useT();
   const listId = useId();
   const files = useProjectStore((s) => s.hasOpenProject ? s.project.mediaLibrary.items : null);
-  const labels = useMemo(() => mediaMentionLabels(files ?? []), [files]);
+  const subtitles = useProjectStore((s) => s.hasOpenProject ? s.project.timeline.subtitles : null);
+  const labels = useMemo(() => mediaMentionLabels(workspaceMentionItems(files ?? [], subtitles ?? [])), [files, subtitles]);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const selectedOption = useRef<HTMLLIElement>(null);
   const nextCaret = useRef<number | null>(null);
@@ -15,7 +16,8 @@ export function useMediaMentions(text: string, setText: (text: string) => void) 
   const [index, setIndex] = useState(0);
   const range = caret === null || !files ? null : activeMediaMention(text, caret);
   const options = range ? labels.filter(({ file }) =>
-    file.name.toLowerCase().includes(range.query.toLowerCase())) : [];
+    [file.name, file.type, file.subtitleId, file.captionTrackId].some(value =>
+      value?.toLowerCase().includes(range.query.toLowerCase()))) : [];
   const selected = Math.min(index, options.length - 1);
   const dismiss = () => setCaret(null);
 

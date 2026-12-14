@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   activeMediaMention, appendMediaMentionContext, insertMediaMention,
-  mediaMentionLabels, mentionedMedia, withoutMediaMentionContext,
+  labelCaptionSource, mediaMentionLabels, mentionedMedia, withoutMediaMentionContext, workspaceMentionItems,
 } from "./video-editor-mentions.js";
 
 const clip = { id: "a", name: "clip.mp4", type: "video", metadata: { duration: 12 } };
@@ -59,4 +59,28 @@ test("adds only referenced metadata and an optional bounded, timed transcript", 
   assert.deepEqual(still, { mediaId: "d", name: "scene.png", type: "image", duration: 0 });
   assert.deepEqual(recording, { mediaId: "b", name: audio.name, type: "audio", duration: 4 });
   assert.equal(await appendMediaMentionContext("Use @missing.mp4", [clip], assert.fail), "Use @missing.mp4");
+});
+
+test("mentions imported subtitle files, caption tracks and individual cues with timeline times", async () => {
+  const cue = { id: "cue-1", text: "Welcome to class", startTime: 1, endTime: 3 };
+  const other = { ...cue, id: "cue-2", text: "Next slide", startTime: 4, endTime: 6, captionTrackId: "English" };
+  const cues = [...labelCaptionSource([cue, other], "Lesson captions.VTT", "file-1"),
+    ...labelCaptionSource([{ ...cue, id: "cue-3", text: "Different file" }], "Lesson captions.VTT", "file-2")];
+  const items = workspaceMentionItems([clip], cues);
+  const labels = mediaMentionLabels(items);
+  const prompt = ["caption-file:file-1", "caption-track:English", "caption:cue-1"]
+    .map(id => labels.find(({ file }) => file.id === id).token).join(" ");
+  assert.match(prompt, /#"caption-file:file-1"/);
+  const content = await appendMediaMentionContext(prompt, items, assert.fail);
+  assert.equal(withoutMediaMentionContext(content), prompt);
+  const [file, track, caption] = JSON.parse(content.split("\n").at(-1));
+  assert.equal(file.name, "Lesson captions.VTT");
+  assert.equal(file.captionFileId, "file-1");
+  assert.equal(file.cueCount, 2);
+  assert.match(file.transcript, /\[cue-1; track: default\] 1–3s: Welcome to class/u);
+  assert.doesNotMatch(file.transcript, /Different file/u);
+  assert.equal(track.captionTrackId, "English");
+  assert.match(track.transcript, /\[cue-2; track: English\] 4–6s: Next slide/u);
+  assert.equal(caption.subtitleId, "cue-1");
+  assert.equal(caption.captionTrackId, "");
 });

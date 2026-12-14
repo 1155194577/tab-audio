@@ -3,6 +3,8 @@ const timelineTools = new Set([
   "add_clip", "remove_clip", "move_clip", "trim_clip", "split_clip", "set_clip_speed",
   "set_clip_volume", "set_clip_fade", "create_text_clip", "update_text_clip",
   "set_text_timing", "remove_text_clip", "rename_track", "open_export",
+  "rename_clip", "list_subtitles", "add_subtitle", "update_subtitle", "remove_subtitle",
+  "merge_subtitles", "import_subtitles", "cut_words", "transcribe_clip",
 ]);
 
 export function tabAudioTools(tools) {
@@ -22,7 +24,7 @@ const byteLength = text => encoder.encode(text).byteLength;
 const jsonBytes = value => byteLength(JSON.stringify(value));
 const omittedResult = "[Earlier tool result omitted to fit the AI request.]";
 const omittedBytes = jsonBytes(omittedResult);
-const truncationNotice = "\n[Tool result truncated. If this is list_text_clips, request a page with offset and a smaller limit.]";
+const truncationNotice = "\n[Tool result truncated. For list_text_clips or list_subtitles, request a page with offset and a smaller limit.]";
 
 function truncateResult(content, limit) {
   let start = 0;
