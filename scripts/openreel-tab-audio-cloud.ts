@@ -105,22 +105,25 @@ export async function syncProjectToCloud(project: Project, onProgress: (progress
   return { skipped };
 }
 
-async function download(media: CloudMedia, name: string, headers?: HeadersInit, signal?: AbortSignal): Promise<File> {
+async function download(media: CloudMedia, local: MediaItem | undefined, headers?: HeadersInit, signal?: AbortSignal): Promise<File> {
   const response = await request(`/objects/${media.objectId}`, { headers, signal });
-  if (!response.ok) throw new Error(`Could not download ${name}.`);
-  return new File([await response.blob()], name, { type: media.type });
+  if (!response.ok) throw new Error(`Could not download ${local?.name || media.name}.`);
+  return new File([await response.blob()], local?.sourceFile?.name || local?.name || media.name,
+    { type: media.type, lastModified: local?.sourceFile?.lastModified });
 }
 
 async function restorePlaceholders(media: CloudMedia[], headers: HeadersInit | undefined, onProgress: (progress: SyncProgress) => void, signal?: AbortSignal) {
-  const placeholders = new Map(useProjectStore.getState().project.mediaLibrary.items.filter(item => item.isPlaceholder).map(item => [item.id, item.name]));
+  const placeholders = new Map(useProjectStore.getState().project.mediaLibrary.items.filter(item => item.isPlaceholder).map(item => [item.id, item]));
   const wanted = media.filter(item => placeholders.has(item.mediaId));
   const failed: string[] = [];
   for (const [index, item] of wanted.entries()) {
     onProgress({ done: index, total: wanted.length, name: item.name });
     try {
-      const file = await download(item, placeholders.get(item.mediaId) || item.name, headers, signal);
+      const local = placeholders.get(item.mediaId);
+      const file = await download(item, local, headers, signal);
       const result = await useProjectStore.getState().replaceMediaAsset(item.mediaId, file, undefined, { restorePlaceholder: true });
       if (!result.success) failed.push(item.name);
+      else if (local?.name && local.name !== file.name) await useProjectStore.getState().renameMedia(item.mediaId, local.name);
     } catch (error) {
       if (signal?.aborted) throw error;
       failed.push(item.name);
