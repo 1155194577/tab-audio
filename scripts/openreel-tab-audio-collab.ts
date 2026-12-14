@@ -7,9 +7,14 @@ const inviteStorage = "tab-audio.pending-collab-invite";
 export const collabDefaultServer = hosted ? location.origin : OPENREEL_CLOUD_URL;
 export const isTabAudioCollabServer = (server: string) => hosted && server === location.origin;
 export class CollabJoinError extends Error {}
+const joinedRoomKeys = new Map<string, string>();
+
+/** The key of a Tab Audio room this tab joined, used to share and load room media. */
+export const joinedRoomKey = (roomId: string) => joinedRoomKeys.get(roomId) ?? null;
 
 export function rememberTabAudioInvite(invite?: { roomId: string; key: string }) {
   try {
+    if (invite) joinedRoomKeys.set(invite.roomId, invite.key);
     if (invite) sessionStorage.setItem(inviteStorage, `#/editor?${new URLSearchParams({ collab: invite.roomId, ck: invite.key })}`);
     else sessionStorage.removeItem(inviteStorage);
   } catch { /* Storage may be unavailable. */ }

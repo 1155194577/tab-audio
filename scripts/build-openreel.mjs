@@ -23,6 +23,8 @@ const overlays = [
   ["web/video-editor-ai.js", "apps/web/src/services/video-editor-ai.js"],
   ["scripts/openreel-tab-audio-ai-button.tsx", "apps/web/src/components/TabAudioAIButton.tsx"],
   ["scripts/openreel-tab-audio-collab.ts", "apps/web/src/services/tab-audio-collab.ts"],
+  ["scripts/openreel-tab-audio-cloud.ts", "apps/web/src/services/tab-audio-cloud.ts"],
+  ["scripts/openreel-tab-audio-cloud-dialog.tsx", "apps/web/src/components/TabAudioCloudDialog.tsx"],
 ];
 const accountBridge = "web/account.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch"].map(file => join(import.meta.dirname, file));

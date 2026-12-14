@@ -22,6 +22,7 @@
   "r2_buckets": [{ "binding": "VOICE", "bucket_name": "tab-audio-voice" }],
   "ai": { "binding": "AI" },
   "durable_objects": { "bindings": [{ "name": "VIDEO_COLLAB_ROOMS", "class_name": "VideoEditorRoom" }] },
+  "triggers": { "crons": ["17 3 * * *"] },
   "migrations": [{ "tag": "video-collab-v1", "new_sqlite_classes": ["VideoEditorRoom"] }],
   "ratelimits": [
     { "name": "CAMPUS_PLAN_LIMIT", "namespace_id": "1201", "simple": { "limit": 30, "period": 60 } },
@@ -43,6 +44,7 @@
       }
     ],
     "r2_buckets": [{ "binding": "VOICE", "bucket_name": "tab-audio-voice-preview" }],
+    "triggers": { "crons": ["17 3 * * *"] },
     "ai": { "binding": "AI" },
     "durable_objects": { "bindings": [{ "name": "VIDEO_COLLAB_ROOMS", "class_name": "VideoEditorRoom" }] },
     "ratelimits": [

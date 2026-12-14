@@ -23,6 +23,12 @@ Tab Audio saves hosted assistant requests and replies in your account's D1 edit 
 
 To edit together, sign in to [Tab Audio](/app) and choose **File → Collaborate… → Start session** in the video editor. Share the **Editor** link to allow edits or the **Viewer** link for read-only access. Anyone with the link who signs in to Tab Audio can join, so only share it with people you trust. The room stores the shared project state and relays timeline edits through Tab Audio's Worker. Original media files are not transferred by the room; collaborators may need to relink their own copies.
 
+## Cloud sync and storage
+
+Media you import into the editor stays in this browser, and @ mentions in AI chat use that local workspace without uploading anything. To open a project on another device, sign in to Tab Audio and choose **Cloud → Sync this project**; open it elsewhere from **Cloud → Synced projects**. In a Collaborate room, **Share media with room** (editor link) syncs the project and lets everyone in the room download its footage with **Load shared media**, which fills files that are still placeholders.
+
+Each account has 500 MB of cloud storage on Free and 20 GB on Pro. Synced raw video on Free is deleted 30 days after upload; audio, images and project files stay until you delete them. Uploads that would exceed the cap are refused before any bytes are stored. Synced files live under the `media/` prefix of the private R2 bucket, separate from the seven-day `voice/` prefix, and a daily cron removes expired Free video and abandoned uploads.
+
 ## Download an Open Slide workspace
 
 To keep working on an approved deck in [Open Slide](https://open-slide.dev/), select **Export Open Slide workspace** in the recording's review. Unzip the download, then run these commands from the extracted folder using Node.js 20.19+ (20.x) or 22.12+:

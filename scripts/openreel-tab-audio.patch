@@ -54,8 +54,20 @@
 +  }, [skip]);
 --- a/apps/web/src/components/editor/Toolbar.tsx
 +++ b/apps/web/src/components/editor/Toolbar.tsx
-@@ -310,0 +311 @@
+@@ -48,0 +49 @@
++const TabAudioCloudDialog = lazy(() => import("../TabAudioCloudDialog").then((m) => ({ default: m.TabAudioCloudDialog })));
+@@ -78,0 +80 @@
++  const [isCloudOpen, setIsCloudOpen] = useState(false);
+@@ -310,0 +313 @@
 +      <a href="/video" className="px-2 text-xs whitespace-nowrap underline">Back to Tab Audio</a>
+@@ -332,0 +336 @@
++        <ShadcnButton variant="ghost" className="workspace-cloud" data-testid="tab-audio-cloud-button" title={t("Sync this project and its media to your Tab Audio cloud storage")} onClick={() => setIsCloudOpen(true)}>{t("Cloud")}</ShadcnButton>
+@@ -389,0 +394,5 @@
++        </Suspense>
++      )}
++      {isCloudOpen && (
++        <Suspense fallback={null}>
++          <TabAudioCloudDialog open onOpenChange={setIsCloudOpen} />
 --- a/apps/web/index.html
 +++ b/apps/web/index.html
 @@ -11 +10,0 @@
@@ -367,13 +379,16 @@
 @@ -6 +6 @@
 -import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
 +import { collabDefaultServer, isTabAudioCollabServer, rememberTabAudioInvite } from "../../services/tab-audio-collab";
-@@ -122,2 +122,4 @@
+@@ -122 +122 @@
 -      mod.joinCollab(invite, who);
 +      await mod.joinCollab(invite, who);
-       setLink("");
+@@ -123,0 +124,2 @@
 +    } catch (e) {
 +      useCollabStore.getState().setError(e instanceof Error ? e.message : "Could not join the collaboration room.");
-@@ -158 +158,3 @@
+@@ -139 +141 @@
+-          <DialogDescription>{t("Edit this project together in real time. Media files are not uploaded: each person links their own copy of the footage.")}</DialogDescription>
++          <DialogDescription>{t("Edit this project together in real time. Media files are not uploaded unless you share them from Cloud: otherwise each person links their own copy of the footage.")}</DialogDescription>
+@@ -158 +160,3 @@
 -                <p className="text-xs text-fg-muted">{t("Anyone with a link can join, so share it only with people you trust. The key lives after the # and is never sent to a web server.")}</p>
 +                <p className="text-xs text-fg-muted">{isTabAudioCollabServer(sessionInfo.server)
 +                  ? t("Anyone signed in to Tab Audio with this link can join. Share it only with people you trust.")
