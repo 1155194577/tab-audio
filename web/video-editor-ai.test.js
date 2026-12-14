@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertTabAudioTool, serializeTabAudioCompletion, tabAudioTools } from "./video-editor-ai.js";
+import { assertTabAudioTool, editorAIRequestLimit, pageTextClips, serializeTabAudioCompletion, tabAudioTools } from "./video-editor-ai.js";
 import { editorAIInput } from "../worker/video-editor-ai.js";
 
 test("hosted AI advertises and executes only supported timeline tools", () => {
@@ -27,11 +27,11 @@ test("hosted AI compacts large and older tool replies while preserving the newes
   assert.ok(Buffer.byteLength(JSON.stringify(input)) > 128 * 1024);
   const payload = serializeTabAudioCompletion(input);
   const parsed = JSON.parse(payload);
-  assert.ok(Buffer.byteLength(payload) <= 96 * 1024);
+  assert.ok(Buffer.byteLength(payload) <= editorAIRequestLimit);
   assert.ok(editorAIInput(parsed));
   assert.equal(parsed.messages[2].tool_call_id, "call_0");
   assert.match(parsed.messages[2].content, /Earlier tool result omitted/);
-  assert.match(parsed.messages.at(-4).content, /first-clip.*\n\[Tool result truncated\.\]/);
+  assert.equal(parsed.messages.at(-4).content, longResult);
   assert.deepEqual(parsed.messages.at(-2), messages.at(-2));
   assert.deepEqual(parsed.messages.at(-1), latest);
   assert.equal(messages[2].content, longResult);
@@ -41,6 +41,30 @@ test("hosted AI leaves short transcripts unchanged and reports a request that ca
   const input = { messages: [{ role: "user", content: "List the tracks" }], tools: [] };
   assert.deepEqual(JSON.parse(serializeTabAudioCompletion(input)), input);
   assert.throws(() => serializeTabAudioCompletion({
-    ...input, messages: [{ role: "user", content: "字幕".repeat(20_000) }],
+    ...input, messages: [{ role: "user", content: "字幕".repeat(24_000) }],
   }), /Start a new chat/);
+});
+
+test("hosted AI retains a large latest reply in full unless it alone exceeds the request budget", () => {
+  const toolResult = { role: "tool", tool_call_id: "call_0", content: "📼\n".repeat(21_000) };
+  const input = { messages: [{ role: "user", content: "List text clips" }, toolResult], tools: [] };
+  const full = serializeTabAudioCompletion(input);
+  assert.ok(Buffer.byteLength(full) > 96 * 1024);
+  assert.deepEqual(JSON.parse(full), input);
+  const oversized = { ...input, messages: [input.messages[0], { ...toolResult, content: toolResult.content.repeat(2) }] };
+  const compact = serializeTabAudioCompletion(oversized);
+  assert.ok(Buffer.byteLength(compact) <= editorAIRequestLimit);
+  const latest = JSON.parse(compact).messages.at(-1);
+  assert.equal(latest.tool_call_id, "call_0");
+  assert.match(latest.content, /Tool result truncated.*offset.*limit/);
+  assert.equal(latest.content, latest.content.toWellFormed());
+});
+
+test("text clip paging can retrieve captions beyond the first page", () => {
+  const clips = Array.from({ length: 25 }, (_, index) => ({ id: `caption-${index}` }));
+  const firstPage = pageTextClips(clips, 0);
+  assert.deepEqual(firstPage, { clips: clips.slice(0, 20), total: 25, nextOffset: 20 });
+  assert.deepEqual(pageTextClips(clips, firstPage.nextOffset, 10), {
+    clips: clips.slice(20), total: 25, nextOffset: null,
+  });
 });

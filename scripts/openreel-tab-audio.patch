@@ -144,3 +144,21 @@
 +          assertTabAudioTool(name);
 +          return executeEditingTool(name, args, editingHost);
 +        } : executeEditingTool,
+--- a/apps/web/src/services/agent/editing-tools.ts
++++ b/apps/web/src/services/agent/editing-tools.ts
+@@ -1,0 +2 @@
++import { pageTextClips } from "../video-editor-ai.js";
+@@ -29 +30 @@
+-  list_text_clips: obj({}),
++  list_text_clips: obj({ offset: num(0, Number.MAX_SAFE_INTEGER), limit: num(1, 100) }),
+@@ -93 +94 @@
+-  list_text_clips: "List all text overlays including stable element IDs, content, timing, style and transform.",
++  list_text_clips: "List text overlays with stable IDs, content, timing, style and transform. Use offset (starting at 0) and limit for a page; use the returned nextOffset to continue.",
+@@ -197 +198,6 @@
+-    if (name === "list_text_clips") return { ok: true, summary: "Text overlays", data: host.getProject().textClips ?? [] };
++    if (name === "list_text_clips") {
++      const clips = host.getProject().textClips ?? [];
++      const data = args.offset === undefined && args.limit === undefined ? clips :
++        pageTextClips(clips, args.offset as number | undefined, args.limit as number | undefined);
++      return { ok: true, summary: "Text overlays", data };
++    }
