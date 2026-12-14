@@ -67,7 +67,8 @@
 +++ b/apps/web/src/components/editor/chat/ChatComposer.test.tsx
 @@ -1,9 +1,11 @@
  import "../../../test/install-local-storage-mock";
- import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 +import { useState } from "react";
  import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  import { ChatComposer } from "./ChatComposer";
@@ -77,13 +78,39 @@
  
  const STARTERS = ["Add captions", "Make a 9:16 version", "Balance audio"];
  
-@@ -25,6 +27,40 @@
+@@ -25,6 +27,66 @@
  });
  
  describe("ChatComposer connection state", () => {
-+  it("filters workspace files and inserts a selected mention before sending", () => {
++  it.each([
++    { accepted: true, nextDraft: "", expected: "" },
++    { accepted: false, nextDraft: "", expected: "Add captions" },
++    { accepted: false, nextDraft: "Balance audio", expected: "Balance audio" },
++  ])("handles a settled send (accepted: $accepted, new draft: '$nextDraft')", async ({ accepted, nextDraft, expected }) => {
 +    connect(true);
-+    const send = vi.fn();
++    const send = vi.fn(async (text: string) => {
++      await Promise.resolve();
++      if (accepted) useChatStore.setState({ messages: [{ id: "sent", role: "user", text, toolCalls: [] }] });
++    });
++    useChatStore.setState({ send });
++    function Composer() {
++      const [text, setText] = useState("Add captions");
++      return <ChatComposer text={text} onTextChange={setText} />;
++    }
++    render(<Composer />);
++    const input = screen.getByRole("textbox", { name: "AI edit request" });
++
++    fireEvent.keyDown(input, { key: "Enter" });
++    expect(input).toHaveValue("");
++    expect(send).toHaveBeenCalledWith("Add captions");
++    if (nextDraft) fireEvent.change(input, { target: { value: nextDraft } });
++    await act(async () => { await send.mock.results[0].value; });
++    expect(input).toHaveValue(expected);
++  });
++
++  it("filters workspace files and inserts a selected mention before sending", async () => {
++    connect(true);
++    const send = vi.fn(async () => undefined);
 +    useChatStore.setState({ send });
 +    const previous = useProjectStore.getState();
 +    useProjectStore.setState({
@@ -107,7 +134,7 @@
 +      fireEvent.keyDown(input, { key: "Enter" });
 +      expect(input).toHaveValue("Use @clip.mp4 ");
 +      expect(send).not.toHaveBeenCalled();
-+      fireEvent.keyDown(input, { key: "Enter" });
++      await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
 +      expect(send).toHaveBeenCalledWith("Use @clip.mp4");
 +    } finally {
 +      cleanup();
@@ -118,12 +145,44 @@
    it("disables starter chips, Send and submit when no model is connected", () => {
      connect(false);
      const send = vi.fn();
+@@ -41,13 +103,13 @@
+-  it("enables chips and Send, and submits on Enter, once a model is connected", () => {
++  it("enables chips and Send, and submits on Enter, once a model is connected", async () => {
+     connect(true);
+-    const send = vi.fn();
++    const send = vi.fn(async () => undefined);
+     useChatStore.setState({ send } as never);
+     render(<ChatComposer text="Add captions" onTextChange={() => undefined} />);
+     for (const name of STARTERS) expect(screen.getByRole("button", { name })).toBeEnabled();
+     const sendButton = screen.getByRole("button", { name: "Send" });
+     expect(sendButton).toBeEnabled();
+     expect(sendButton).toHaveAttribute("title", "Send");
+-    fireEvent.keyDown(screen.getByLabelText("AI edit request"), { key: "Enter" });
++    await act(async () => { fireEvent.keyDown(screen.getByLabelText("AI edit request"), { key: "Enter" }); });
+     expect(send).toHaveBeenCalledWith("Add captions");
+   });
+ });
 --- a/apps/web/src/components/editor/chat/ChatPanel.mobile.test.tsx
 +++ b/apps/web/src/components/editor/chat/ChatPanel.mobile.test.tsx
-@@ -45,6 +45,19 @@
+@@ -45,6 +45,34 @@
    return created;
  }
  describe("mobile AI sheet", () => {
++  it("keeps the composer empty when an asynchronous send adds the message", async () => {
++    const send = vi.spyOn(useChatStore.getState(), "send").mockImplementation(async text => {
++      await Promise.resolve();
++      useChatStore.setState({ messages: [{ id: "sent", role: "user", text, toolCalls: [] }] });
++    });
++    mount();
++    const input = await screen.findByRole("textbox", { name: "Describe an edit" });
++    fireEvent.change(input, { target: { value: "Add captions" } });
++    fireEvent.click(screen.getByRole("button", { name: "Send" }));
++    expect(input).toHaveValue("");
++    expect(send).toHaveBeenCalledWith("Add captions");
++    await screen.findByText("Add captions");
++    expect(input).toHaveValue("");
++  });
++
 +  it("dismisses media suggestions before closing the sheet on Escape", async () => {
 +    mount();
 +    const dialog = await screen.findByRole("dialog", { name: "AI assist" });
@@ -190,8 +249,14 @@
    const t = useT();
    const status = useChatStore(s => s.status), send = useChatStore(s => s.send), stop = useChatStore(s => s.stop);
    const busy = status === "running" || status === "awaiting_confirm";
-@@ -53,10 +61,11 @@
-     if (useChatStore.getState().messages === before) onDraftChange(current => current || text);
+@@ -51,12 +59,15 @@
+     const before = useChatStore.getState().messages;
+-    onDraftChange(""); void send(text);
+-    if (useChatStore.getState().messages === before) onDraftChange(current => current || text);
++    onDraftChange("");
++    void send(text).finally(() => {
++      if (useChatStore.getState().messages === before) onDraftChange(current => current || text);
++    });
    };
    return <div className="mobile-ai-composer">
 -    <div className="mobile-ai-suggestions">{["Add music", "Make it vertical", "Fix the audio", "Add B-roll"].map(text => <Button key={text} variant="secondary" disabled={busy} onClick={() => onDraftChange(text)}>{text}</Button>)}</div>
