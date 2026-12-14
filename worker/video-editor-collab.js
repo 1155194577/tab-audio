@@ -12,7 +12,7 @@ const socketHeaders = ["upgrade", "connection", "sec-websocket-key", "sec-websoc
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 const random = size => hex(crypto.getRandomValues(new Uint8Array(size)));
 const sha256 = async text => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
-const collaboratorId = (roomId, user) => sha256(`${roomId}:${user.sub}`);
+export const collaboratorId = (roomId, subject) => sha256(`${roomId}:${subject}`);
 const json = (body, status) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error, status) => json({ error }, status);
 const post = (url, body) => new Request(url, { method: "POST", body: JSON.stringify(body) });
@@ -50,14 +50,13 @@ export async function handleVideoCollab(request, env, url) {
     if (env.VIDEO_COLLAB_LIMIT && !(await env.VIDEO_COLLAB_LIMIT.limit({ key: user.sub })).success) {
       return fail("Too many collaboration requests", 429);
     }
-    if (!creating) return await room(roomId).fetch(post("https://room/ticket", { subject: await collaboratorId(roomId, user) }));
+    if (!creating) return await room(roomId).fetch(post("https://room/ticket", { subject: await collaboratorId(roomId, user.sub) }));
 
     const id = `r_${random(16)}`;
-    roomIds.set(room(id), id);
     const editorKey = random(24);
     const viewerKey = random(24);
     const result = await room(id).fetch(post("https://room/init", {
-      editorHash: await sha256(editorKey), viewerHash: await sha256(viewerKey), owner: await collaboratorId(id, user),
+      editorHash: await sha256(editorKey), viewerHash: await sha256(viewerKey), owner: await collaboratorId(id, user.sub),
     }));
     if (!result.ok) return fail("Could not create a collaboration room", 503);
     return json({ roomId: id, editorKey, viewerKey }, 201);
@@ -68,7 +67,6 @@ export async function handleVideoCollab(request, env, url) {
 
 export class VideoEditorRoom extends ProjectRoom {
   pending = new Map();
-  get roomId() { return this.state.id?.name ?? roomIds.get(this) ?? ""; }
 
   async fetch(request) {
     const path = new URL(request.url).pathname;
@@ -110,13 +108,16 @@ export class VideoEditorRoom extends ProjectRoom {
   async agent(request) {
     if (!this.core || !this.meta) await this.state.blockConcurrencyWhile(() => this.load());
     if (!this.core || !this.meta) return fail("Room not found", 404);
-    const subject = request.headers.get("x-agent-subject");
-    if (!subject || await collaboratorId(this.roomId, { sub: subject }) !== this.meta.owner) {
+    const owner = request.headers.get("x-agent-owner");
+    if (!owner || owner !== this.meta.owner) {
       return fail("This room belongs to another account.", 403);
     }
     const call = await request.json();
-    const editors = [...this.core.clients.values()].filter(client => client.connected && client.role === "editor");
-    if (!editors.length) {
+    const editor = [...this.liveSockets().values()].find(ws => {
+      const member = ws.deserializeAttachment();
+      return member?.role === "editor" && member.userId === owner && this.core.clients.get(member.clientId)?.connected;
+    });
+    if (!editor) {
       const view = projectViews[call.tool];
       const project = this.core.snapshot?.project;
       if (!view || !project) {
@@ -132,9 +133,9 @@ export class VideoEditorRoom extends ProjectRoom {
       this.pending.delete(id);
       resolve({ error: "The editor tab did not answer in time. Check that it is still open.", status: 504 });
     }, agentTimeout);
-    this.pending.set(id, result => { clearTimeout(timer); resolve(result); });
+    this.pending.set(id, { editor, reply: result => { clearTimeout(timer); resolve(result); } });
     try {
-      this.dispatch([{ to: "*", msg: { type: "agent-request", id, ...call } }]);
+      this.safeSend(editor, JSON.stringify({ type: "agent-request", id, ...call }));
       const { status, ...answerBody } = await answer;
       return json(answerBody, status ?? 200);
     } finally {
@@ -149,10 +150,8 @@ export class VideoEditorRoom extends ProjectRoom {
     try { msg = JSON.parse(text); } catch { msg = null; }
     if (msg?.type !== "agent-result") return super.onMessage(ws, message);
     const pending = this.pending.get(msg.id);
-    if (!pending) return;
+    if (!pending || pending.editor !== ws || ws.deserializeAttachment()?.role !== "editor") return;
     this.pending.delete(msg.id);
-    pending({ ...(msg.ok ? { result: msg.result } : { error: msg.error ?? "The editor rejected this step." }), ...(msg.status ? { status: msg.status } : {}) });
+    pending.reply({ ...(msg.ok ? { result: msg.result } : { error: msg.error ?? "The editor rejected this step." }), ...(msg.status ? { status: msg.status } : {}) });
   }
 }
-
-const roomIds = new WeakMap();

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { videoMcpTools, videoTools, isVideoTool, runVideoTool, videoToolInput } from "../worker/video-agent.js";
+import { collaboratorId } from "../worker/video-editor-collab.js";
 import { mediaSummary, projectSummary, textCalls, timelineCalls } from "./video-agent.js";
 
 test("the focused surface stays small and declares read-only tools", () => {
@@ -65,14 +66,14 @@ test("a video tool call is forwarded to the room and logged once", async () => {
   const env = {
     DB,
     VIDEO_COLLAB_ROOMS: { getByName: name => ({ fetch: async request => {
-      asked.push([name, request.headers.get("x-agent-subject"), await request.json()]);
+      asked.push([name, request.headers.get("x-agent-owner"), await request.json()]);
       return Response.json({ results: [{ name: "set_clip_volume", ok: true }] });
     } }) },
   };
   const roomId = "r_" + "a".repeat(32);
   const result = await runVideoTool(env, roomId, { subject: "alice" }, "edit_timeline", { operations: [{ action: "volume", clipId: "c1", volume: 0.5 }] });
   assert.equal(result.status, 200);
-  assert.deepEqual(asked, [[roomId, "alice", { tool: "run_tools", calls: [{ name: "set_clip_volume", args: { clipId: "c1", volume: 0.5 } }], label: "edit_timeline", readOnly: false }]]);
+  assert.deepEqual(asked, [[roomId, await collaboratorId(roomId, "alice"), { tool: "run_tools", calls: [{ name: "set_clip_volume", args: { clipId: "c1", volume: 0.5 } }], label: "edit_timeline", readOnly: false }]]);
   const [entry] = sqlite.prepare("SELECT surface, kind, context_id, data FROM edit_log").all();
   assert.equal(entry.surface, "video");
   assert.equal(entry.kind, "action");

@@ -1,5 +1,5 @@
 import { insertEditLogEvent } from "./edit-log.js";
-import { collabPath } from "./video-editor-collab.js";
+import { collabPath, collaboratorId } from "./video-editor-collab.js";
 import { textCalls, timelineCalls } from "../web/video-agent.js";
 
 // Focused tool surface for the video editor: 7 tools instead of the editor's 50 raw ones.
@@ -133,7 +133,7 @@ export async function runVideoTool(env, roomId, account, tool, args) {
   }
   const room = env.VIDEO_COLLAB_ROOMS.getByName(roomId);
   const response = await room.fetch(new Request("https://room/agent", {
-    method: "POST", headers: { "Content-Type": "application/json", "x-agent-subject": account.subject },
+    method: "POST", headers: { "Content-Type": "application/json", "x-agent-owner": await collaboratorId(roomId, account.subject) },
     body: JSON.stringify({ ...input.request, readOnly: videoToolReadOnly(tool) }),
   }));
   const body = await response.json().catch(() => ({ error: "The editor room returned no answer." }));

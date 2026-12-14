@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { clientID, issuer } from "../worker/auth.js";
 import worker, { VideoEditorRoom } from "../worker/index.js";
-import { collabPath } from "../worker/video-editor-collab.js";
+import { collabPath, collaboratorId } from "../worker/video-editor-collab.js";
 
 async function fixture(t) {
   const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
@@ -61,10 +61,10 @@ test("agent RPC checks room ownership, forwards to the editor tab and falls back
   const { env, origin, headersFor, rooms, create } = await fixture(t);
   const alice = await headersFor("alice");
   const bob = await headersFor("bob");
-  const { roomId, editorKey } = await create(alice);
+  const { roomId, editorKey, viewerKey } = await create(alice);
   const room = rooms.get(roomId);
-  const agent = (subject, body) => room.fetch(new Request("https://room/agent", {
-    method: "POST", headers: { "Content-Type": "application/json", "x-agent-subject": subject }, body: JSON.stringify(body),
+  const agent = async (subject, body) => room.fetch(new Request("https://room/agent", {
+    method: "POST", headers: { "Content-Type": "application/json", "x-agent-owner": await collaboratorId(roomId, subject) }, body: JSON.stringify(body),
   }));
 
   assert.equal((await agent("bob", { tool: "get_project_state", readOnly: true })).status, 403);
@@ -100,12 +100,18 @@ test("agent RPC checks room ownership, forwards to the editor tab and falls back
     else delete globalThis.WebSocketPair;
   });
   room.state.acceptWebSocket = () => {};
-  const ticket = (await (await worker.fetch(new Request(`${origin}${collabPath}/${roomId}/ticket`, { method: "POST", headers: alice }), env)).json()).ticket;
-  assert.equal((await worker.fetch(new Request(`${origin}${collabPath}/${roomId}/ws`, { headers: {
-    Origin: origin, Upgrade: "websocket", "Sec-WebSocket-Protocol": `tab-audio-collab, ticket.${ticket}`,
-  } }), env)).status, 101);
-  const socket = accepted[0];
-  await room.onMessage(socket, JSON.stringify({ type: "hello", clientId: "editor-tab", key: editorKey, name: "Alice" }));
+  const join = async (auth, clientId, key) => {
+    const ticket = (await (await worker.fetch(new Request(`${origin}${collabPath}/${roomId}/ticket`, { method: "POST", headers: auth }), env)).json()).ticket;
+    assert.equal((await worker.fetch(new Request(`${origin}${collabPath}/${roomId}/ws`, { headers: {
+      Origin: origin, Upgrade: "websocket", "Sec-WebSocket-Protocol": `tab-audio-collab, ticket.${ticket}`,
+    } }), env)).status, 101);
+    const socket = accepted.at(-1);
+    await room.onMessage(socket, JSON.stringify({ type: "hello", clientId, key, name: clientId }));
+    return socket;
+  };
+  const invitedEditor = await join(bob, "invited-editor", editorKey);
+  const viewer = await join(bob, "viewer", viewerKey);
+  const socket = await join(alice, "editor-tab", editorKey);
   const project = {
     settings: { width: 1280, height: 720, frameRate: 24 },
     timeline: { duration: 5, tracks: [{ id: "v1", name: "Video", type: "video", clips: [], transitions: [] }], subtitles: [] },
@@ -121,6 +127,7 @@ test("agent RPC checks room ownership, forwards to the editor tab and falls back
   assert.equal(state.stale, true);
   assert.equal(state.tracks.items[0].id, "v1");
   assert.equal((await agent("alice", { tool: "edit_timeline", readOnly: false })).status, 409);
+  assert.equal((await agent("alice", { tool: "transcribe_clip", readOnly: false })).status, 409);
 
   // With the tab connected the request is forwarded and its answer becomes the HTTP result.
   await room.onMessage(socket, JSON.stringify({ type: "hello", clientId: "editor-tab", key: editorKey, name: "Alice" }));
@@ -128,6 +135,9 @@ test("agent RPC checks room ownership, forwards to the editor tab and falls back
   while (!socket.sent.some(message => message.type === "agent-request")) await new Promise(resolve => setTimeout(resolve, 0));
   const request = socket.sent.find(message => message.type === "agent-request");
   assert.equal(request.tool, "get_project_state");
+  assert.equal(invitedEditor.sent.some(message => message.type === "agent-request"), false);
+  assert.equal(viewer.sent.some(message => message.type === "agent-request"), false);
+  await room.onMessage(viewer, JSON.stringify({ type: "agent-result", id: request.id, ok: true, result: {} }));
   await room.onMessage(socket, JSON.stringify({ type: "agent-result", id: request.id, ok: true, result: { live: true } }));
   const live = await pending;
   assert.equal(live.status, 200);
