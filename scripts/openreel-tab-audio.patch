@@ -173,3 +173,17 @@
 +  expect(engine.updateText(slide.id, text, 1280)).toMatchObject({ text, style: { fontSize: 12 } });
 +  expect(engine.updateText(plain.id, text, 1280)).toMatchObject({ text, style: { fontSize: 24 } });
 +});
+--- a/apps/web/src/components/editor/reference-workspace.css
++++ b/apps/web/src/components/editor/reference-workspace.css
+@@ -4478,2 +4478,11 @@
+ .workspace-stock-grid.is-compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+ .workspace-stock-grid.is-compact > button > span { height: 52px; }
++
++.workspace-timeline-text-label,
++.workspace-clip-header[data-clip-type="text"] strong {
++  font-family: Inter, "Noto Sans TC", "Noto Sans JP", system-ui, sans-serif;
++}
++
++.workspace-preview-meta > span:last-child {
++  font-family: ui-monospace, "Noto Sans TC", "Noto Sans JP", monospace;
++}
