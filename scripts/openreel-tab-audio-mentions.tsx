@@ -24,7 +24,9 @@ export function useMediaMentions(text: string, setText: (text: string) => void) 
     textarea.current?.setSelectionRange(nextCaret.current, nextCaret.current);
     nextCaret.current = null;
   }, [text]);
-  useEffect(() => selectedOption.current?.scrollIntoView?.({ block: "nearest" }), [selected]);
+  useEffect(() => {
+    selectedOption.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
 
   const choose = (token: string) => {
     if (!range) return;
