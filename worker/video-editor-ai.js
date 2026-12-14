@@ -15,6 +15,12 @@ const nimModels = [
     completionOptions: { max_tokens: nimResponseTokens, chat_template_kwargs: { enable_thinking: false } } },
 ];
 const nimEndpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
+const xkiroModels = [
+  { id: "cohere/command-a-plus", contextTokens: 436_000, vision: true },
+  { id: "subquadratic/subq-savant-1.4:free", contextTokens: 4_194_304, vision: true },
+  { id: "qwen/qwen3.8-max:free", contextTokens: 1_000_000, vision: true },
+];
+const xkiroEndpoint = "https://api.xkiro.com/v1/chat/completions";
 const vaayaModel = { id: "vaaya/free", contextTokens: 24_000 };
 const vaayaEndpoint = "https://vaaya.ai/api/llm/v1/chat/completions";
 export const editorAISystem = `You are the Tab Audio video editor assistant. Help with the user's latest request.
@@ -221,6 +227,14 @@ export function editorAIBackends(env, { fetcher = fetch } = {}) {
   const backends = env.NVIDIA_API_KEY ? nimModels.map(model => openAIBackend(model, {
     provider: "nvidia-nim", label: "NVIDIA NIM", endpoint: nimTarget.url, apiKey: env.NVIDIA_API_KEY, headers: nimTarget.headers,
   }, fetcher)) : [];
+  if (env.XKIRO_API_KEY) {
+    const xkiroTarget = aiGatewayEndpoint(env, "custom-xkiro/v1/chat/completions", xkiroEndpoint, {
+      metadata: { surface: "video-editor-ai", provider: "xkiro" },
+    });
+    backends.push(...xkiroModels.map(model => openAIBackend(model, {
+      provider: "xkiro", label: "xKiro", endpoint: xkiroTarget.url, apiKey: env.XKIRO_API_KEY, headers: xkiroTarget.headers,
+    }, fetcher)));
+  }
   if (env.VAAYA_API_KEY) {
     const vaayaTarget = aiGatewayEndpoint(env, "custom-vaaya/api/llm/v1/chat/completions", vaayaEndpoint, {
       metadata: { surface: "video-editor-ai", provider: "vaaya" },
