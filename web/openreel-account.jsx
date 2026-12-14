@@ -12,7 +12,7 @@ export function VideoEditorAccount({ dark, hasUnsavedChanges }) {
     hasUnsavedChanges() ? "dirty" : "saved", window.confirm.bind(window),
   ));
 
-  return <div className="tab-audio-editor-account" onKeyDown={event => event.stopPropagation()}>
+  return <div className="tab-audio-editor-account" onKeyDown={open ? event => event.stopPropagation() : undefined}>
     <ThemeProvider theme={theme}>
       <AccountPanel account={account} open={open} setOpen={setOpen} />
       {!account.user && account.error && <Snackbar open key={account.error}>
