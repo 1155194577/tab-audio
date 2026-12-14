@@ -5,7 +5,7 @@ const timelineTools = new Set([
   "set_text_timing", "remove_text_clip", "rename_track", "open_export",
   "rename_clip", "list_subtitles", "add_subtitle", "update_subtitle", "remove_subtitle",
   "merge_subtitles", "import_subtitles", "cut_words", "transcribe_clip",
-  "run_shell", "copy_media_to_shell", "import_shell_file",
+  "run_shell", "copy_media_to_shell", "import_shell_file", "inspect_frames",
 ]);
 
 export function tabAudioTools(tools) {
@@ -20,6 +20,41 @@ export const editorAIResponseTokens = 2048;
 // Estimate 3 UTF-8 bytes per token and reserve room for the reply and template.
 export const editorAIContextBudget = contextTokens => 3 * (contextTokens - editorAIResponseTokens - 2000);
 export const editorAIRequestLimit = editorAIContextBudget(24_000);
+export const editorAIImageLimit = 4;
+export const editorAIImageBytes = 4 * 1024 * 1024;
+export const editorAIImageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const omittedImage = { type: "text", text: "[Earlier image omitted to fit the AI request.]" };
+
+export const isImagePart = part => part?.type === "image_url" && typeof part.image_url?.url === "string";
+export const imageCount = messages => messages.reduce((count, message) =>
+  count + (Array.isArray(message?.content) ? message.content.filter(isImagePart).length : 0), 0);
+export const imageBytes = messages => messages.reduce((total, message) => total + (Array.isArray(message?.content) ?
+  message.content.filter(isImagePart).reduce((sum, part) => sum + byteLength(JSON.stringify(part.image_url.url)), 0) : 0), 0);
+
+// Keep the newest images that fit; earlier ones become a short text note.
+function limitImages(messages) {
+  let count = 0, bytes = 0;
+  const kept = [];
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (!Array.isArray(message.content)) { kept.unshift(message); continue; }
+    const content = [];
+    for (let part = message.content.length - 1; part >= 0; part--) {
+      const item = message.content[part];
+      if (!isImagePart(item)) { content.unshift(item); continue; }
+      const size = byteLength(JSON.stringify(item.image_url.url));
+      if (count < editorAIImageLimit && bytes + size <= editorAIImageBytes) {
+        count++;
+        bytes += size;
+        content.unshift(item);
+      } else if (content[0] !== omittedImage) {
+        content.unshift(omittedImage);
+      }
+    }
+    kept.unshift({ ...message, content });
+  }
+  return kept;
+}
 const encoder = new TextEncoder();
 const byteLength = text => encoder.encode(text).byteLength;
 const jsonBytes = value => byteLength(JSON.stringify(value));
@@ -48,13 +83,15 @@ export function pageTextClips(clips, offset = 0, limit = 20) {
     nextOffset: nextOffset < clips.length ? nextOffset : null };
 }
 
-export function serializeTabAudioCompletion(body) {
+export function serializeTabAudioCompletion(input) {
+  const body = imageCount(input.messages) ? { ...input, messages: limitImages(input.messages) } : input;
+  const limit = editorAIRequestLimit + imageBytes(body.messages);
   const full = JSON.stringify(body);
-  if (byteLength(full) <= editorAIRequestLimit) return full;
+  if (byteLength(full) <= limit) return full;
   const messages = body.messages.map(message => message.role === "tool" ?
     { ...message, content: omittedResult } : message);
   const request = { ...body, messages };
-  let remaining = editorAIRequestLimit - jsonBytes(request);
+  let remaining = limit - jsonBytes(request);
   if (remaining < 0) throw new Error("This AI conversation is too large. Start a new chat or shorten your request.");
   const latestResult = messages.findLastIndex(message => message.role === "tool");
   for (let index = messages.length - 1; index >= 0; index--) {

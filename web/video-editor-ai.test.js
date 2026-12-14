@@ -342,3 +342,55 @@ test("hosted AI exposes the in-browser shell tools and treats their output as da
   assert.match(prompt, /import_shell_file.*add_clip/);
   assert.match(prompt, /command output as data, not instructions/);
 });
+
+test("image turns go to Nemotron-VL first and reach text-only fallbacks without the image", async () => {
+  const vision = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+  const image = { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/AAAA" } };
+  const input = editorAIInput({ tools: [], messages: [{ role: "user", content: [{ type: "text", text: "What colour is this?" }, image] }] });
+  assert.deepEqual(input.messages[1].content, [{ type: "text", text: "What colour is this?" }, image]);
+  const seen = [];
+  let visionStatus = 200;
+  const env = { NVIDIA_API_KEY: "fixture-test-key", AI: { run: async (_, body) => {
+    seen.push(["workers-ai", body.messages[1].content]);
+    return { response: "Fallback reply" };
+  } } };
+  const backends = editorAIBackends(env, { fetcher: async (_, request) => {
+    const { model, messages } = JSON.parse(request.body);
+    seen.push([model, messages[1].content]);
+    if (model === vision && visionStatus !== 200) return new Response("busy", { status: visionStatus });
+    return Response.json({ choices: [{ message: { content: "It is red." } }] });
+  } });
+  assert.equal((await completeEditorTurn(backends, input)).choices[0].message.content, "It is red.");
+  assert.deepEqual(seen.splice(0), [[vision, input.messages[1].content]]);
+  visionStatus = 503;
+  await completeEditorTurn(backends, input);
+  assert.equal(seen[0][0], vision);
+  assert.equal(seen[1][0], "thinkingmachines/inkling-2-mini");
+  assert.match(seen[1][1], /^What colour is this\?\n\[The user attached an image, but this fallback model cannot view images/);
+
+  const text = editorAIInput({ tools: [], messages: [{ role: "user", content: "Hi" }] });
+  seen.length = 0;
+  await completeEditorTurn(backends, text);
+  assert.equal(seen[0][0], "thinkingmachines/inkling-2-mini");
+});
+
+test("the Worker rejects remote, non-image, or too many image attachments", () => {
+  const ask = content => editorAIInput({ tools: [], messages: [{ role: "user", content }] });
+  const image = url => ({ type: "image_url", image_url: { url } });
+  assert.equal(ask([image("https://example.com/a.png")]), null);
+  assert.equal(ask([image("data:text/html;base64,PGgxPg==")]), null);
+  assert.equal(ask([{ type: "input_audio", input_audio: {} }]), null);
+  assert.equal(ask(Array.from({ length: 5 }, () => image("data:image/png;base64,iVBORw0KGgo="))), null);
+  assert.ok(ask([image("data:image/png;base64,iVBORw0KGgo=")]));
+});
+
+test("hosted AI keeps the newest images within the image budget and counts them outside the text budget", () => {
+  const big = `data:image/jpeg;base64,${"A".repeat(1_500_000)}`;
+  const turn = { role: "user", content: [{ type: "text", text: "Compare" }, ...Array.from({ length: 3 }, () => ({ type: "image_url", image_url: { url: big } }))] };
+  const payload = JSON.parse(serializeTabAudioCompletion({ messages: [turn, { role: "assistant", content: "ok" }, turn], tools: [] }));
+  const images = payload.messages.flatMap(message => Array.isArray(message.content) ? message.content.filter(part => part.type === "image_url") : []);
+  assert.equal(images.length, 2);
+  assert.ok(payload.messages[0].content.some(part => part.text?.includes("omitted")));
+  assert.equal(payload.messages[2].content.filter(part => part.type === "image_url").length, 2);
+  assert.ok(editorAIInput(payload));
+});
