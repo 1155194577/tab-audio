@@ -344,8 +344,9 @@ test("opencode-setup.sh merges provider into XDG_CONFIG_HOME/opencode/opencode.j
       // Existing comment
       "$schema": "https://opencode.ai/config.json",
       "model": "other/custom",
+      "instructions": ["keep ,} and ,] intact",],
       "provider": {
-        "other": { "npm": "@ai-sdk/openai-compatible", "name": "Other", },
+        "other": { "npm": "@ai-sdk/openai-compatible", "name": "Other ,}", },
         "tab-audio": {
           /* custom timeout + model override */
           "options": { "timeout": 90000, },
@@ -360,7 +361,8 @@ test("opencode-setup.sh merges provider into XDG_CONFIG_HOME/opencode/opencode.j
     const merged = await runSh(["-s", "--", "--env"], { ...process.env, XDG_CONFIG_HOME: xdg, TAB_AUDIO_API_KEY: validKey }, script);
     assert.equal(merged.status, 0, merged.stderr);
     const saved2 = JSON.parse(readFileSync(outPath, "utf8"));
-    assert.equal(saved2.provider.other.name, "Other");
+    assert.equal(saved2.provider.other.name, "Other ,}");
+    assert.deepEqual(saved2.instructions, ["keep ,} and ,] intact"]);
     assert.equal(saved2.model, "other/custom");
     assert.equal(saved2.provider["tab-audio"].options.timeout, 90000);
     assert.equal(saved2.provider["tab-audio"].options.apiKey, "{env:TAB_AUDIO_API_KEY}");

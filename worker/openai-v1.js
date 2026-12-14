@@ -203,7 +203,28 @@ function parseJsonc(text) {
       out += ch;
     }
   }
-  return JSON.parse(out.replace(/,(\\s*[}\\]])/g, "$1"));
+  let cleaned = "";
+  inStr = false;
+  esc = false;
+  for (let i = 0; i < out.length; i++) {
+    const ch = out[i];
+    if (inStr) {
+      cleaned += ch;
+      if (esc) esc = false;
+      else if (ch === "\\\\") esc = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') {
+      inStr = true;
+      cleaned += ch;
+    } else if (ch === ",") {
+      let j = i + 1;
+      while (j < out.length && /\\s/.test(out[j])) j++;
+      if (out[j] !== "}" && out[j] !== "]") cleaned += ch;
+    } else {
+      cleaned += ch;
+    }
+  }
+  return JSON.parse(cleaned);
 }
 const [fetchedPath, configPath] = process.argv.slice(2);
 const fetched = JSON.parse(fs.readFileSync(fetchedPath, "utf8"));
@@ -245,7 +266,7 @@ NODE
 
 merge_with_python() {
   TAB_AUDIO_KEY="$KEY" TAB_AUDIO_USE_ENV="$USE_ENV" python3 - "$TMP_JSON" "$CONFIG_FILE" <<'PY'
-import json, os, re, sys
+import json, os, sys
 def parse_jsonc(text):
     out, in_str, esc, i, n = [], False, False, 0, len(text)
     while i < n:
@@ -275,7 +296,31 @@ def parse_jsonc(text):
         else:
             out.append(ch)
         i += 1
-    return json.loads(re.sub(r",(\\s*[}\\]])", r"\\1", "".join(out)))
+    no_comments = "".join(out)
+    cleaned, in_str, esc, i, m = [], False, False, 0, len(no_comments)
+    while i < m:
+        ch = no_comments[i]
+        if in_str:
+            cleaned.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+            cleaned.append(ch)
+        elif ch == ",":
+            j = i + 1
+            while j < m and no_comments[j].isspace():
+                j += 1
+            if j >= m or no_comments[j] not in "}]":
+                cleaned.append(ch)
+        else:
+            cleaned.append(ch)
+        i += 1
+    return json.loads("".join(cleaned))
 fetched_path, config_path = sys.argv[1], sys.argv[2]
 with open(fetched_path, "r", encoding="utf-8") as f:
     fetched = json.load(f)
