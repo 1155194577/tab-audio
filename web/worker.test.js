@@ -472,3 +472,57 @@ test("the video editor page is cross-origin isolated for its in-browser shell", 
   const landing = await worker.fetch(new Request("https://app.test/video"), env);
   assert.equal(landing.headers.get("Cross-Origin-Embedder-Policy"), null);
 });
+
+test("the editor shell proxies signed-in users to their own server sandbox with the Worker token", async t => {
+  const { privateKey, publicKey } = await crypto.subtle.generateKey({
+    name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256",
+  }, true, ["sign", "verify"]);
+  const jwk = { ...await crypto.subtle.exportKey("jwk", publicKey), kid: "shell-test" };
+  const encode = object => Buffer.from(JSON.stringify(object)).toString("base64url");
+  // Skip past the Authgear key cache left by earlier tests.
+  const later = Date.now() + 10 * 60_000;
+  t.mock.method(Date, "now", () => later);
+  const now = Math.floor(later / 1000);
+  const token = async sub => {
+    const jwt = `${encode({ alg: "RS256", kid: jwk.kid })}.${encode({ iss: issuer, aud: clientID, sub, iat: now, exp: now + 60 })}`;
+    return `${jwt}.${Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, Buffer.from(jwt))).toString("base64url")}`;
+  };
+  const sandbox = [];
+  let sandboxStatus = 200;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({ issuer, jwks_uri: `${issuer}/keys` });
+    if (String(url) === `${issuer}/keys`) return Response.json({ keys: [jwk] });
+    if (String(url).startsWith("https://sandbox.test/")) {
+      sandbox.push({ url: String(url), ...options });
+      if (sandboxStatus === 0) throw new TypeError("connect failed");
+      return Response.json({ ok: true, summary: "Exited with code 0" }, { status: sandboxStatus });
+    }
+    return Response.json({ sub: options.headers.Authorization.replace("Bearer access-", "") });
+  });
+  const env = { SHELL_SANDBOX_URL: "https://sandbox.test", SHELL_SANDBOX_TOKEN: "worker-secret", SHELL_LIMIT: { limit: async () => ({ success: true }) } };
+  const call = async (path, init = {}, sub = "a") => worker.fetch(new Request(`https://app.test/api/video-editor-shell/${path}`, {
+    method: "POST", ...init, headers: { ...(sub ? { Authorization: `Bearer access-${sub}`, "X-Authgear-ID-Token": await token(sub) } : {}), ...init.headers },
+  }), env);
+
+  assert.equal((await call("run", { body: "{}" }, null)).status, 401);
+  assert.equal(sandbox.length, 0);
+  const ran = await call("run", { body: JSON.stringify({ command: "ls" }), headers: { "Content-Type": "application/json" } });
+  assert.equal(ran.status, 200);
+  assert.equal(sandbox[0].url, "https://sandbox.test/v1/run");
+  assert.equal(sandbox[0].headers.Authorization, "Bearer worker-secret");
+  assert.match(sandbox[0].headers["X-Shell-User"], /^[0-9a-f]{32}$/);
+  await call("files?path=media%2Fa.mp4", { method: "PUT", body: "abc", headers: { "Content-Length": "3" } }, "b");
+  assert.equal(sandbox[1].url, "https://sandbox.test/v1/files?path=media%2Fa.mp4");
+  assert.notEqual(sandbox[1].headers["X-Shell-User"], sandbox[0].headers["X-Shell-User"]);
+  assert.equal((await call("files", { method: "DELETE" })).status, 405);
+  assert.equal((await call("files", { method: "PUT", headers: { "Content-Length": String(101 * 1024 * 1024) } })).status, 413);
+
+  for (const status of [0, 401, 502]) {
+    sandboxStatus = status;
+    const down = await call("run", { body: "{}" });
+    assert.equal(down.status, 503);
+    assert.equal((await down.json()).unavailable, true);
+  }
+  const unconfigured = await worker.fetch(new Request("https://app.test/api/video-editor-shell/run", { method: "POST" }), {});
+  assert.deepEqual(await unconfigured.json(), { error: "The server shell is not configured.", unavailable: true });
+});

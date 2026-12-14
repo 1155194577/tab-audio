@@ -23,9 +23,20 @@ export const meta: SlideMeta = { title: 'Welcome', createdAt: '2026-12-14T00:00:
 export default [Cover] satisfies Page[];
 `;
 
-const agentGuide = `# Tab Audio shell workspace
+const runtimes = {
+  browser: {
+    about: "This is a browser WebContainer (Node.js, npm, jsh). It has no FFmpeg, Python or native binaries.",
+    preview: "`npm run dev` (background) serves a live preview URL.",
+  },
+  server: {
+    about: "This is a Linux sandbox on Tab Audio's server (bash, Node.js 22, npm, FFmpeg, Python 3 with `pip install --user`). It has no root access, and its ports are not reachable from the browser.",
+    preview: "Its dev server is not reachable from the editor, so build decks instead of serving them.",
+  },
+};
 
-This is a browser WebContainer (Node.js, npm, jsh). It has no FFmpeg, Python or native binaries.
+const agentGuide = runtime => `# Tab Audio shell workspace
+
+${runtimes[runtime].about}
 
 ## Open Slide
 
@@ -33,7 +44,7 @@ This is a browser WebContainer (Node.js, npm, jsh). It has no FFmpeg, Python or 
 - Other skills: create-slide, create-theme, apply-comments and current-slide under \`node_modules/@open-slide/core/skills/\`.
 - Put each deck in \`slides/<kebab-case-id>/index.tsx\`; the default export is a non-empty array of zero-prop React page components.
 - Use only react and web APIs in slides. Do not change package.json or open-slide.config.ts.
-- \`npm run build\` checks and builds every deck. \`npm run dev\` (background) serves a live preview URL.
+- \`npm run build\` checks and builds every deck. ${runtimes[runtime].preview}
 
 ## Editor media
 
@@ -41,7 +52,7 @@ This is a browser WebContainer (Node.js, npm, jsh). It has no FFmpeg, Python or 
 - import_shell_file adds a video, audio or image file from this workspace to the editor media library.
 `;
 
-export function starterWorkspace() {
+export function starterWorkspace(runtime = "browser") {
   const file = contents => ({ file: { contents } });
   return {
     "package.json": file(JSON.stringify({
@@ -55,7 +66,7 @@ export function starterWorkspace() {
         jsx: "react-jsx", resolveJsonModule: true, isolatedModules: true, strict: true, noEmit: true, skipLibCheck: true, types: ["@open-slide/core/env"] },
       include: ["slides/**/*", "open-slide.config.ts"],
     }, null, 2) + "\n"),
-    "AGENTS.md": file(agentGuide),
+    "AGENTS.md": file(agentGuide(runtime)),
     slides: { directory: { welcome: { directory: { "index.tsx": file(starterSlide) } } } },
     media: { directory: {} },
   };
@@ -106,7 +117,7 @@ export function shellPath(path, fallback) {
     path = fallback;
   }
   if (typeof path !== "string" || path.length > 500 || path.includes("\0")) throw new Error("The shell path is invalid.");
-  let relative = path.replace(/^\/home\/project(?:\/|$)/, "").replace(/^(?:\.\/)+/, "");
+  let relative = path.replace(/^\/home\/(?:node\/)?project(?:\/|$)/, "").replace(/^(?:\.\/)+/, "");
   if (relative.startsWith("/")) throw new Error("Use a path inside the shell workspace, such as out/video.mp4.");
   const parts = [];
   for (const part of relative.split("/")) {
@@ -200,7 +211,39 @@ export function bootShell({ load = () => import("@webcontainer/api"), storage = 
   return shell;
 }
 
-export function resetShellForTests() { shell = null; shellLock = null; }
+export function resetShellForTests() { shell = null; shellLock = null; serverDownUntil = 0; }
+
+// The server sandbox is primary; when it is unreachable the browser WebContainer takes over for a minute.
+const serverRetry = 60_000;
+let serverDownUntil = 0;
+
+class ServerUnavailable extends Error {}
+
+async function callServer(server, path, init) {
+  if (!server || Date.now() < serverDownUntil) throw new ServerUnavailable();
+  let response, body;
+  try {
+    response = await server(`/api/video-editor-shell/${path}`, init);
+    if (response.status === 401 || response.status >= 500) throw new ServerUnavailable();
+    body = response.headers.get("Content-Type")?.includes("json") ? await response.json() : null;
+    if (body?.unavailable) throw new ServerUnavailable();
+  } catch (error) {
+    init.signal?.throwIfAborted();
+    serverDownUntil = Date.now() + serverRetry;
+    throw error instanceof ServerUnavailable ? error : new ServerUnavailable();
+  }
+  if (body?.error) throw new Error(body.error);
+  return body ?? response;
+}
+
+async function withServer(server, path, init, fallback) {
+  try {
+    return await callServer(server, path, init);
+  } catch (error) {
+    if (error instanceof ServerUnavailable) return fallback();
+    throw error;
+  }
+}
 
 async function saveSnapshot(state) {
   try {
@@ -220,21 +263,28 @@ function previewUrls(state) {
   return [...state.servers].map(([port, url]) => ({ port, url }));
 }
 
-export async function runShell(args, { signal, boot = bootShell } = {}) {
+export async function runShell(args, { signal, boot = bootShell, server } = {}) {
   const command = typeof args.command === "string" ? args.command.trim() : "";
   if (!command || command.length > 4000) throw new Error("Give a shell command of up to 4000 characters.");
   const timeoutSeconds = Math.min(600, Math.max(1, Math.round(Number(args.timeoutSeconds ?? 60)) || 60));
   const background = args.background === true;
+  const cwd = args.cwd === undefined ? undefined : shellPath(args.cwd);
+  const request = { command, timeoutSeconds, background, ...(cwd && cwd !== "." ? { cwd } : {}) };
+  return withServer(server, "run", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request), signal,
+  }, () => runBrowserShell(request, { signal, boot }));
+}
+
+async function runBrowserShell({ command, timeoutSeconds, background, cwd }, { signal, boot }) {
   const state = await boot();
   signal?.throwIfAborted();
   if (background && state.background) {
     state.background.kill();
     state.background = null;
   }
-  const cwd = args.cwd === undefined ? undefined : shellPath(args.cwd);
   const started = Date.now();
   const process = await state.container.spawn("jsh", ["-c", command], {
-    ...(cwd && cwd !== "." ? { cwd } : {}),
+    ...(cwd ? { cwd } : {}),
     terminal: { cols: 160, rows: 40 },
     env: { CI: "1", NO_COLOR: "1", FORCE_COLOR: "0", npm_config_progress: "false", npm_config_fund: "false", npm_config_audit: "false" },
   });
@@ -287,14 +337,21 @@ export async function runShell(args, { signal, boot = bootShell } = {}) {
   return {
     ok: true,
     summary,
-    data: { exitCode, timedOut: Boolean(outcome.timedOut && !running), running, durationMs: Date.now() - started, output: text, truncated,
+    data: { sandbox: "browser", exitCode, timedOut: Boolean(outcome.timedOut && !running), running, durationMs: Date.now() - started, output: text, truncated,
       ...(urls.length ? { previewUrls: urls } : {}) },
   };
 }
 
-export async function copyIntoShell(blob, path, { boot = bootShell } = {}) {
+export async function copyIntoShell(blob, path, { boot = bootShell, server } = {}) {
   if (blob.size > shellFileLimit) throw new Error("The shell copies files up to 100 MB.");
   const target = shellPath(path);
+  return withServer(server, `files?path=${encodeURIComponent(target)}`, {
+    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: blob,
+  }, async () => ({ ...await copyIntoBrowserShell(blob, target, boot), sandbox: "browser" }))
+    .then(result => ({ path: target, bytes: blob.size, sandbox: result.sandbox ?? "server" }));
+}
+
+async function copyIntoBrowserShell(blob, target, boot) {
   const state = await boot();
   const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
   if (parent) await state.container.fs.mkdir(parent, { recursive: true });
@@ -302,10 +359,18 @@ export async function copyIntoShell(blob, path, { boot = bootShell } = {}) {
   return { path: target, bytes: blob.size };
 }
 
-export async function readShellFile(path, name, { boot = bootShell } = {}) {
+export async function readShellFile(path, name, { boot = bootShell, server } = {}) {
   const target = shellPath(path);
   const type = shellMediaType(target);
   if (!type) throw new Error("Import a video, audio or image file (for example .mp4, .wav, .png or .svg).");
+  const fileName = safeFileName(name || target.split("/").pop());
+  const bytes = await withServer(server, `files?path=${encodeURIComponent(target)}`, { method: "GET" },
+    () => readBrowserShellFile(target, boot)).then(result => result instanceof Response ? result.arrayBuffer() : result);
+  if (bytes.byteLength > shellFileLimit) throw new Error("The shell imports files up to 100 MB.");
+  return new File([bytes], fileName, { type, lastModified: Date.now() });
+}
+
+async function readBrowserShellFile(target, boot) {
   const state = await boot();
   let bytes;
   try {
@@ -313,7 +378,5 @@ export async function readShellFile(path, name, { boot = bootShell } = {}) {
   } catch {
     throw new Error(`No file at ${target} in the shell workspace.`);
   }
-  if (bytes.byteLength > shellFileLimit) throw new Error("The shell imports files up to 100 MB.");
-  const fileName = safeFileName(name || target.split("/").pop());
-  return new File([bytes], fileName, { type, lastModified: Date.now() });
+  return bytes;
 }

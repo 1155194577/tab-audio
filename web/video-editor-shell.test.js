@@ -34,6 +34,8 @@ const stateFor = container => {
 test("shell paths stay inside the workspace", () => {
   assert.equal(shellPath("./out/a.mp4"), "out/a.mp4");
   assert.equal(shellPath("/home/project/media/clip.mp4"), "media/clip.mp4");
+  assert.equal(shellPath("/home/node/project/out.mp4"), "out.mp4");
+  assert.equal(shellPath("project.mp4"), "project.mp4");
   assert.equal(shellPath("slides/../out/x.png"), "out/x.png");
   assert.equal(shellPath(undefined, "media/x.wav"), "media/x.wav");
   assert.throws(() => shellPath("../etc/passwd"), /inside the shell workspace/);
@@ -152,11 +154,77 @@ test("files move between the editor and the shell workspace", async () => {
   const { state } = stateFor(container);
   const boot = async () => state;
   const copied = await copyIntoShell(new Blob(["abc"]), "media/clip.mp4", { boot });
-  assert.deepEqual(copied, { path: "media/clip.mp4", bytes: 3 });
+  assert.deepEqual(copied, { path: "media/clip.mp4", bytes: 3, sandbox: "browser" });
   assert.deepEqual([...container.files.get("media/clip.mp4")], [97, 98, 99]);
   const file = await readShellFile("/home/project/media/clip.mp4", "My: clip.mp4", { boot });
   assert.equal(file.name, "My- clip.mp4");
   assert.equal(file.type, "video/mp4");
   await assert.rejects(readShellFile("notes.txt", undefined, { boot }), /video, audio or image/);
   await assert.rejects(readShellFile("out/missing.png", undefined, { boot }), /No file at out\/missing.png/);
+});
+
+test("the server sandbox runs commands and moves files first", async () => {
+  resetShellForTests();
+  const calls = [];
+  const server = async (path, init) => {
+    calls.push([path, init.method, init.body]);
+    if (path === "/api/video-editor-shell/run") return Response.json({ ok: true, summary: "Exited with code 0", data: { sandbox: "server", exitCode: 0, output: "v22\n" } });
+    if (init.method === "PUT") return Response.json({ path: "/home/node/project/media/clip.mp4", bytes: 3 });
+    return new Response("abc", { headers: { "Content-Type": "application/octet-stream" } });
+  };
+  const boot = async () => assert.fail("The browser shell should not boot while the server works.");
+  const result = await runShell({ command: " node -v ", cwd: "./slides", timeoutSeconds: 5000 }, { server, boot });
+  assert.equal(result.data.sandbox, "server");
+  assert.equal(calls[0][0], "/api/video-editor-shell/run");
+  assert.deepEqual(JSON.parse(calls[0][2]), { command: "node -v", timeoutSeconds: 600, background: false, cwd: "slides" });
+  assert.deepEqual(await copyIntoShell(new Blob(["abc"]), "media/clip.mp4", { server, boot }), { path: "media/clip.mp4", bytes: 3, sandbox: "server" });
+  assert.equal(calls[1][0], "/api/video-editor-shell/files?path=media%2Fclip.mp4");
+  const file = await readShellFile("out/a b.png", undefined, { server, boot });
+  assert.equal(calls[2][0], "/api/video-editor-shell/files?path=out%2Fa%20b.png");
+  assert.equal(file.type, "image/png");
+  assert.equal(await file.text(), "abc");
+});
+
+test("server errors about the command are reported without falling back", async () => {
+  resetShellForTests();
+  const server = async () => Response.json({ error: "The shell workspace is over its 2 GiB limit." });
+  await assert.rejects(runShell({ command: "ls" }, { server, boot: async () => assert.fail("no fallback") }), /2 GiB/);
+  const missing = async () => Response.json({ error: "out/x.png is not a file in the shell workspace." }, { status: 404 });
+  await assert.rejects(readShellFile("out/x.png", undefined, { server: missing, boot: async () => assert.fail("no fallback") }), /not a file/);
+});
+
+test("an unavailable server falls back to the browser shell and is skipped for a minute", async () => {
+  for (const failure of [
+    async () => { throw new TypeError("Failed to fetch"); },
+    async () => Response.json({ error: "The server shell is unreachable.", unavailable: true }, { status: 503 }),
+    async () => Response.json({ error: "Sign in required" }, { status: 401 }),
+  ]) {
+    resetShellForTests();
+    let serverCalls = 0;
+    const server = async (...args) => { serverCalls++; return failure(...args); };
+    const container = fakeContainer({ exit: Promise.resolve(0), chunks: ["ok\n"] });
+    const { state } = stateFor(container);
+    const first = await runShell({ command: "node -v" }, { server, boot: async () => state });
+    assert.equal(first.data.sandbox, "browser");
+    assert.equal(first.data.output, "ok\n");
+    const copied = await copyIntoShell(new Blob(["abc"]), "media/clip.mp4", { server, boot: async () => state });
+    assert.equal(copied.sandbox, "browser");
+    assert.equal(serverCalls, 1);
+  }
+  resetShellForTests();
+});
+
+test("cancelling a server command does not fall back to the browser shell", async () => {
+  resetShellForTests();
+  const controller = new AbortController();
+  const server = (path, init) => new Promise((resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  const running = runShell({ command: "sleep 99" }, { server, signal: controller.signal, boot: async () => assert.fail("no fallback") });
+  controller.abort(new Error("Edit cancelled"));
+  await assert.rejects(running, /cancelled/);
+});
+
+test("the server starter workspace describes the Linux sandbox", () => {
+  const guide = starterWorkspace("server")["AGENTS.md"].file.contents;
+  assert.match(guide, /FFmpeg, Python 3/);
+  assert.doesNotMatch(guide, /no FFmpeg/);
 });
