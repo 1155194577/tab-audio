@@ -34,6 +34,8 @@ const stateFor = container => {
 test("shell paths stay inside the workspace", () => {
   assert.equal(shellPath("./out/a.mp4"), "out/a.mp4");
   assert.equal(shellPath("/home/project/media/clip.mp4"), "media/clip.mp4");
+  assert.equal(shellPath("/home/node/project/out.mp4"), "out.mp4");
+  assert.equal(shellPath("project.mp4"), "project.mp4");
   assert.equal(shellPath("slides/../out/x.png"), "out/x.png");
   assert.equal(shellPath(undefined, "media/x.wav"), "media/x.wav");
   assert.throws(() => shellPath("../etc/passwd"), /inside the shell workspace/);

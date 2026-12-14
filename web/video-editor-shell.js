@@ -117,7 +117,7 @@ export function shellPath(path, fallback) {
     path = fallback;
   }
   if (typeof path !== "string" || path.length > 500 || path.includes("\0")) throw new Error("The shell path is invalid.");
-  let relative = path.replace(/^\/home\/project(?:\/|$)/, "").replace(/^(?:\.\/)+/, "");
+  let relative = path.replace(/^\/home\/(?:node\/)?project(?:\/|$)/, "").replace(/^(?:\.\/)+/, "");
   if (relative.startsWith("/")) throw new Error("Use a path inside the shell workspace, such as out/video.mp4.");
   const parts = [];
   for (const part of relative.split("/")) {
