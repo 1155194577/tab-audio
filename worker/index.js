@@ -8,6 +8,7 @@ import { manageKey } from "./mcp-keys.js";
 import { handleMcp } from "./mcp.js";
 import { exportPath, handleEditLog } from "./edit-log.js";
 import { handleVideo } from "./video-service.js";
+import { accountStorage, handleMediaStorage, storagePath, sweepMediaStorage } from "./media-storage.js";
 import { editorAIBackends, editorAIInput, editorAIRequestBudget, completeEditorTurn, logEditorTurn } from "./video-editor-ai.js";
 import { collabPath, handleVideoCollab } from "./video-editor-collab.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
@@ -56,6 +57,9 @@ async function readBody(request, maxBytes) {
 
 export default {
   queue: consumeVoiceJobs,
+  scheduled(_controller, env, ctx) {
+    ctx.waitUntil(sweepMediaStorage(env));
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -68,6 +72,7 @@ export default {
     if (path === "/video/editor" || path === "/video/editor/") {
       return env.ASSETS.fetch(new Request(new URL("/video/editor/index.html", url), request));
     }
+    if (path === storagePath || path.startsWith(storagePath + "/")) return handleMediaStorage(request, env, url, readBody);
     if (path === "/api/video" || path.startsWith("/api/video/")) return handleVideo(request, env, url, readBody);
     if (path === "/campus") {
       const page = new Request(new URL("/campus.html", url), request);
@@ -172,7 +177,9 @@ export default {
       const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
       if (path === "/api/mcp/key") return json(await manageKey(env.DB, user.sub, request.method));
       const usage = row => describeUsage(row, now, enabled);
-      if (path === "/api/usage") return json(usage(account));
+      if (path === "/api/usage") {
+        return json({ ...usage(account), storage: await accountStorage(env, user.sub, account.plan, enabled) });
+      }
       if (path === "/api/usage/increment" || path === "/api/plan") {
         const updated = await increment(env.DB, account, now);
         if (!updated) {

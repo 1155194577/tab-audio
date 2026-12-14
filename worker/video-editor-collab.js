@@ -84,6 +84,13 @@ export class VideoEditorRoom extends ProjectRoom {
         return json({ ticket }, 201);
       });
     }
+    if (path === "/verify-key" && request.method === "POST") {
+      const meta = await this.state.storage.get("meta");
+      if (!meta) return fail("Room not found", 404);
+      const { key } = await request.json();
+      const role = await this.roleFor(key, meta);
+      return role ? json({ role }, 200) : fail("Invalid room key", 403);
+    }
     if (path !== "/ws") return super.fetch(request);
     const ticket = request.headers.get("x-tab-audio-room-ticket");
     const subject = await this.state.blockConcurrencyWhile(async () => {

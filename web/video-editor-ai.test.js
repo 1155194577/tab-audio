@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertTabAudioTool, editorAIRequestLimit, pageTextClips, serializeTabAudioCompletion, tabAudioTools } from "./video-editor-ai.js";
-import { completeEditorTurn, editorAIBackends, editorAIInput, editorAIRequestBudget } from "../worker/video-editor-ai.js";
+import { appendMediaMentionContext } from "./video-editor-mentions.js";
+import { completeEditorTurn, editorAIBackends, editorAIInput, editorAIRequestBudget, logEditorTurn } from "../worker/video-editor-ai.js";
 
 test("the Worker replaces client instructions with its own editor tool rules", () => {
   const user = { role: "user", content: "??" };
@@ -11,6 +12,26 @@ test("the Worker replaces client instructions with its own editor tool rules", (
   assert.match(input.messages[0].content, /never guess IDs/);
   assert.match(input.messages[0].content, /specific edits prepared for review/);
   assert.deepEqual(input.messages.slice(1), [user]);
+});
+
+test("hosted AI receives mentioned media context without logging its transcript in the prompt", async () => {
+  const text = "Summarize @clip.mp4";
+  const content = await appendMediaMentionContext(text, [
+    { id: "media-1", name: "clip.mp4", type: "video", metadata: { duration: 5 } },
+  ], async () => [{ startTime: 1, endTime: 2, text: "Private transcript fixture" }]);
+  const payload = serializeTabAudioCompletion({ messages: [{ role: "user", content }], tools: [] });
+  const input = editorAIInput(JSON.parse(payload));
+  assert.deepEqual(input.messages.at(-1), { role: "user", content });
+  let logged;
+  const db = { prepare: () => ({ bind: (...fields) => {
+    logged = fields;
+    return { run: async () => undefined };
+  } }) };
+  await logEditorTurn(db, "user-1", { started: 100, status: 200, input });
+  const data = logged.map(field => {
+    try { return JSON.parse(field); } catch { return null; }
+  }).find(field => field?.source === "video-editor-ai");
+  assert.equal(data.prompt, text);
 });
 
 test("hosted tool output repairs numeric strings without rewriting IDs, text, or invalid values", async () => {
