@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { checkout, updateSubscription, verifySignature } from "../worker/billing.js";
+import { billingReturnURL, checkout, updateSubscription, verifySignature } from "../worker/billing.js";
 import { clientID, issuer } from "../worker/auth.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
@@ -429,4 +429,33 @@ test("checkout sends a customer with a live subscription to the billing portal",
   });
   assert.deepEqual(await checkout({}, { plan: "Free", stripe_customer: "cus_current" }, {}, "https://app.test/"),
     { portalURL: "https://billing.stripe.com/example" });
+});
+
+test("billing validates portal returns and deduplicates Checkout across editors", async t => {
+  const endpoint = "https://app.test/api/billing/checkout";
+  const audio = billingReturnURL(new URL(endpoint));
+  const video = billingReturnURL(new URL(endpoint + "?returnTo=video-editor"));
+  assert.equal(audio, "https://app.test/app");
+  assert.equal(video, "https://app.test/video/editor/#/editor");
+  assert.equal(billingReturnURL(new URL(endpoint + "?returnTo=https://elsewhere.test")), audio);
+
+  t.mock.method(Date, "now", () => 120_000);
+  const sessions = new Map();
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.startsWith("https://api.stripe.com/v1/subscriptions?")) return Response.json({ data: [] });
+    assert.equal(url, "https://api.stripe.com/v1/checkout/sessions");
+    const key = options.headers["Idempotency-Key"];
+    const existing = sessions.get(key);
+    if (existing && existing.body.toString() !== options.body.toString()) return new Response(null, { status: 400 });
+    const session = existing ?? { body: options.body, url: `https://checkout.stripe.com/example-${sessions.size}` };
+    sessions.set(key, session);
+    return Response.json({ url: session.url });
+  });
+  const upgrade = url => checkout({ STRIPE_PRICE_ID: "price_test" }, { stripe_customer: "cus_test" }, {}, url);
+  const audioCheckout = await upgrade(audio);
+  assert.deepEqual(await upgrade(video), audioCheckout);
+  assert.equal(sessions.size, 1);
+  const { body } = sessions.get("tab-audio-checkout-cus_test-2");
+  assert.equal(body.get("success_url"), "https://app.test/app?billing=success");
+  assert.equal(body.get("cancel_url"), "https://app.test/app?billing=cancelled");
 });

@@ -1,0 +1,74 @@
+--- a/apps/web/src/components/editor/Toolbar.tsx
++++ b/apps/web/src/components/editor/Toolbar.tsx
+@@ -1,5 +1,8 @@
+ import { useLatch } from "./use-latch";
+ import { usePhoneEditor } from "../../hooks/usePhoneEditor";
+ import { MobileEditorHeader } from "./mobile/MobileEditorHeader";
++import { autoSaveManager } from "../../services/auto-save";
++import { useThemeStore } from "../../stores/theme-store";
++import "./tab-audio-account.css";
+ import "./mobile/mobile-editor.css";
+ import { useAIConnectionStore } from "../../stores/ai-connection-store";
+@@ -45,6 +48,7 @@
+ const CompressDialog = lazy(() => import("./CompressDialog").then((m) => ({ default: m.CompressDialog })));
+ const CollaborationDialog = lazy(() => import("./CollaborationDialog").then((m) => ({ default: m.CollaborationDialog })));
+ const ExportDialog = lazy(() => import("./ExportDialog").then((m) => ({ default: m.ExportDialog })));
++const VideoEditorAccount = lazy(() => import("../../services/tab-audio-account-panel.js").then((m) => ({ default: m.VideoEditorAccount })));
+ const ScreenRecorder = lazy(() => import("./ScreenRecorder").then((m) => ({ default: m.ScreenRecorder })));
+ const ProjectPackageDialog = lazy(() => import("./ProjectPackageDialog").then((m) => ({ default: m.ProjectPackageDialog })));
+ const TabAudioCloudDialog = lazy(() => import("../TabAudioCloudDialog").then((m) => ({ default: m.TabAudioCloudDialog })));
+@@ -54,6 +58,8 @@
+   const t = useT();
+   const phone = usePhoneEditor();
+   const isDesktop = typeof window !== "undefined" && window.openreel?.platform === "desktop";
++  const showAccount = !isDesktop && import.meta.env.BASE_URL === "/video/editor/";
++  const dark = useThemeStore((state) => state.isDark);
+   const nativePlatform = /Mac/i.test(navigator.platform) ? "darwin" : /Win/i.test(navigator.platform) ? "win32" : "linux";
+   const project = useProjectStore((state) => state.project);
+   const loopStart = useTimelineStore((state) => state.loopStart);
+@@ -295,5 +301,15 @@
+-  return (
+-    <header className={`${phone ? "mobile-editor-header" : "workspace-topbar flex items-center border-b border-border"} shrink-0 z-30 relative ${isDesktop ? `workspace-native-${nativePlatform}` : ""}`} style={isDesktop ? { WebkitAppRegion: "drag" } as React.CSSProperties : undefined}>
++  const accountControl = showAccount ? (
++    <Suspense fallback={null}>
++      <VideoEditorAccount dark={phone || dark} hasUnsavedChanges={() =>
++        autoSaveManager.hasUnsavedChanges(useProjectStore.getState().getFullProject())} />
++    </Suspense>
++  ) : null;
++  const webExportControl = <EditorExportControl
++    state={exportState} disabled={false} onOpen={openExportDialog}
++    onCancel={handleCancelExport} onDismissError={resetError} />;
++
++  return (
++    <header className={`${phone ? "mobile-editor-header" : "workspace-topbar flex items-center border-b border-border"} shrink-0 z-30 relative ${showAccount && !phone ? "workspace-topbar-tab-audio" : ""} ${isDesktop ? `workspace-native-${nativePlatform}` : ""}`} style={isDesktop ? { WebkitAppRegion: "drag" } as React.CSSProperties : undefined}>
+       {aiConnectionLatched && (
+         <Suspense fallback={null}>
+           <AIConnectionDialog />
+@@ -307,3 +323,4 @@
+         exportControl={isDesktop ? <span className="mobile-native-export"><DesktopExportButton compact /></span> : <EditorExportControl
+           state={exportState} disabled={false} compact onOpen={openExportDialog} onCancel={handleCancelExport} onDismissError={resetError} />}
++        accountControl={accountControl}
+         menu={<EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)}/>}
+@@ -339,5 +356,5 @@
+         {/* Export */}
+-        {isDesktop ? <DesktopExportButton /> : <EditorExportControl
+-          state={exportState} disabled={false} onOpen={openExportDialog}
+-          onCancel={handleCancelExport} onDismissError={resetError} />}
++        {isDesktop ? <DesktopExportButton /> : showAccount
++          ? <div className="workspace-export-account">{webExportControl}{accountControl}</div>
++          : webExportControl}
+       </div>
+--- a/apps/web/src/components/editor/mobile/MobileEditorHeader.tsx
++++ b/apps/web/src/components/editor/mobile/MobileEditorHeader.tsx
+@@ -12,3 +12,3 @@
+-export function MobileEditorHeader({onAI, onExport, menu, exportControl, exportLabel = "Export", exportDisabled = false}: {
+-  onAI: () => void; onExport: () => void; menu: ReactNode; exportControl?: ReactNode; exportLabel?: string; exportDisabled?: boolean;
++export function MobileEditorHeader({onAI, onExport, menu, exportControl, accountControl, exportLabel = "Export", exportDisabled = false}: {
++  onAI: () => void; onExport: () => void; menu: ReactNode; exportControl?: ReactNode; accountControl?: ReactNode; exportLabel?: string; exportDisabled?: boolean;
+ }) {
+@@ -32,4 +32,5 @@
+     <Button className="mobile-editor-ai" aria-label={t("AI assist")} onClick={onAI}><MobileEditorIcon name="sparkle" size={15}/>AI</Button>
+     {exportControl ?? <Button className="mobile-editor-export" disabled={exportDisabled} onClick={onExport}>{exportLabel}</Button>}
++    {accountControl}
+   </div>;
+ }
