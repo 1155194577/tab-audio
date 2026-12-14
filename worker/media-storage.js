@@ -258,7 +258,7 @@ export async function handleMediaStorage(request, env, url, readBody) {
   if (!env.DB || !env.VOICE) return fail("Cloud storage unavailable.", 503);
   const segments = url.pathname.slice(storagePath.length).split("/").filter(Boolean);
   try {
-    const user = await authenticate(request);
+    const user = await authenticate(request, env.DB);
     if (!user) return fail("Sign in to Tab Audio to use cloud storage.", 401);
     const now = Date.now();
     const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, new Date(now));

@@ -2,6 +2,7 @@ import authgear, { SessionState } from "@authgear/web";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientID, issuer } from "../worker/auth.js";
 import { checkoutReturnKey, editorSignInReturn, resolveAccount } from "./account-session.js";
+import { clearQASession, qaAccountRequest, readQASession } from "./qa-session.js";
 
 const redirectURI = window.location.origin;
 const logoutURI = `${redirectURI}/`;
@@ -26,6 +27,14 @@ export function initialize() {
   initialized ??= (async () => {
     const callback = new URL(window.location.href);
     const returning = callback.pathname === "/" && (callback.searchParams.has("code") || callback.searchParams.has("error"));
+    const qa = readQASession();
+    if (qa && !returning) {
+      if (qa.expiresAt <= Date.now() / 1000) return { guest: true };
+      const response = await fetch(...qaAccountRequest(redirectURI, "/api/usage", {}, qa));
+      if (response.status === 401) return { guest: true };
+      if (!response.ok) return { failed: true };
+      return { profile: { name: "QA tester", qa: true }, initialUsage: await response.json() };
+    }
     let editorReturn;
     try {
       return await resolveAccount(
@@ -69,6 +78,8 @@ export function initialize() {
 }
 
 export async function accountFetch(path, options = {}) {
+  const qa = readQASession();
+  if (qa) return fetch(...qaAccountRequest(redirectURI, path, options, qa));
   await authgear.refreshAccessTokenIfNeeded();
   let idToken = authgear.getIDTokenHint();
   let expiresAt;
@@ -125,12 +136,13 @@ export function useAccount(confirmNavigation, enabled = true) {
       return;
     }
     let active = true;
-    initialize().then(({ profile, guest, failed }) => {
+    initialize().then(({ profile, guest, failed, initialUsage }) => {
       if (!active) return;
       setUser(profile ?? null);
       setGuestHistory(Boolean(guest));
       if (failed) setError("Could not complete sign-in. Try again.");
-      if (profile) void refreshUsage();
+      if (initialUsage) setUsage(initialUsage);
+      else if (profile) void refreshUsage();
     }).finally(() => { if (active) setReady(true); });
     return () => { active = false; };
   }, [enabled, refreshUsage]);
@@ -140,6 +152,10 @@ export function useAccount(confirmNavigation, enabled = true) {
     setBusy(true);
     setError(null);
     try {
+      if (readQASession()) {
+        await authgear.configure({ clientID, endpoint: issuer, fetch: authFetch });
+        clearQASession(window.sessionStorage);
+      }
       const state = crypto.randomUUID();
       sessionStorage.setItem(stateKey, state);
       const editorReturn = editorSignInReturn(window.location.href, redirectURI);
@@ -157,7 +173,14 @@ export function useAccount(confirmNavigation, enabled = true) {
     setBusy(true);
     setError(null);
     try {
-      await authgear.logout({ redirectURI: logoutURI });
+      const qa = readQASession();
+      if (qa) {
+        const response = await fetch(...qaAccountRequest(redirectURI, "/api/qa/logout", { method: "POST" }, qa));
+        if (!response.ok) throw new Error("Could not revoke QA session");
+        clearQASession(window.sessionStorage);
+      } else {
+        await authgear.logout({ redirectURI: logoutURI });
+      }
       // Drop the cache so a later initialize() re-runs configuration and session checks.
       initialized = undefined;
       requestNumber.current++;

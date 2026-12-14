@@ -24,6 +24,7 @@ import { Suggestions, Transport } from "./editor.jsx";
 import ClickSpark from "./react-bits/ClickSpark.jsx";
 import { createTauriEngine, createWasmEngine, isTauri } from "./engine.js";
 import { MonacoTranscript } from "./monaco-transcript.jsx";
+import { QALogin } from "./qa-login.jsx";
 import { RecordingFeedback } from "./recording-feedback.jsx";
 import { editorShortcut } from "./shortcuts.js";
 import { SplitDivider } from "./split-divider.jsx";
@@ -770,7 +771,9 @@ const start = async (engine) => {
 };
 
 const checkoutReturn = isTauri() ? null : takeCheckoutReturn(new URL(window.location.href), () => window.sessionStorage);
-if (checkoutReturn) {
+if (!isTauri() && window.location.pathname === "/qa-login") {
+  show(<QALogin />);
+} else if (checkoutReturn) {
   window.location.replace(checkoutReturn);
 } else if (isTauri()) {
   show(<App key="loading" />);
