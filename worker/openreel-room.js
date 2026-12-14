@@ -401,7 +401,7 @@ var ProjectRoom = class {
         return;
       }
       const known = core.clientInfo(msg.clientId);
-      if (known && known.role !== role) {
+      if (known && (known.role !== role || known.user.id !== (attachment.userId ?? `guest:${msg.clientId}`))) {
         ws.send(JSON.stringify({ type: "error", code: "client-id-in-use", message: "That client id belongs to another member." }));
         ws.close(4409, "client id in use");
         return;

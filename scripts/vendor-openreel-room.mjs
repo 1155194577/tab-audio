@@ -8,8 +8,14 @@ const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: source, encoding:
 if (head !== revision) throw new Error(`Expected pinned OpenReel commit ${revision}`);
 
 const upstream = relative => execFileSync("git", ["show", `${revision}:${relative}`], { cwd: source, encoding: "utf8" });
+const room = upstream("apps/cloud/src/collab/room-do.ts");
+const roleCheck = "if (known && known.role !== role) {";
+if (!room.includes(roleCheck)) throw new Error("OpenReel client ID guard changed");
 await build({
-  stdin: { contents: upstream("apps/cloud/src/collab/room-do.ts"), sourcefile: "room-do.ts", loader: "ts" },
+  stdin: {
+    contents: room.replace(roleCheck, `if (known && (known.role !== role || known.user.id !== (attachment.userId ?? \`guest:\${msg.clientId}\`))) {`),
+    sourcefile: "room-do.ts", loader: "ts",
+  },
   outfile: resolve(import.meta.dirname, "../worker/openreel-room.js"),
   bundle: true,
   format: "esm",

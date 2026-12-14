@@ -31,7 +31,11 @@ test("only verified accounts create rooms and obtain one-use room-specific socke
       const state = {
         storage: {
           get: async key => structuredClone(values.get(key)),
-          put: async (key, value) => values.set(key, structuredClone(value)),
+          put: async (key, value) => {
+            for (const [name, entry] of typeof key === "string" ? [[key, value]] : Object.entries(key)) {
+              values.set(name, structuredClone(entry));
+            }
+          },
         },
         blockConcurrencyWhile(callback) {
           const result = pending.then(callback);
@@ -71,7 +75,18 @@ test("only verified accounts create rooms and obtain one-use room-specific socke
   const room = rooms.get(roomId);
   const OriginalPair = globalThis.WebSocketPair;
   globalThis.WebSocketPair = class {
-    constructor() { return [{}, { serializeAttachment: value => accepted.push(value) }]; }
+    constructor() {
+      let attachment;
+      const socket = {
+        sent: [], closed: [],
+        send: data => socket.sent.push(JSON.parse(data)),
+        close: (...args) => socket.closed.push(args),
+        serializeAttachment: value => { attachment = value; },
+        deserializeAttachment: () => attachment,
+      };
+      accepted.push(socket);
+      return [{}, socket];
+    }
   };
   t.after(() => {
     if (OriginalPair) globalThis.WebSocketPair = OriginalPair;
@@ -89,6 +104,24 @@ test("only verified accounts create rooms and obtain one-use room-specific socke
   const upgraded = await ws(roomId, credential);
   assert.equal(upgraded.status, 101);
   assert.equal(upgraded.headers["Sec-WebSocket-Protocol"], "tab-audio-collab");
-  assert.match(accepted[0].userId, /^[a-f0-9]{64}$/);
+  assert.match(accepted[0].deserializeAttachment().userId, /^[a-f0-9]{64}$/);
   assert.equal((await ws(roomId, credential)).status, 401);
+
+  const connect = async auth => {
+    const { ticket: next } = await (await post(`/${roomId}/ticket`, auth)).json();
+    assert.equal((await ws(roomId, `tab-audio-collab, ticket.${next}`)).status, 101);
+    return accepted.at(-1);
+  };
+  const original = accepted[0];
+  const otherAccount = await connect(alice);
+  const hello = JSON.stringify({ type: "hello", clientId: "shared-id", key: editorKey, name: "Peer" });
+  await room.onMessage(original, hello);
+  await room.onMessage(otherAccount, hello);
+  assert.deepEqual(original.closed, []);
+  assert.deepEqual(otherAccount.closed, [[4409, "client id in use"]]);
+  assert.equal(original.deserializeAttachment().clientId, "shared-id");
+  const sameAccount = await connect(bob);
+  await room.onMessage(sameAccount, hello);
+  assert.deepEqual(original.closed, [[4409, "replaced"]]);
+  assert.equal(sameAccount.deserializeAttachment().clientId, "shared-id");
 });
