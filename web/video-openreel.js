@@ -52,7 +52,8 @@ function slideTextLayers(ctx, slide) {
     return { trackId, text, style: { fontFamily, fontSize, fontWeight, fontStyle, lineHeight,
       color: heading ? "#ffffff" : "#dde8f7", textAlign: centered ? "center" : "left",
       verticalAlign: centered ? "middle" : "top", letterSpacing: 0 },
-      metadata: { wrapWidthRatio: width / videoWidth }, transform: transform(x / videoWidth, y / videoHeight), keyframes: [] };
+      metadata: { wrapWidthRatio: width / videoWidth, tabAudioTextFit: { height, fontSize: size } },
+      transform: transform(x / videoWidth, y / videoHeight), keyframes: [] };
   }
   if (layout === "title" || layout === "quote") {
     const quote = layout === "quote";
