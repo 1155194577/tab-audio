@@ -1,6 +1,6 @@
 import { ensureAccount, getAccount } from "./usage.js";
 import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "./video-draft.js";
-import { callVoiceTool, getVoiceTranscript, uploadVoiceFiles } from "./voice-service.js";
+import { callVoiceTool, getVoiceTranscript, uploadVoiceFiles, VoiceAllowanceError, withCharge } from "./voice-service.js";
 import { maxSeconds, readWav, VoiceError } from "./voice-wav.js";
 import { transcribeWav } from "./whisper.js";
 
@@ -175,7 +175,7 @@ async function handleDraft(request, env, subject, file, duration, key, readBody)
   return withDraft(words, draft);
 }
 
-async function transcribeVideo(request, env, url, readBody) {
+async function transcribeVideo(request, env, url, readBody, subject) {
   if (request.method !== "POST") return methodNotAllowed("POST");
   if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "audio/wav") {
     return fail("Use audio/wav.", 415);
@@ -197,19 +197,24 @@ async function transcribeVideo(request, env, url, readBody) {
     return fail("Invalid PCM WAV audio.", 400);
   }
   try {
-    const result = await transcribeWav(env, new Blob([raw]).stream(), language ? { language } : {});
-    if (typeof result?.text !== "string") throw new Error("Invalid inference response");
-    const chunks = (Array.isArray(result.segments) ? result.segments : []).flatMap(segment => {
-      const text = typeof segment?.text === "string" ? segment.text.trim() : "";
-      const start = Math.max(0, segment?.start);
-      const end = Math.min(duration, segment?.end);
-      return text && Number.isFinite(segment.start) && Number.isFinite(segment.end) && end > start ?
-        [{ text, timestamp: [start, end] }] : [];
+    const account = await getAccount(env.DB, subject) ?? await ensureAccount(env.DB, subject, new Date());
+    const chunks = await withCharge(env, account, 1, async () => {
+      const result = await transcribeWav(env, new Blob([raw]).stream(), language ? { language } : {});
+      if (typeof result?.text !== "string") throw new Error("Invalid inference response");
+      const chunks = (Array.isArray(result.segments) ? result.segments : []).flatMap(segment => {
+        const text = typeof segment?.text === "string" ? segment.text.trim() : "";
+        const start = Math.max(0, segment?.start);
+        const end = Math.min(duration, segment?.end);
+        return text && Number.isFinite(segment.start) && Number.isFinite(segment.end) && end > start ?
+          [{ text, timestamp: [start, end] }] : [];
+      });
+      if (!chunks.length && result.text.trim()) throw new VoiceError("Transcription did not return usable timestamps.");
+      return chunks;
     });
-    if (!chunks.length && result.text.trim()) return fail("Transcription did not return usable timestamps.", 502);
     return json({ chunks });
-  } catch {
-    return fail("Video transcription failed. Try again.", 502);
+  } catch (error) {
+    if (error instanceof VoiceAllowanceError) return fail(error.message, 429);
+    return fail(error instanceof VoiceError ? error.message : "Video transcription failed. Try again.", 502);
   }
 }
 
@@ -218,11 +223,11 @@ export async function handleVideo(request, env, url, readBody) {
   const subject = await workspace(request);
   if (!subject) return fail("A video workspace token is required.", 401);
   const transcribe = url.pathname === "/api/video/transcribe";
-  if (!transcribe && (!env.VOICE || !env.DB)) return fail("Video workspace unavailable.", 503);
+  if (!env.DB || (!transcribe && !env.VOICE)) return fail("Video workspace unavailable.", 503);
   if (request.method === "POST" && env.VIDEO_LIMIT && !(await env.VIDEO_LIMIT.limit({
     key: request.headers.get("CF-Connecting-IP") ?? "unknown",
   })).success) return fail("Video request limit reached. Try again in a minute.", 429, { "Retry-After": "60" });
-  if (transcribe) return transcribeVideo(request, env, url, readBody);
+  if (transcribe) return transcribeVideo(request, env, url, readBody, subject);
   const base = `voice/video/${subject.slice(6)}`;
   const [, , , id, segment, action, extra] = url.pathname.split("/");
   try {

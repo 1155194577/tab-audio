@@ -9,10 +9,12 @@ const rendered = id => `voice/render/${id}.wav`;
 const sevenDays = 7 * 86400_000;
 const cutoff = () => Date.now() - sevenDays;
 
-async function withCharge(env, account, count, operation) {
+export class VoiceAllowanceError extends VoiceError {}
+
+export async function withCharge(env, account, count, operation) {
   const charged = await increment(env.DB, account, new Date(), count);
   if (!charged) {
-    throw new VoiceError("Monthly plan allowance exceeded. Check Plan & billing.");
+    throw new VoiceAllowanceError("Monthly plan allowance exceeded. Check Plan & billing.");
   }
   try {
     return await operation(charged);
