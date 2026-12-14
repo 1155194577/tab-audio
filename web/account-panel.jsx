@@ -11,6 +11,8 @@ import { mcpKey } from "./account.js";
 import CountUp from "./react-bits/CountUp.jsx";
 import ShinyText from "./react-bits/ShinyText.jsx";
 
+const formatStorage = bytes => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.ceil(bytes / 1e6)} MB`;
+
 function Usage({ usage }) {
   if (!usage) return <Typography color="text.secondary" variant="body2">Account usage is not available yet.</Typography>;
   const resets = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" }).format(new Date(usage.resets_at));
@@ -24,6 +26,10 @@ function Usage({ usage }) {
     <Typography color="text.secondary" variant="caption">
       <CountUp to={usage.used} separator="," /> / <CountUp to={usage.limit} separator="," /> credits · Resets {resets}
     </Typography>
+    {usage.storage && <Typography color="text.secondary" variant="caption">
+      Cloud storage: {formatStorage(usage.storage.used)} / {formatStorage(usage.storage.limit)}
+      {usage.storage.raw_video_days ? ` · Raw video kept ${usage.storage.raw_video_days} days` : ""}
+    </Typography>}
   </Stack>;
 }
 
@@ -161,7 +167,7 @@ export function AccountPanel({ account, open, setOpen }) {
           sx={{ borderColor: "divider", color: "text.primary", "&:hover": { borderColor: "text.secondary" } }}
           onClick={() => account.openBilling("portal")}>Manage billing</Button>}
         {usage?.plan !== "Pro" && <Button variant="contained" disabled={busy || !usage?.billing_enabled}
-          onClick={() => account.openBilling("checkout")}>Upgrade to Pro</Button>}
+          onClick={() => account.openBilling("checkout")}>Upgrade to Pro · 20 GB</Button>}
       </DialogActions>
     </Dialog>
     {open === "mcp-key" && user && <McpKeyDialog close={close} />}

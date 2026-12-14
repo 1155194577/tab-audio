@@ -25,6 +25,8 @@ const overlays = [
   ["scripts/openreel-tab-audio-mentions.tsx", "apps/web/src/components/editor/chat/MediaMentions.tsx"],
   ["scripts/openreel-tab-audio-ai-button.tsx", "apps/web/src/components/TabAudioAIButton.tsx"],
   ["scripts/openreel-tab-audio-collab.ts", "apps/web/src/services/tab-audio-collab.ts"],
+  ["scripts/openreel-tab-audio-cloud.ts", "apps/web/src/services/tab-audio-cloud.ts"],
+  ["scripts/openreel-tab-audio-cloud-dialog.tsx", "apps/web/src/components/TabAudioCloudDialog.tsx"],
 ];
 const accountBridge = "web/account.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch"].map(file => join(import.meta.dirname, file));
