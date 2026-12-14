@@ -207,11 +207,11 @@ async function editorCompletion(request, env, ctx) {
   if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
   const started = Date.now();
   let user, input;
-  const finish = (body, status = 200) => {
+  const finish = (body, status = 200, upstreamError) => {
     if (user && ctx) {
       const entry = {
         started, status, input, latencyMs: Date.now() - started,
-        ...(status === 200 ? { reply: body } : { error: body.error }),
+        ...(status === 200 ? { reply: body } : { error: body.error, upstreamError }),
       };
       ctx.waitUntil(Promise.resolve().then(() => logEditorTurn(env.DB, user.sub, entry)).catch(() => {
         console.warn("Video editor AI edit-log write failed");
@@ -230,12 +230,22 @@ async function editorCompletion(request, env, ctx) {
     if (!input) return reject("Invalid editor AI request", 400);
     const now = new Date();
     const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
-    if (!await increment(env.DB, account, now)) {
+    const charged = await increment(env.DB, account, now);
+    if (!charged) {
       const usage = describeUsage(await getAccount(env.DB, user.sub), now, billingEnabled(env));
       return finish({ ...usage, error: "Monthly Tab Audio AI allowance reached" }, 429);
     }
     try { return finish(await completeEditorTurn(env.AI, input)); }
-    catch { return reject("Tab Audio AI could not complete this turn", 502); }
+    catch (error) {
+      const upstreamError = typeof error?.message === "string" ? error.message : String(error);
+      if (/^4006:/.test(upstreamError)) {
+        try { await refund(env.DB, charged, 1); }
+        catch { console.warn("Video editor AI allowance refund failed"); }
+        return finish({ error: "Tab Audio AI has reached its daily service limit. Try again after 00:00 UTC.", code: "daily_ai_capacity" },
+          503, upstreamError);
+      }
+      return finish({ error: "Tab Audio AI could not complete this turn" }, 502, upstreamError);
+    }
   } catch {
     return reject("Account service unavailable", 503);
   }
