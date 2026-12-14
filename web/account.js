@@ -35,8 +35,13 @@ export function initialize() {
           if (returning) {
             const state = sessionStorage.getItem(stateKey);
             if (!state || state !== callback.searchParams.get("state")) throw new Error("Unexpected sign-in response");
+            const returnPath = editorSignInReturn(sessionStorage.getItem(editorReturnKey), redirectURI);
+            if (returnPath && callback.searchParams.get("error") === "access_denied") {
+              editorReturn = returnPath;
+              return null;
+            }
             const { userInfo } = await authgear.finishAuthentication();
-            editorReturn = editorSignInReturn(sessionStorage.getItem(editorReturnKey), redirectURI);
+            editorReturn = returnPath;
             return userInfo;
           }
           if (authgear.sessionState === SessionState.Authenticated) return authgear.fetchUserInfo();
