@@ -1,15 +1,28 @@
+diff --git a/apps/web/src/components/editor/chat/AIConnectionDialog.tsx b/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
+index 74ff8f9..289f076 100644
+--- a/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
++++ b/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
+@@ -202,6 +202,7 @@ function ConnectionForm({ onClose }: { onClose: () => void }) {
+       <div className="workspace-ai-connect-content">
+       {tabAudioEditor ? <TabAudioAIButton onConnect={() => {
+         useSettingsStore.getState().setAgentDryRun(dryRun);
++        useSettingsStore.getState().setAgentFrameImages(frameImages);
+         useUIStore.getState().setPanelVisible("agentChat", true);
+         onClose();
+       }} /> : (
 diff --git a/apps/web/src/components/editor/chat/ChatAttachments.tsx b/apps/web/src/components/editor/chat/ChatAttachments.tsx
 new file mode 100644
-index 0000000..c02a7f6
+index 0000000..81fbcae
 --- /dev/null
 +++ b/apps/web/src/components/editor/chat/ChatAttachments.tsx
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,83 @@
 +import type { JSX } from "react";
-+import { useCallback, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
++import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 +import type { LoopImage } from "@openreel/agent";
 +import { Button } from "@openreel/ui";
 +import { ImagePlus, X } from "@/icons/lucide-compat";
 +import { useT } from "@openreel/i18n/react";
++import { useChatStore } from "../../../stores/chat-store";
 +import { CHAT_IMAGE_LIMIT, chatImageUrl, imageFiles, readChatImage } from "../../../services/agent/chat-images";
 +
 +/** Images attached to the next AI message by picker, paste or drop. */
@@ -18,6 +31,13 @@ index 0000000..c02a7f6
 +  const [images, setImages] = useState<readonly LoopImage[]>([]);
 +  const [error, setError] = useState("");
 +  const inputRef = useRef<HTMLInputElement>(null);
++  const conversationId = useChatStore(state => state.currentConversationId);
++  const lastConversation = useRef(conversationId);
++  useEffect(() => {
++    const previous = lastConversation.current;
++    lastConversation.current = conversationId;
++    if (previous && previous !== conversationId) { setImages([]); setError(""); }
++  }, [conversationId]);
 +
 +  const add = useCallback(async (files: File[]) => {
 +    if (!files.length || disabled) return;
@@ -327,8 +347,21 @@ index 0000000..e3ca65a
 +    bitmap.close();
 +  }
 +}
+diff --git a/apps/web/src/stores/chat-store.test.ts b/apps/web/src/stores/chat-store.test.ts
+index 67d759a..b6fb67a 100644
+--- a/apps/web/src/stores/chat-store.test.ts
++++ b/apps/web/src/stores/chat-store.test.ts
+@@ -1084,3 +1084,8 @@ it("does not replay frame images on later turns or after changing model provider
+   }] }]);
+   expect(history).toEqual([{ role: "tool", results: [{ isError: false, toolUseId: "a", content: "measurements" }] }]);
+ });
++
++it("does not replay attached images after the turn that sent them", () => {
++  const history = withoutFrameImages([{ role: "user", content: "Match this", images: [{ mediaType: "image/jpeg", data: "private-photo" }] }]);
++  expect(history).toEqual([{ role: "user", content: "Match this\n[1 image(s) attached earlier; not resent.]" }]);
++});
 diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.ts
-index b1fff41..b6bbd48 100644
+index b1fff41..e4b54cc 100644
 --- a/apps/web/src/stores/chat-store.ts
 +++ b/apps/web/src/stores/chat-store.ts
 @@ -5,6 +5,7 @@ import type {
@@ -356,7 +389,27 @@ index b1fff41..b6bbd48 100644
    resolveConfirm: (decision: ConfirmDecision) => void;
    stop: () => void;
    undoLastTurn: () => Promise<void>;
-@@ -147,7 +149,7 @@ function saveConversationSnapshot(state: ChatState): void {
+@@ -125,13 +127,18 @@ function conversationFromMessages(messages: ChatMessage[]): LoopMessage[] {
+ /** Tool history keeps the measurements and IDs. Do not resend old footage
+  * on every turn or to a different provider after a model switch. */
+ export function withoutFrameImages(messages: LoopMessage[]): LoopMessage[] {
+-  return messages.map(message => message.role !== "tool" ? message : {
++  return messages.map(message => message.role === "user" ? withoutAttachedImages(message) : message.role !== "tool" ? message : {
+     ...message, results: message.results.map(result => typeof result.content === "string" ? result : {
+       ...result, content: result.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n"),
+     }),
+   });
+ }
+ 
++function withoutAttachedImages(message: Extract<LoopMessage, { role: "user" }>): LoopMessage {
++  if (!message.images?.length) return message;
++  return { role: "user", content: `${message.content}\n[${message.images.length} image(s) attached earlier; not resent.]` };
++}
++
+ function saveConversationSnapshot(state: ChatState): void {
+   if (
+     !state.currentConversationId ||
+@@ -147,7 +154,7 @@ function saveConversationSnapshot(state: ChatState): void {
      title: conversationTitle(state.messages),
      createdAt: state.conversationStartedAt ?? now,
      updatedAt: now,
@@ -365,7 +418,7 @@ index b1fff41..b6bbd48 100644
      usage: state.usage,
      error: state.error ?? undefined,
    });
-@@ -167,12 +169,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
+@@ -167,12 +174,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
    currentConversationId: null,
    conversationStartedAt: null,
  
@@ -380,7 +433,7 @@ index b1fff41..b6bbd48 100644
      const current = get();
      if (current.status === "running" || current.status === "awaiting_confirm") {
        return;
-@@ -211,6 +213,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
+@@ -211,6 +218,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
        createdAt,
        role: "user",
        text: trimmed,
@@ -388,7 +441,7 @@ index b1fff41..b6bbd48 100644
        toolCalls: [],
      };
      const assistantMessage: ChatMessage = {
-@@ -226,7 +229,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
+@@ -226,7 +234,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
  
      set((state) => ({
        messages: [...state.messages, userMessage, assistantMessage],
@@ -397,7 +450,7 @@ index b1fff41..b6bbd48 100644
        status: "running",
        error: null,
        abortController: controller,
-@@ -297,7 +300,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
+@@ -297,7 +305,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
      };
  
      const tabAudioAI = isTabAudioAI(baseUrl);
@@ -406,7 +459,7 @@ index b1fff41..b6bbd48 100644
      let llm;
      try { llm = makeDirectBYOKClient({
        provider,
-@@ -338,7 +341,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
+@@ -338,7 +346,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
            : useSettingsStore.getState().agentFrameImages === false
            ? EDITING_SYSTEM + " Images are disabled. Use numerical inspection results and never claim to see the frames."
            : EDITING_SYSTEM,
