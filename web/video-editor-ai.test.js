@@ -269,7 +269,7 @@ test("hosted AI exposes clip naming and native caption editing tools", () => {
   assert.deepEqual(input.tools, tools.map(tool => tool.function));
   const prompt = input.messages[0].content;
   for (const { function: { name } } of tools) assert.ok(prompt.includes(name), `Missing ${name} from the system prompt`);
-  assert.match(prompt, /Use transcribe_clip to transcribe a clip's audio and cut_words to cut using the returned word timings/);
+  assert.match(prompt, /transcribe_clip to add timed captions[^\n]*list_subtitles to inspect cues and word timings[^\n]*cut_words in timeline seconds/);
   assert.doesNotMatch(prompt, /cannot[^.]*transcribe audio/i);
 });
 
