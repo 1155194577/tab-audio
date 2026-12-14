@@ -1,0 +1,220 @@
+--- a/apps/web/src/components/editor/chat/ChatComposer.tsx
++++ b/apps/web/src/components/editor/chat/ChatComposer.tsx
+@@ -6,6 +6,7 @@
+ import { useAIConnectionStore } from "../../../stores/ai-connection-store";
+ import { isConnectionReady } from "./ai-connection-labels";
+ import { useT } from "@openreel/i18n/react";
++import { useMediaMentions } from "./MediaMentions";
+ 
+ export function ChatComposer({ text, onTextChange: setText }: { text: string; onTextChange: Dispatch<SetStateAction<string>> }): JSX.Element {
+   const t = useT();
+@@ -16,6 +17,7 @@
+   const connected = isConnectionReady(connection);
+   const hintId = useId();
+   const busy = status === "running" || status === "awaiting_confirm";
++  const mentions = useMediaMentions(text, setText);
+ 
+   const submit = useCallback(() => {
+     const value = text.trim();
+@@ -28,12 +30,13 @@
+ 
+   const onKeyDown = useCallback(
+     (e: KeyboardEvent<HTMLTextAreaElement>) => {
++      if (e.nativeEvent.isComposing || mentions.onKeyDown(e)) return;
+       if (e.key === "Enter" && !e.shiftKey) {
+         e.preventDefault();
+         submit();
+       }
+     },
+-    [submit],
++    [mentions.onKeyDown, submit],
+   );
+ 
+   return (
+@@ -46,19 +49,20 @@
+             className="h-auto shrink-0 font-normal leading-[1.4]"
+             type="button"
+             disabled={!connected}
+-            onClick={() => setText(s)}
++            onClick={() => { mentions.dismiss(); setText(s); }}
+           >
+             {s}
+           </Button>
+         ))}
+       </div>
+       <div className="workspace-chat-input">
++        {mentions.suggestions}
+         <Textarea
++          {...mentions.inputProps}
+           aria-label={t("AI edit request")}
+           aria-describedby={hintId}
+           title={t("Enter to send · Shift+Enter for a new line")}
+           value={text}
+-          onChange={(event) => setText(event.target.value)}
+           onKeyDown={onKeyDown}
+           rows={2}
+           placeholder={t("Describe an edit… e.g. “make a 9:16 version with captions”")}
+@@ -97,7 +101,7 @@
+         </div>
+       </div>
+       <div id={hintId} className="sr-only">
+-        {t("Enter to send · Shift+Enter for a new line")}
++        {t("Enter to send · Shift+Enter for a new line · Type @ to mention workspace media")}
+       </div>
+     </div>
+   );
+--- a/apps/web/src/components/editor/chat/ChatComposer.test.tsx
++++ b/apps/web/src/components/editor/chat/ChatComposer.test.tsx
+@@ -1,9 +1,11 @@
+ import "../../../test/install-local-storage-mock";
+ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { useState } from "react";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { ChatComposer } from "./ChatComposer";
+ import { useChatStore } from "../../../stores/chat-store";
+ import { useAIConnectionStore } from "../../../stores/ai-connection-store";
++import { useProjectStore } from "../../../stores/project-store";
+ 
+ const STARTERS = ["Add captions", "Make a 9:16 version", "Balance audio"];
+ 
+@@ -25,6 +27,40 @@
+ });
+ 
+ describe("ChatComposer connection state", () => {
++  it("filters workspace files and inserts a selected mention before sending", () => {
++    connect(true);
++    const send = vi.fn();
++    useChatStore.setState({ send });
++    const previous = useProjectStore.getState();
++    useProjectStore.setState({
++      hasOpenProject: true,
++      project: { ...previous.project, mediaLibrary: { items: [
++        { id: "clip", name: "clip.mp4", type: "video" },
++        { id: "music", name: "music.wav", type: "audio" },
++      ] as typeof previous.project.mediaLibrary.items } },
++    });
++    function Composer() {
++      const [text, setText] = useState("");
++      return <ChatComposer text={text} onTextChange={setText} />;
++    }
++    try {
++      render(<Composer />);
++      const input = screen.getByRole("textbox", { name: "AI edit request" });
++      fireEvent.change(input, { target: { value: "Use @" } });
++      expect(screen.getAllByRole("option")).toHaveLength(2);
++      fireEvent.change(input, { target: { value: "Use @cl" } });
++      expect(screen.getAllByRole("option")).toHaveLength(1);
++      fireEvent.keyDown(input, { key: "Enter" });
++      expect(input).toHaveValue("Use @clip.mp4 ");
++      expect(send).not.toHaveBeenCalled();
++      fireEvent.keyDown(input, { key: "Enter" });
++      expect(send).toHaveBeenCalledWith("Use @clip.mp4");
++    } finally {
++      cleanup();
++      useProjectStore.setState(previous);
++    }
++  });
++
+   it("disables starter chips, Send and submit when no model is connected", () => {
+     connect(false);
+     const send = vi.fn();
+--- a/apps/web/src/components/editor/mobile/MobileAISheet.tsx
++++ b/apps/web/src/components/editor/mobile/MobileAISheet.tsx
+@@ -7,6 +7,7 @@
+ import "./mobile-tools.css";
+ import "./mobile-ai.css";
+ import { useT } from "@openreel/i18n/react";
++import { useMediaMentions } from "../chat/MediaMentions";
+ 
+ export function MobileAISheet({ open, onOpenChange, provider, auxiliary, children, draft, onDraftChange, activity, error, pendingConfirm }: {
+   open: boolean; onOpenChange: (open: boolean) => void; provider: ReactNode; auxiliary: ReactNode; children: ReactNode;
+@@ -43,6 +44,7 @@
+   const t = useT();
+   const status = useChatStore(s => s.status), send = useChatStore(s => s.send), stop = useChatStore(s => s.stop);
+   const busy = status === "running" || status === "awaiting_confirm";
++  const mentions = useMediaMentions(draft, onDraftChange);
+   const voice = useVoiceEdit(open && !busy, text => onDraftChange(current => `${current.trimEnd()} ${text}`.trimStart()));
+   const voiceHint = useId();
+   const submit = () => {
+@@ -53,10 +55,11 @@
+     if (useChatStore.getState().messages === before) onDraftChange(current => current || text);
+   };
+   return <div className="mobile-ai-composer">
+-    <div className="mobile-ai-suggestions">{["Add music", "Make it vertical", "Fix the audio", "Add B-roll"].map(text => <Button key={text} variant="secondary" disabled={busy} onClick={() => onDraftChange(text)}>{text}</Button>)}</div>
++    <div className="mobile-ai-suggestions">{["Add music", "Make it vertical", "Fix the audio", "Add B-roll"].map(text => <Button key={text} variant="secondary" disabled={busy} onClick={() => { mentions.dismiss(); onDraftChange(text); }}>{text}</Button>)}</div>
++    {mentions.suggestions}
+     <div className="mobile-ai-input">
+-      <Textarea aria-label={t("Describe an edit")} placeholder={t("Describe an edit…")} value={draft} rows={1} onChange={event => onDraftChange(event.currentTarget.value)}
+-        onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}/>
++      <Textarea {...mentions.inputProps} aria-label={t("Describe an edit")} placeholder={t("Describe an edit…")} value={draft} rows={1}
++        onKeyDown={event => { if (event.nativeEvent.isComposing || mentions.onKeyDown(event)) return; if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); } }}/>
+       <Button variant="ghost" className="mobile-ai-mic" aria-label={voice.listening ? t("Stop speaking") : t("Speak your edit")} aria-pressed={voice.listening}
+         aria-describedby={voiceHint} disabled={busy || !voice.supported} onClick={voice.toggle}><MobileEditorIcon name="mic" size={17}/></Button>
+       <Button className="mobile-ai-send" aria-label={busy ? t("Stop AI edit") : t("Send")} disabled={!busy && !draft.trim()} onClick={busy ? stop : submit}>{busy ? <Square size={14} className="fill-current"/> : <ArrowUp size={17} strokeWidth={2.2}/>}</Button>
+--- a/apps/web/src/stores/chat-store.ts
++++ b/apps/web/src/stores/chat-store.ts
+@@ -25,6 +25,7 @@
+ } from "./chat-history-store";
+ import { useSettingsStore } from "./settings-store";
+ import { useProjectStore } from "./project-store";
++import { appendMediaMentionContext } from "../services/video-editor-mentions.js";
+ 
+ /** Every "I stopped early" notice contains this phrase; the chat panel matches it to offer "Keep going". */
+ export const CONTINUE_NOTICE_PHRASE = "Ask me to continue";
+@@ -167,6 +168,7 @@
+   conversationStartedAt: null,
+ 
+   send: async (text: string) => {
++    const requestedProjectId = useProjectStore.getState().project.id;
+     // First, so the guards and the state they protect below still run in one synchronous stretch.
+     const { runTurn, runExclusive, makeDirectBYOKClient, validateAIEndpoint, EditingSession, editingToolDefs, editingToolReadOnly, executeEditingTool, EDITING_SYSTEM } = await loadChatRuntime();
+     const trimmed = text.trim();
+@@ -175,6 +177,7 @@
+     if (current.status === "running" || current.status === "awaiting_confirm") {
+       return;
+     }
++    if (useProjectStore.getState().project.id !== requestedProjectId) return;
+     if (!useProjectStore.getState().hasOpenProject) {
+       set({ error: "Open or create a project before chatting." });
+       return;
+@@ -312,8 +315,19 @@
+     const dryRun = useSettingsStore.getState().agentDryRun;
+ 
+     let result;
+-    try { result = await runExclusive(() =>
+-      runTurn({
++    try { result = await runExclusive(async () => {
++      const content = !trimmed.includes("@") ? trimmed : await appendMediaMentionContext(trimmed, projectState.project.mediaLibrary.items, async media => {
++        const { getSourceTranscriptStore } = await import("./source-transcript-store");
++        return (await getSourceTranscriptStore().getState().refresh(media)).record?.cues;
++      });
++      controller.signal.throwIfAborted();
++      const latest = useProjectStore.getState();
++      if (latest.project.id !== currentProjectId ||
++          (content !== trimmed && latest.project.mediaLibrary.items !== projectState.project.mediaLibrary.items)) {
++        throw new Error("The workspace media changed before the AI request. Try again.");
++      }
++      const conversation = get().conversation;
++      return runTurn({
+         host,
+         llm,
+         tools,
+@@ -322,7 +336,7 @@
+           : useSettingsStore.getState().agentFrameImages === false
+           ? EDITING_SYSTEM + " Images are disabled. Use numerical inspection results and never claim to see the frames."
+           : EDITING_SYSTEM,
+-        messages: get().conversation,
++        messages: [...conversation.slice(0, -1), { role: "user", content }],
+         execute: tabAudioAI ? (name, args, editingHost) => {
+           assertTabAudioTool(name);
+           return executeEditingTool(name, args, editingHost);
+@@ -340,7 +354,8 @@
+               }),
+         onEvent,
+         turnLabel: "AI edit",
+-      }),
++      });
++    },
+     );
+     } catch (error) {
+       if (activeSeq !== seq) return;
