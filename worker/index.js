@@ -8,12 +8,14 @@ import { manageKey } from "./mcp-keys.js";
 import { handleMcp } from "./mcp.js";
 import { exportPath, handleEditLog } from "./edit-log.js";
 import { handleVideo } from "./video-service.js";
+import { editorAIInput, completeEditorTurn } from "./video-editor-ai.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 
 const routes = {
   "/api/usage": "GET",
   "/api/usage/increment": "POST",
   "/api/plan": "POST",
+  "/api/video-editor-ai/chat/completions": "POST",
   "/api/billing/checkout": "POST",
   "/api/billing/portal": "POST",
   "/api/stripe/webhook": "POST",
@@ -151,6 +153,7 @@ export default {
 
       const user = await authenticate(request);
       if (!user) return fail("Sign in required", 401);
+      const editorAI = path === "/api/video-editor-ai/chat/completions";
       let input;
       if (path === "/api/plan") {
         if (!env.AI) return fail("AI planner unavailable", 503);
@@ -159,6 +162,13 @@ export default {
         try { input = plannerInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
         if (!input) return fail("Invalid planner request", 400);
       }
+      if (editorAI) {
+        if (!env.AI) return fail("Tab Audio AI is unavailable", 503);
+        const raw = await readBody(request, 128 * 1024);
+        if (!raw) return fail("Editor AI request exceeds 128 KB", 413);
+        try { input = editorAIInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
+        if (!input) return fail("Invalid editor AI request", 400);
+      }
       const billing = path.startsWith("/api/billing/");
       if (billing && !enabled) return fail("Billing not configured", 503);
       const now = new Date();
@@ -166,13 +176,18 @@ export default {
       if (path === "/api/mcp/key") return json(await manageKey(env.DB, user.sub, request.method));
       const usage = row => describeUsage(row, now, enabled);
       if (path === "/api/usage") return json(usage(account));
-      if (path === "/api/usage/increment" || path === "/api/plan") {
+      if (path === "/api/usage/increment" || path === "/api/plan" || editorAI) {
         const updated = await increment(env.DB, account, now);
         if (!updated) {
-          return json({ ...usage(await getAccount(env.DB, user.sub)), error: "Monthly planner limit reached" }, 429);
+          return json({ ...usage(await getAccount(env.DB, user.sub)),
+            error: editorAI ? "Monthly Tab Audio AI allowance reached" : "Monthly planner limit reached" }, 429);
         }
         const allowance = usage(updated);
         if (path === "/api/usage/increment") return json(allowance);
+        if (editorAI) {
+          try { return json(await completeEditorTurn(env.AI, input)); }
+          catch { return fail("Tab Audio AI could not complete this turn", 502); }
+        }
         try {
           return json({ edits: await planEdits(env.AI, input), usage: allowance });
         } catch {
