@@ -10,7 +10,8 @@ import { handleMcp } from "./mcp.js";
 import { exportPath, handleEditLog } from "./edit-log.js";
 import { handleVideo } from "./video-service.js";
 import { accountStorage, handleMediaStorage, storagePath, sweepMediaStorage } from "./media-storage.js";
-import { editorAIBackends, editorAIInput, editorAIRequestBudget, completeEditorTurn, logEditorTurn } from "./video-editor-ai.js";
+import { editorAIBackends, editorAIBodyLimit, editorAIInput, editorAIRequestBudget, completeEditorTurn, logEditorTurn } from "./video-editor-ai.js";
+import { imageBytes } from "../web/video-editor-ai.js";
 import { collabPath, handleVideoCollab } from "./video-editor-collab.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 import { handleTickets, ticketsPath } from "./tickets.js";
@@ -280,10 +281,13 @@ async function editorCompletion(request, env, ctx) {  if (request.method !== "PO
     const backends = editorAIBackends(env);
     backend = backends[0];
     if (!backend) return reject("Tab Audio AI is unavailable", 503);
-    const raw = await readBody(request, editorAIRequestBudget(backends));
-    if (!raw) return reject("Editor AI request exceeds the model input budget", 413);
-    try { input = editorAIInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
+    const tooLarge = () => reject("Editor AI request exceeds the model input budget", 413);
+    const raw = await readBody(request, editorAIBodyLimit(backends));
+    if (!raw) return tooLarge();
+    let body;
+    try { body = JSON.parse(new TextDecoder().decode(raw)); input = editorAIInput(body); } catch { /* Invalid JSON. */ }
     if (!input) return reject("Invalid editor AI request", 400);
+    if (raw.byteLength - imageBytes(body.messages) > editorAIRequestBudget(backends)) return tooLarge();
     const now = new Date();
     const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
     const charged = await increment(env.DB, account, now);
