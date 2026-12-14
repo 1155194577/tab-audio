@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolveAccount } from "./account-session.js";
+import { editorSignInReturn, resolveAccount } from "./account-session.js";
+
+test("the Authgear callback can only return to the same-origin video editor", () => {
+  const origin = "https://tab.test";
+  assert.equal(editorSignInReturn(origin + "/video/editor/#/editor", origin), "/video/editor/#/editor");
+  assert.equal(editorSignInReturn("/video/editor?tool=timeline#/editor", origin), "/video/editor?tool=timeline#/editor");
+  for (const url of [null, "https://[", "/app", "/video/editor-other", "//other.test/video/editor"]) {
+    assert.equal(editorSignInReturn(url, origin), null);
+  }
+});
 
 test("account initialization allows guest history when no stored session exists", async () => {
   const configure = async () => {};

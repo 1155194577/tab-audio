@@ -1,11 +1,12 @@
 import authgear, { SessionState } from "@authgear/web";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientID, issuer } from "../worker/auth.js";
-import { resolveAccount } from "./account-session.js";
+import { editorSignInReturn, resolveAccount } from "./account-session.js";
 
 const redirectURI = window.location.origin;
 const logoutURI = `${redirectURI}/`;
 const stateKey = "tab-audio-auth-state";
+const editorReturnKey = "tab-audio-auth-editor-return";
 let initialized;
 
 async function authFetch(request) {
@@ -25,6 +26,7 @@ export function initialize() {
   initialized ??= (async () => {
     const callback = new URL(window.location.href);
     const returning = callback.pathname === "/" && (callback.searchParams.has("code") || callback.searchParams.has("error"));
+    let editorReturn;
     try {
       return await resolveAccount(
         () => authgear.configure({ clientID, endpoint: issuer, fetch: authFetch }),
@@ -33,7 +35,9 @@ export function initialize() {
           if (returning) {
             const state = sessionStorage.getItem(stateKey);
             if (!state || state !== callback.searchParams.get("state")) throw new Error("Unexpected sign-in response");
-            return (await authgear.finishAuthentication()).userInfo;
+            const { userInfo } = await authgear.finishAuthentication();
+            editorReturn = editorSignInReturn(sessionStorage.getItem(editorReturnKey), redirectURI);
+            return userInfo;
           }
           if (authgear.sessionState === SessionState.Authenticated) return authgear.fetchUserInfo();
           return null;
@@ -42,9 +46,11 @@ export function initialize() {
     } finally {
       if (returning) {
         sessionStorage.removeItem(stateKey);
+        sessionStorage.removeItem(editorReturnKey);
         for (const key of ["code", "state", "error", "error_description", "iss"]) callback.searchParams.delete(key);
         callback.pathname = "/app";
         history.replaceState(history.state, "", callback);
+        if (editorReturn) window.location.replace(editorReturn);
       }
     }
   })().then(result => {
@@ -131,6 +137,9 @@ export function useAccount(confirmNavigation, enabled = true) {
     try {
       const state = crypto.randomUUID();
       sessionStorage.setItem(stateKey, state);
+      const editorReturn = editorSignInReturn(window.location.href, redirectURI);
+      if (editorReturn) sessionStorage.setItem(editorReturnKey, editorReturn);
+      else sessionStorage.removeItem(editorReturnKey);
       await authgear.startAuthentication({ redirectURI, state, page: "login", oauthProviderAlias: "google" });
     } catch {
       setError("Could not start Google sign-in. Try again.");
