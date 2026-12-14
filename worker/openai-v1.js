@@ -345,7 +345,7 @@ function buildOpenAIPayload(body, candidate, { allowImageStrip }) {
   for (const key of forwardedFields) {
     if (body[key] !== undefined) payload[key] = body[key];
   }
-  if (payload.max_tokens === undefined && body.max_completion_tokens !== undefined) {
+  if (body.max_tokens === undefined && body.max_completion_tokens !== undefined) {
     payload.max_tokens = body.max_completion_tokens;
   }
   if (candidate.provider === "vaaya" && payload.tool_choice === "auto") {
