@@ -1,4 +1,5 @@
 import { useAIConnectionStore } from "../stores/ai-connection-store";
+import { serializeTabAudioCompletion } from "./video-editor-ai.js";
 
 const basePath = "/api/video-editor-ai";
 const connection = () => ({ provider: "compatible" as const, baseUrl: location.origin + basePath, model: "Tab Audio AI", apiKey: "", remember: false });
@@ -23,10 +24,11 @@ export async function connectTabAudioAI(signal?: AbortSignal) {
 }
 
 export async function tabAudioCompletion(body: unknown, signal?: AbortSignal): Promise<unknown> {
+  const payload = serializeTabAudioCompletion(body);
   const bridge = await account(signal);
   const result = await bridge.accountFetch(basePath + "/chat/completions", {
     method: "POST", redirect: "error", credentials: "omit",
-    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
+    headers: { "Content-Type": "application/json" }, body: payload, signal,
   });
   if (result.status === 401) throw new Error("Sign in to Tab Audio, then reopen the editor.");
   if (result.status === 429) throw new Error("Your monthly Tab Audio AI allowance has been used.");
