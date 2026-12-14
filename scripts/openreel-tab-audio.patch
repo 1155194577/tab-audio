@@ -239,6 +239,55 @@
 @@ -39 +39 @@
 -    const allowImages = useSettingsStore.getState().agentFrameImages !== false;
 +    const allowImages = !this.textOnly && useSettingsStore.getState().agentFrameImages !== false;
+@@ -63 +63 @@
+-  async commitTransaction(_handle: TxnHandle, label: string): Promise<void> {
++  async commitTransaction(_handle: TxnHandle, label: string, { preserveMedia = false } = {}): Promise<void> {
+@@ -71 +71,4 @@
+-        const result = await store.executeAction({ type: "project/applyEditSnapshot", id: crypto.randomUUID(), timestamp: Date.now(), params: { snapshot: cloneEditSnapshot(editSnapshot(this.draft)) } });
++        const snapshot = cloneEditSnapshot(editSnapshot(this.draft));
++        const { mediaLibrary, ...edit } = snapshot;
++        const result = await store.executeAction({ type: "project/applyEditSnapshot", id: crypto.randomUUID(), timestamp: Date.now(),
++          params: { snapshot: preserveMedia ? edit : { ...edit, mediaLibrary } } });
+--- a/packages/core/src/actions/handlers/edit-snapshot.ts
++++ b/packages/core/src/actions/handlers/edit-snapshot.ts
+@@ -23,2 +23,5 @@
+-    const snapshot = action.params.snapshot as EditSnapshot;
+-    const copied = { ...JSON.parse(JSON.stringify({ ...snapshot, mediaLibrary: undefined })), mediaLibrary: { items: snapshot.mediaLibrary.items.map((item) => ({ ...item })) } };
++    const snapshot = action.params.snapshot as Omit<EditSnapshot, "mediaLibrary"> & Partial<Pick<EditSnapshot, "mediaLibrary">>;
++    const { mediaLibrary, ...edit } = snapshot;
++    const copied = JSON.parse(JSON.stringify(edit));
++    if (mediaLibrary !== undefined) {
++      copied.mediaLibrary = { items: mediaLibrary.items.map((item) => ({ ...item })) };
++    }
+@@ -40 +43,4 @@
+-  invert(action, before) { return createInverseAction(action, "project/applyEditSnapshot", { snapshot: editSnapshot(before) }); },
++  invert(action, before) {
++    const { mediaLibrary, ...edit } = editSnapshot(before);
++    return createInverseAction(action, "project/applyEditSnapshot", { snapshot: "mediaLibrary" in (action.params.snapshot as object) ? { ...edit, mediaLibrary } : edit });
++  },
+--- a/packages/core/src/actions/handlers/edit-snapshot.test.ts
++++ b/packages/core/src/actions/handlers/edit-snapshot.test.ts
+@@ -48,1 +48,20 @@
+ describe("complete edit-snapshot restoration", () => {
++  it("preserves the receiving project's media in an edit and its undo", async () => {
++    const executor = new ActionExecutor();
++    const target = project();
++    const localMedia = target.mediaLibrary;
++    const { mediaLibrary, ...edit } = editSnapshot({ ...target, name: "Agent edit" });
++    expect(Object.hasOwn(edit, "mediaLibrary")).toBe(false);
++    const result = await executor.execute({
++      type: "project/applyEditSnapshot",
++      id: crypto.randomUUID(),
++      timestamp: Date.now(),
++      params: { snapshot: JSON.parse(JSON.stringify(edit)) },
++    }, target);
++    expect(result.success).toBe(true);
++    expect(target.name).toBe("Agent edit");
++    expect(target.mediaLibrary).toBe(localMedia);
++    expect((await executor.undo(target)).success).toBe(true);
++    expect(target.name).toBe("Original");
++    expect(target.mediaLibrary).toBe(localMedia);
++  });
 --- a/apps/web/src/stores/chat-store.ts
 +++ b/apps/web/src/stores/chat-store.ts
 @@ -19,0 +20,2 @@

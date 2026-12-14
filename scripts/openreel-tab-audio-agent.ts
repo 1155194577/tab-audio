@@ -89,7 +89,7 @@ async function runTools(calls: NonNullable<AgentRequest["calls"]>, label: string
       results.push({ name: call.name, ...result });
     }
     // One commit = one undo entry for the whole agent step.
-    await session.commitTransaction(handle, `Agent: ${label}`);
+    await session.commitTransaction(handle, `Agent: ${label}`, { preserveMedia: true });
     return { results };
   } catch (error) {
     await session.rollbackTransaction();
