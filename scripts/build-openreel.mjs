@@ -77,6 +77,7 @@ if (createHash("sha256").update(readFileSync(archive)).digest("hex") !== archive
   throw new Error("OpenReel source archive checksum did not match the pinned revision.");
 }
 const source = join(build, revision);
+rmSync(source, { recursive: true, force: true });
 mkdirSync(source, { recursive: true });
 run("tar", ["-xzf", archive, "--strip-components=1", "-C", source]);
 for (const [from, to] of overlays) copyFileSync(join(root, from), join(source, to));
