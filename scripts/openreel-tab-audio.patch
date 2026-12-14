@@ -285,9 +285,10 @@
 +    }
 --- a/apps/web/src/services/collab/collab-session.ts
 +++ b/apps/web/src/services/collab/collab-session.ts
-@@ -2 +2 @@
+@@ -2 +2,2 @@
 -import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
 +import { collabDefaultServer, CollabJoinError, isTabAudioCollabServer, rememberTabAudioInvite, tabAudioRoomRequest, tabAudioRoomSocket, tabAudioRoomTicket } from "../tab-audio-collab";
++import { handleAgentRequest } from "../tab-audio-agent";
 @@ -50 +50 @@
 -    const url = new URL(input || OPENREEL_CLOUD_URL);
 +    const url = new URL(input || collabDefaultServer);
@@ -425,13 +426,6 @@
 +  });
 --- a/apps/web/src/services/collab/collab-session.ts
 +++ b/apps/web/src/services/collab/collab-session.ts
-@@ -1,5 +1,6 @@
- import { CollabEngine, colorForId, type AppliedEvent, type ClientMessage, type CollabNotice, type PresenceState, type ServerMessage } from "@openreel/collab";
- import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
-+import { handleAgentRequest } from "../tab-audio-agent";
- import { useProjectStore } from "../../stores/project-store";
- import { useTimelineStore } from "../../stores/timeline-store";
- import { useUIStore } from "../../stores/ui-store";
 @@ -154,7 +155,14 @@
      };
      socket.onmessage = (event) => {
