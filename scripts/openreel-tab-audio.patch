@@ -718,3 +718,18 @@
            // Icons are shared by the welcome screen, the editor and a dozen lazy dialogs, so Rollup
            // gave each shared icon its own ~400 byte chunk (20+ requests, 8 of them on the welcome
            // path, each a round trip through the desktop protocol handler). One chunk, one request.
+--- a/apps/web/src/components/editor/chat/ChatComposer.tsx
++++ b/apps/web/src/components/editor/chat/ChatComposer.tsx
+@@ -22,8 +22,10 @@
+     if (!value || busy || !connected) return;
+     const before = useChatStore.getState().messages;
+     setText("");
+-    void send(value);
+-    if (useChatStore.getState().messages === before) setText(current => current || value);
++    // send() is async: check once it settles, not right after calling it.
++    void send(value).finally(() => {
++      if (useChatStore.getState().messages === before) setText(current => current || value);
++    });
+   }, [text, busy, connected, send, setText]);
+ 
+   const onKeyDown = useCallback(
