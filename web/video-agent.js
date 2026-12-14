@@ -85,7 +85,7 @@ export function timelineCalls(operation) {
       return [{ tool: "set_clip_fade", args: { clipId, fadeIn: operation.fadeIn ?? 0, fadeOut: operation.fadeOut ?? 0 }, destructive: false }];
     case "cut_words": {
       if (!Array.isArray(operation.ranges) || !operation.ranges.length) throw new Error("cut_words needs ranges from transcribe_clip.");
-      if (operation.ranges.some(range => !positive(range?.start) || !(range.end > range.start))) {
+      if (operation.ranges.some(range => !positive(range?.start) || !positive(range?.end) || !(range.end > range.start))) {
         throw new Error("Each range needs start and end, with end greater than start.");
       }
       return [{ tool: "cut_words", args: { clipId, ranges: mergeWordRanges(operation.ranges) }, destructive: true }];

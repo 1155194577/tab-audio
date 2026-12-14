@@ -45,6 +45,7 @@ test("focused operations map to real editor tools and reject malformed input ear
     [{ tool: "cut_words", args: { clipId: "c1", ranges: [{ start: 1, end: 2.2 }, { start: 3, end: 4 }] }, destructive: true }]);
   assert.deepEqual(mergeWordRanges([{ start: 2, end: 3 }, { start: 0, end: 1 }, { start: 1.0005, end: 1.5 }]), [{ start: 0, end: 1.5 }, { start: 2, end: 3 }]);
   assert.throws(() => timelineCalls({ action: "cut_words", clipId: "c1", ranges: [{ start: 1, end: 1 }] }), /end greater than start/);
+  assert.throws(() => timelineCalls({ action: "cut_words", clipId: "c1", ranges: [{ start: 1, end: Infinity }] }), /end greater than start/);
   assert.throws(() => timelineCalls({ action: "cut_words", clipId: "c1" }), /needs ranges/);
   assert.throws(() => textCalls({ action: "update", clipId: "t1" }), /update needs text/);
 

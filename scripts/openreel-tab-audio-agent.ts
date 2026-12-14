@@ -23,11 +23,13 @@ const epsilon = 1e-3;
 
 // cut_words: split around each word range (last range first so earlier times stay
 // valid), remove the middle, then ripple later clips on the same track left.
-async function cutWords(session: EditingSession, args: { clipId: string; ranges: Array<{ start: number; end: number }> }, signal: AbortSignal) {
+export async function cutWords(session: EditingSession, args: { clipId: string; ranges: Array<{ start: number; end: number }> }, signal: AbortSignal) {
   const sourceTrack = session.getProject().timeline.tracks.find((track) => track.clips.some((clip) => clip.id === args.clipId));
   const source = sourceTrack?.clips.find((clip) => clip.id === args.clipId);
   if (!source || !sourceTrack) throw new Error("Unknown clipId. Read get_project_state for stable IDs.");
-  if ((source.speed ?? 1) !== 1) throw new Error("Word cuts need a clip at normal speed.");
+  if ((source.speed ?? 1) !== 1 || source.reversed || source.speedKeyframes?.length || source.freezeFrames?.length) {
+    throw new Error("Word cuts need a forward clip at normal speed.");
+  }
   const trackId = sourceTrack.id;
   const origin = source.startTime;
   const ranges = [...args.ranges].sort((a, b) => b.start - a.start);
@@ -50,8 +52,16 @@ async function cutWords(session: EditingSession, args: { clipId: string; ranges:
     await run("remove_clip", { clipId: middleId });
     const length = cutEnd - cutStart;
     const track = session.getProject().timeline.tracks.find((item) => item.id === trackId);
-    for (const later of track?.clips.filter((clip) => clip.startTime >= cutEnd - epsilon) ?? []) {
-      await run("move_clip", { clipId: later.id, startTime: later.startTime - length });
+    const moves = (track?.clips.filter((clip) => clip.startTime >= cutEnd - epsilon) ?? [])
+      .map((later) => ({ clipId: later.id, startTime: later.startTime - length }));
+    if (moves.length) {
+      const moved = await session.applyAction({
+        type: "clip/moveBatch",
+        id: crypto.randomUUID(),
+        timestamp: Date.now(),
+        params: { moves },
+      });
+      if (!moved.success) throw new Error(moved.error?.message ?? "clip/moveBatch failed.");
     }
     removed.push(range);
   }
