@@ -61,6 +61,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/api/score") return scoreAudio(request, env, url);
+    if (path === "/api/video-editor-ai/transcribe") return transcribeClip(request, env);
     if (path === "/api/video-editor-ai/chat/completions") return editorCompletion(request, env, ctx);
     if (path === collabPath || path.startsWith(collabPath + "/")) return handleVideoCollab(request, env, url);
     if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
@@ -132,7 +133,7 @@ export default {
     }
     if (path === "/mcp" || path.startsWith("/api/voice/download/")) {
       try {
-        return await (path === "/mcp" ? handleMcp(request, env, url.origin) :
+        return await (path === "/mcp" ? handleMcp(request, env, url) :
           downloadVoice(request, env, path.slice("/api/voice/download/".length)));
       } catch {
         return fail("Voice service unavailable", 503);
@@ -203,8 +204,40 @@ export default {
   },
 };
 
-async function editorCompletion(request, env, ctx) {
+const maxTranscribeBytes = 12 * 1024 * 1024;
+
+// Speech-to-text for one clip the editor tab mixed down to 16 kHz mono WAV.
+async function transcribeClip(request, env) {
   if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
+  if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "audio/wav") return fail("Use audio/wav.", 415);
+  let user;
+  try { user = await authenticate(request); } catch { return fail("Account service unavailable", 503); }
+  if (!user) return fail("Sign in required", 401);
+  if (!env.AI) return fail("Tab Audio AI is unavailable", 503);
+  const wav = await readBody(request, maxTranscribeBytes);
+  if (!wav) return fail("Clip exceeds the 12 MiB transcription limit.", 413);
+  if (wav.length < 44) return fail("Include a mono 16 kHz PCM16 WAV.", 400);
+  let charged;
+  try {
+    const now = new Date();
+    const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
+    charged = await increment(env.DB, account, now);
+    if (!charged) return json({ ...describeUsage(await getAccount(env.DB, user.sub), now, billingEnabled(env)), error: "Monthly allowance reached for transcription." }, 429);
+  } catch {
+    return fail("Account service unavailable", 503);
+  }
+  try {
+    const result = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: { body: wav, contentType: "audio/wav" } });
+    if (typeof result?.text !== "string") throw new Error("Unexpected transcription response");
+    return json({ text: result.text, words: (result.segments ?? []).flatMap(segment => segment.words ?? [])
+      .map(({ word, start, end }) => ({ text: word, start, end })) });
+  } catch {
+    try { await refund(env.DB, charged, 1); } catch { /* The charge stays if the refund fails. */ }
+    return fail("Transcription failed. Try a shorter clip.", 502);
+  }
+}
+
+async function editorCompletion(request, env, ctx) {  if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
   const started = Date.now();
   let user, input;
   const finish = (body, status = 200) => {

@@ -128,6 +128,12 @@ Use the MCP prompts below in clients that surface them, or paste the examples in
 | `cut_phrase` | “Cut ‘we'll start that again’ from the intro. Ask me which occurrence if it appears more than once.” |
 | `merge_batch` | “Join intro.wav, interview.wav, and outro.wav in that order. Return the merged WAV.” |
 
+### Editing the video timeline from an agent
+
+The same `/mcp` endpoint and API key also drive the video editor. Open `/video/editor`, click **Connect Agent**, and copy the generated config. The MCP URL carries the room (`/mcp?room=r_…`), so edits land in that tab while you watch; each agent step is one undo entry, deletions wait for a confirmation in the tab, and every call is written to `edit_log`.
+
+The focused surface is seven tools: `get_project_state`, `list_media`, `edit_timeline` (split, trim, move, delete, volume, fade), `edit_text_or_slide`, `transcribe_clip` (one credit), `capture_frame` (JPEG for vision models) and `open_export`. With no tab open, read-only tools answer from the room's last snapshot, marked stale; edits return 409 until a tab reconnects.
+
 ### Deploy the MCP service
 
 Before the first deploy, provision the private R2 bucket `tab-audio-voice` and the queue `tab-audio-voice-jobs` in the Worker's account. Set an R2 lifecycle rule to expire the `voice/` prefix after seven days; the API also hides source records at seven days. Enable Workers AI and apply `npx --yes wrangler@4.173.1 d1 migrations apply DB --remote` before deploying. Use `wrangler dev --local` to test uploads and timed cuts without calling remote Workers AI. For a production smoke test, generate a key from the deployed app, then initialize `/mcp`, discover tools, upload an expendable test WAV, and verify the job and render.

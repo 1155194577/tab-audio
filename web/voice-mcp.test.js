@@ -81,7 +81,7 @@ test("MCP batch queues, isolates sources, aligns words, proposes and renders cut
   assert.deepEqual((await result(await own("initialize", { protocolVersion: "2025-03-26" }))).capabilities, { tools: {}, prompts: {} });
   assert.equal((await own("notifications/initialized", {}, { id: false })).status, 202);
   const list = await result(await own("tools/list"));
-  assert.equal(list.tools.filter(({ name }) => !name.startsWith("campus_")).length, 9);
+  assert.equal(list.tools.filter(({ name }) => !name.startsWith("campus_")).length, 16);
   assert.deepEqual(list.tools.filter(({ name }) => name.startsWith("campus_")).map(({ name }) => name), [
     "campus_search_curriculum", "campus_generate_storyboard", "campus_adapt_platform",
     "campus_broadcast", "campus_render_vertical", "campus_produce",
@@ -355,7 +355,7 @@ test("supports legacy JSON-RPC batches and returns no response for notifications
   assert.deepEqual(pong, { jsonrpc: "2.0", id: 2, result: {} });
   assert.equal(invalid.error.code, -32600);
   assert.equal(discovery.id, "tools");
-  assert.equal(discovery.result.tools.length, 15);
+  assert.equal(discovery.result.tools.length, 22);
   const accepted = await send([notification, notification]);
   assert.equal(accepted.status, 202);
   assert.equal(await accepted.text(), "");

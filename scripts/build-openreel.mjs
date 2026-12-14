@@ -21,6 +21,9 @@ const overlays = [
   ["web/video-editor-ai.js", "apps/web/src/services/video-editor-ai.js"],
   ["scripts/openreel-tab-audio-ai-button.tsx", "apps/web/src/components/TabAudioAIButton.tsx"],
   ["scripts/openreel-tab-audio-collab.ts", "apps/web/src/services/tab-audio-collab.ts"],
+  ["web/video-agent.js", "apps/web/src/services/video-agent.js"],
+  ["scripts/openreel-tab-audio-agent.ts", "apps/web/src/services/tab-audio-agent.ts"],
+  ["scripts/openreel-tab-audio-agent-button.tsx", "apps/web/src/ConnectAgentButton.tsx"],
 ];
 const accountBridge = "web/account.js";
 const patch = join(import.meta.dirname, "openreel-tab-audio.patch");

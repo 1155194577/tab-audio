@@ -423,3 +423,46 @@
 +      .toEqual({ roomId: ROOM, key: "k", server: "https://remote.example" });
 +    expect(parseInviteLink(fragment)).toEqual({ roomId: ROOM, key: "k", server: "" });
 +  });
+--- a/apps/web/src/services/collab/collab-session.ts
++++ b/apps/web/src/services/collab/collab-session.ts
+@@ -1,5 +1,6 @@
+ import { CollabEngine, colorForId, type AppliedEvent, type ClientMessage, type CollabNotice, type PresenceState, type ServerMessage } from "@openreel/collab";
+ import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
++import { handleAgentRequest } from "../tab-audio-agent";
+ import { useProjectStore } from "../../stores/project-store";
+ import { useTimelineStore } from "../../stores/timeline-store";
+ import { useUIStore } from "../../stores/ui-store";
+@@ -154,7 +155,14 @@
+     };
+     socket.onmessage = (event) => {
+       try {
+-        void this.engine.handleMessage(JSON.parse(String(event.data)) as ServerMessage);
++        const msg = JSON.parse(String(event.data));
++        if (msg?.type === "agent-request") {
++          void handleAgentRequest(msg, (data) => {
++            if (socket.readyState === WebSocket.OPEN) socket.send(data);
++          });
++          return;
++        }
++        void this.engine.handleMessage(msg as ServerMessage);
+       } catch {
+         /* ignore a malformed frame */
+       }
+--- a/apps/web/src/components/editor/Toolbar.tsx
++++ b/apps/web/src/components/editor/Toolbar.tsx
+@@ -30,6 +30,7 @@
+ import { HistoryPanel } from "./inspector/HistoryPanel";
+ import { ProjectSwitcher } from "./ProjectSwitcher";
+ import { CollaboratorAvatars } from "./CollaboratorAvatars";
++import { ConnectAgentButton } from "../../ConnectAgentButton";
+ import { connectionOf, useCollabStore } from "../../services/collab/collab-store";
+ import { useSettingsStore } from "../../stores/settings-store";
+ import { toast } from "../../stores/notification-store";
+@@ -326,6 +327,7 @@
+         </div>
+         <ExportQueueButton className="workspace-queue h-7 w-7 text-fg-2" />
+         <CollaboratorAvatars compact />
++        <ConnectAgentButton />
+         <ShadcnButton variant="ghost" className="workspace-collab" data-testid="collab-button" data-connection={collabConnection} aria-label={t("Collaborate")} title={t("Edit this project with other people")} onClick={openCollabDialog}>
+           {collabConnection === "off" ? t("Collaborate") : collabConnection === "live" ? t("Live") : collabConnection === "offline" ? t("Offline") : t("Joining…")}
+         </ShadcnButton>

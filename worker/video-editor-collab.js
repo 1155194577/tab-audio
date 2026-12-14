@@ -1,5 +1,6 @@
 import { authenticate } from "./auth.js";
 import { ProjectRoom } from "./openreel-room.js";
+import { mediaSummary, projectSummary } from "../web/video-agent.js";
 
 export const collabPath = "/api/video-editor-collab/rooms";
 const socketPath = /^\/api\/video-editor-collab\/rooms\/(r_[a-f0-9]{32})\/(ticket|ws)$/;
@@ -15,6 +16,9 @@ const collaboratorId = (roomId, user) => sha256(`${roomId}:${user.sub}`);
 const json = (body, status) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error, status) => json({ error }, status);
 const post = (url, body) => new Request(url, { method: "POST", body: JSON.stringify(body) });
+const agentTimeout = 60_000;
+const maxAgentRequests = 4;
+const projectViews = { get_project_state: projectSummary, list_media: mediaSummary };
 
 export async function handleVideoCollab(request, env, url) {
   const creating = url.pathname === collabPath;
@@ -49,6 +53,7 @@ export async function handleVideoCollab(request, env, url) {
     if (!creating) return await room(roomId).fetch(post("https://room/ticket", { subject: await collaboratorId(roomId, user) }));
 
     const id = `r_${random(16)}`;
+    roomIds.set(room(id), id);
     const editorKey = random(24);
     const viewerKey = random(24);
     const result = await room(id).fetch(post("https://room/init", {
@@ -62,8 +67,12 @@ export async function handleVideoCollab(request, env, url) {
 }
 
 export class VideoEditorRoom extends ProjectRoom {
+  pending = new Map();
+  get roomId() { return this.state.id?.name ?? roomIds.get(this) ?? ""; }
+
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === "/agent" && request.method === "POST") return this.agent(request);
     if (path === "/ticket" && request.method === "POST") {
       if (!await this.state.storage.get("meta")) return fail("Room not found", 404);
       const { subject } = await request.json();
@@ -96,4 +105,54 @@ export class VideoEditorRoom extends ProjectRoom {
       status: 101, webSocket: upgrade.webSocket, headers: { "Sec-WebSocket-Protocol": protocol },
     });
   }
+
+  // MCP tool calls forward here; the open editor tab executes them on its timeline.
+  async agent(request) {
+    if (!this.core || !this.meta) await this.state.blockConcurrencyWhile(() => this.load());
+    if (!this.core || !this.meta) return fail("Room not found", 404);
+    const subject = request.headers.get("x-agent-subject");
+    if (!subject || await collaboratorId(this.roomId, { sub: subject }) !== this.meta.owner) {
+      return fail("This room belongs to another account.", 403);
+    }
+    const call = await request.json();
+    const editors = [...this.core.clients.values()].filter(client => client.connected && client.role === "editor");
+    if (!editors.length) {
+      const view = projectViews[call.tool];
+      const project = this.core.snapshot?.project;
+      if (!view || !project) {
+        return fail(call.readOnly ? "The room has no shared project yet. Open the editor tab." : "Open the editor tab in /video/editor to run edits.", 409);
+      }
+      return json({ ...view(project), seq: this.core.headSeq, connected: false, stale: true });
+    }
+    if (this.pending.size >= maxAgentRequests) return fail("Too many agent requests are waiting for the editor tab.", 429);
+    const id = crypto.randomUUID();
+    let resolve;
+    const answer = new Promise(done => { resolve = done; });
+    const timer = setTimeout(() => {
+      this.pending.delete(id);
+      resolve({ error: "The editor tab did not answer in time. Check that it is still open.", status: 504 });
+    }, agentTimeout);
+    this.pending.set(id, result => { clearTimeout(timer); resolve(result); });
+    try {
+      this.dispatch([{ to: "*", msg: { type: "agent-request", id, ...call } }]);
+      const { status, ...answerBody } = await answer;
+      return json(answerBody, status ?? 200);
+    } finally {
+      this.pending.delete(id);
+      clearTimeout(timer);
+    }
+  }
+
+  async onMessage(ws, message) {
+    const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+    let msg;
+    try { msg = JSON.parse(text); } catch { msg = null; }
+    if (msg?.type !== "agent-result") return super.onMessage(ws, message);
+    const pending = this.pending.get(msg.id);
+    if (!pending) return;
+    this.pending.delete(msg.id);
+    pending({ ...(msg.ok ? { result: msg.result } : { error: msg.error ?? "The editor rejected this step." }), ...(msg.status ? { status: msg.status } : {}) });
+  }
 }
+
+const roomIds = new WeakMap();
