@@ -21,7 +21,7 @@ async function authFetch(request) {
   return fetch(request);
 }
 
-function initialize() {
+export function initialize() {
   initialized ??= (async () => {
     const callback = new URL(window.location.href);
     const returning = callback.pathname === "/" && (callback.searchParams.has("code") || callback.searchParams.has("error"));

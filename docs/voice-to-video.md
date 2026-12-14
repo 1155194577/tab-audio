@@ -17,6 +17,8 @@ Use **Export** to download the edited video as MP4, **Backup** to keep an editab
 
 Tab Audio self-hosts a pinned build of [OpenReel Video](https://github.com/Augani/openreel-video) ([MIT license](/video/editor/LICENSE)). The draft is passed between pages in browser storage, not uploaded to another site.
 
+To edit by chatting, sign in at [Tab Audio](/app), then choose **AI assist → Connect with Tab Audio AI** in the video editor. No separate API key is needed. Ask for basic timeline changes such as trimming clips, adjusting volume, or editing text. Each model call uses one unit of the same monthly allowance as audio planning and Jev scoring; one chat request may make several calls. The assistant sends your prompt and relevant timeline text to Cloudflare Workers AI, not the original media or preview frames. The editor still asks for approval before destructive edits.
+
 ## Download an Open Slide workspace
 
 To keep working on an approved deck in [Open Slide](https://open-slide.dev/), select **Export Open Slide workspace** in the recording's review. Unzip the download, then run these commands from the extracted folder using Node.js 20.19+ (20.x) or 22.12+:
