@@ -41,13 +41,17 @@ function lines(ctx, text, width, limit) {
 }
 
 export function paintVideo(canvas, timeline, cues, t) {
-  const ctx = canvas.getContext("2d");
   const active = timeline.findIndex(({ start, end }) => start <= t && t < end);
   const previous = timeline.findLastIndex(({ start }) => start <= t);
   const current = active >= 0 ? active : previous < 0 ? 0 : previous === timeline.length - 1 ||
     timeline[previous + 1].start - timeline[previous].end < 0.8 ? previous : -1;
   const slide = timeline[current];
   const cue = cues.find(({ start, end }) => start <= t && t < end);
+  paintVideoSlide(canvas, slide, current, timeline.length, cue);
+}
+
+export function paintVideoSlide(canvas, slide, index, total, cue) {
+  const ctx = canvas.getContext("2d");
   const background = ctx.createLinearGradient(0, 0, videoWidth, videoHeight);
   background.addColorStop(0, "#101c31");
   background.addColorStop(1, "#273352");
@@ -56,20 +60,41 @@ export function paintVideo(canvas, timeline, cues, t) {
   ctx.textBaseline = "top";
   ctx.fillStyle = "#91e0c5";
   ctx.font = `700 20px ${font}`;
-  ctx.fillText(slide ? `AUDIO TO VIDEO     ·     ${String(current + 1).padStart(2, "0")} / ${timeline.length}` : "AUDIO TO VIDEO", 77, 54);
+  ctx.fillText(slide ? `AUDIO TO VIDEO     ·     ${String(index + 1).padStart(2, "0")} / ${total}` : "AUDIO TO VIDEO", 77, 54);
   if (slide) {
-    ctx.font = `700 48px ${font}`;
     ctx.fillStyle = "#fff";
-    const heading = lines(ctx, slide.title, 1110, 2);
-    heading.forEach((line, i) => ctx.fillText(line, 76, 95 + i * 54));
-    ctx.font = `400 ${slide.bullets.length >= 4 ? 22 : 27}px ${font}`;
-    ctx.fillStyle = "#dde8f7";
-    let top = 114 + heading.length * 54;
-    for (const bullet of slide.bullets) {
-      const text = lines(ctx, bullet, 1060, 2);
-      ctx.fillText("•", 79, top);
-      for (const line of text) { ctx.fillText(line, 111, top); top += slide.bullets.length >= 4 ? 25 : 31; }
-      top += slide.bullets.length >= 4 ? 9 : 12;
+    const quote = slide.layout === "quote";
+    if (quote || slide.layout === "title") {
+      ctx.font = `${quote ? "italic 500 62" : "700 72"}px ${font}`;
+      const heading = lines(ctx, quote ? `“${slide.title}”` : slide.title, 1070, 4);
+      ctx.textAlign = "center";
+      heading.forEach((line, i) => ctx.fillText(line, videoWidth / 2, 325 + (i - heading.length / 2) * 78));
+      ctx.textAlign = "left";
+    } else {
+      ctx.font = `700 48px ${font}`;
+      const heading = lines(ctx, slide.title, 1110, 2);
+      heading.forEach((line, i) => ctx.fillText(line, 76, 95 + i * 54));
+      const compact = slide.bullets.length >= 4 || slide.layout === "columns";
+      ctx.font = `400 ${compact ? 22 : 27}px ${font}`;
+      ctx.fillStyle = "#dde8f7";
+      const top = 114 + heading.length * 54;
+      function paintBullets(bullets, x, width) {
+        let y = top;
+        for (const bullet of bullets) {
+          if (!bullet.trim()) continue;
+          ctx.fillText("•", x, y);
+          for (const line of lines(ctx, bullet, width, 2)) {
+            ctx.fillText(line, x + 32, y);
+            y += compact ? 25 : 31;
+          }
+          y += compact ? 9 : 12;
+        }
+      }
+      if (slide.layout === "columns") {
+        const split = Math.ceil(slide.bullets.length / 2);
+        paintBullets(slide.bullets.slice(0, split), 79, 490);
+        paintBullets(slide.bullets.slice(split), 657, 490);
+      } else paintBullets(slide.bullets, 79, 1060);
     }
   }
   if (cue) {
@@ -106,15 +131,26 @@ export async function videoPptx(slides) {
   const pptx = new pptxgen();
   pptx.layout = "LAYOUT_WIDE";
   pptx.title = slides[0]?.title ?? "Audio to Video";
-  for (const { title, bullets, notes } of slides) {
+  for (const { title, bullets, notes, layout } of slides) {
     const slide = pptx.addSlide();
     slide.background = { color: "192740" };
     const fontFace = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(title + bullets.join("")) ? "Yu Gothic" :
       /\p{Script=Han}/u.test(title + bullets.join("")) ? "Microsoft JhengHei" : "Aptos";
-    slide.addText(title, { x: 0.8, y: 0.75, w: 11.7, h: 1.35, fontFace, fontSize: 34, bold: true,
+    const quote = layout === "quote";
+    const centered = quote || layout === "title";
+    slide.addText(quote ? `“${title}”` : title, { x: 0.8, y: centered ? 1.2 : 0.75, w: 11.7, h: centered ? 4.8 : 1.35,
+      fontFace, fontSize: centered ? 47 : 34, bold: !quote, italic: quote, align: centered ? "center" : "left",
       color: "FFFFFF", margin: 0, valign: "mid", breakLine: false, fit: "shrink" });
-    bullets.forEach((bullet, index) => slide.addText(bullet, { x: 0.9, y: 2.22 + index * 0.92, w: 11.5, h: 0.83,
-      fontFace, fontSize: 23, color: "DDE8F7", bullet: true, valign: "mid", fit: "shrink" }));
+    if (!centered) {
+      const columns = layout === "columns";
+      const split = Math.ceil(bullets.length / 2);
+      bullets.forEach((bullet, index) => {
+        const right = columns && index >= split;
+        slide.addText(bullet, { x: right ? 6.85 : 0.9, y: 2.22 + (right ? index - split : index) * 0.92,
+          w: columns ? 5.55 : 11.5, h: 0.83, fontFace, fontSize: columns ? 20 : 23,
+          color: "DDE8F7", bullet: true, valign: "mid", fit: "shrink" });
+      });
+    }
     slide.addNotes(notes);
   }
   return new Uint8Array(await pptx.write({ outputType: "arraybuffer", compression: true }));

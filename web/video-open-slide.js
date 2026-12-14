@@ -13,13 +13,14 @@ const workspace = {
 function pageModule(pageCount) {
   const indexes = Array.from({ length: pageCount }, (_, i) => i);
   const pages = indexes.map(i => `function Page${i + 1}() {
-  const { title, bullets } = deck.pages[${i}];
+  const { title, bullets, layout = "bullets" } = deck.pages[${i}];
   const { current, total } = useSlidePageNumber();
   const dense = title.length > 72 || bullets.join("").length > 380;
-  return <section className={dense ? "tab-audio-slide tab-audio-slide-dense" : "tab-audio-slide"}>
+  const showBullets = layout !== "title" && layout !== "quote";
+  return <section className={["tab-audio-slide", "tab-audio-slide-" + layout, dense && "tab-audio-slide-dense"].filter(Boolean).join(" ")}>
     <p className="tab-audio-slide-number">Tab Audio · {current} / {total}</p>
-    <h1>{title}</h1>
-    {bullets.length > 0 && <ul>{bullets.map((bullet, i) => <li key={i}>{bullet}</li>)}</ul>}
+    <h1>{layout === "quote" ? "“" + title + "”" : title}</h1>
+    {showBullets && bullets.length > 0 && <ul>{bullets.map((bullet, i) => <li key={i}>{bullet}</li>)}</ul>}
   </section>;
 }
 `).join("\n");
@@ -82,12 +83,16 @@ const pageStyles = `.tab-audio-slide {
 .tab-audio-slide-dense h1 {
   font-size: 56px;
 }
+.tab-audio-slide-columns ul { columns: 2; column-gap: 90px; }
+.tab-audio-slide-columns li { break-inside: avoid; }
+.tab-audio-slide-title h1, .tab-audio-slide-quote h1 { margin-top: 220px; text-align: center; }
+.tab-audio-slide-quote h1 { font-style: italic; font-weight: 500; }
 `;
 
 export function videoOpenSlide({ current, words }, duration) {
-  const pages = videoTimeline(current.slides, words, duration).map(({ title, bullets, notes, start, end }) => {
+  const pages = videoTimeline(current.slides, words, duration).map(({ title, bullets, notes, layout, start, end }) => {
     const budget = words.length && end > start ? `Suggested time: ${Math.max(0.1, end - start).toFixed(1)} s` : "";
-    return { title, bullets, notes: [budget, notes].filter(Boolean).join("\n\n") };
+    return { title, bullets, notes: [budget, notes].filter(Boolean).join("\n\n"), ...(layout === undefined ? {} : { layout }) };
   });
   const files = {
     "package.json": JSON.stringify(workspace, null, 2),

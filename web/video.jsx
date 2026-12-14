@@ -12,6 +12,8 @@ import { editorTheme, linearity } from "./theme.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 import { videoOpenSlide } from "./video-open-slide.js";
+import { VideoSlideEditor } from "./video-slide-editor.jsx";
+import { normalizeVideoBullets } from "./video-slides.js";
 
 const theme = editorTheme("light");
 const stage = { waiting: "Not uploaded", rejected: "Upload rejected", queued: "Queued", processing: "Transcribing", failed: "ASR failed", ready: "Drafting slides" };
@@ -19,7 +21,6 @@ const editLog = createEditLog("video");
 const recordingFlow = (id, index) => `${id}:${index}`;
 const rowPath = (id, index, part) => `/${id}/${index}/${part}`;
 const stem = name => name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}_. -]/gu, "_").replace(/^[. ]+|[. ]+$/g, "").slice(0, 105) || "recording";
-const stamp = time => `${Number(time).toFixed(2)} s`;
 
 function download(data, name) {
   const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data]));
@@ -116,19 +117,18 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
     finally { setBusy(false); }
   }
   const numeric = value => value === "" ? "" : Number(value);
-  const wordLabel = id => {
-    const word = state.words[id - 1];
-    return word ? `${word.text} · ${stamp(word.start)}` : "";
-  };
   function changeSlide(i, update) {
     editLog.draft(`slide:${i}:${Object.keys(update)[0]}`, "edit", flow, { index: i, update, version: state.current.id });
     changeSlides(previous => previous.map((value, j) => j === i ? { ...value, ...update } : value));
+  }
+  function replaceSlides(next, action) {
+    editLog.record("edit", flow, { action, slides: next, version: state.current.id });
+    changeSlides(next);
   }
   function changeCue(i, update) {
     editLog.draft(`cue:${i}:${Object.keys(update)[0]}`, "edit", flow, { index: i, update, version: state.current.id });
     changeCues(previous => previous.map((value, j) => j === i ? { ...value, ...update } : value));
   }
-  const timeline = videoTimeline(slides, state.words, file.duration);
   return <Stack gap={2} minWidth={0}>
     <Card><CardContent><Stack gap={1.5}>
       <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
@@ -151,27 +151,12 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
     <Card><CardContent><Stack gap={2}>
       <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
         <Typography component="h2" variant="h2" sx={{ mr: "auto" }}>Review and edit</Typography>
-        <Button variant={tab === "slides" ? "contained" : "outlined"} onClick={() => setTab("slides")}>Slides ({slides.length})</Button>
+        <Button variant={tab === "slides" ? "contained" : "outlined"} onClick={() => setTab("slides")}>Edit slides</Button>
         <Button variant={tab === "subtitles" ? "contained" : "outlined"} onClick={() => setTab("subtitles")}>Subtitles ({cues.length})</Button>
       </Stack>
       {error && <Alert severity="error">{error}</Alert>}
-      {tab === "slides" ? <>
-        <Typography variant="body2" color="text.secondary">Adjust the inclusive starting and ending word IDs to retime slides. Save changes before approving.</Typography>
-        {slides.map((slide, i) => <Stack key={i} component="section" gap={1.25} sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 2 }}>
-          <Typography component="h3" variant="h3">Slide {i + 1} · {stamp(timeline[i].start)} – {stamp(timeline[i].end)}</Typography>
-          <TextField label="Slide title" value={slide.title} disabled={disabled} onChange={event => changeSlide(i, { title: event.target.value })} />
-          <Stack direction={{ xs: "column", sm: "row" }} gap={1.25}>
-            <TextField label="First word ID" type="number" value={slide.firstWord} helperText={wordLabel(slide.firstWord)} fullWidth
-              disabled={disabled || !state.words.length} onChange={event => changeSlide(i, { firstWord: numeric(event.target.value) })} />
-            <TextField label="Last word ID" type="number" value={slide.lastWord} helperText={wordLabel(slide.lastWord)} fullWidth
-              disabled={disabled || !state.words.length} onChange={event => changeSlide(i, { lastWord: numeric(event.target.value) })} />
-          </Stack>
-          <TextField label="Bullets (one per line)" multiline minRows={2} value={slide.bullets.join("\n")} disabled={disabled}
-            onChange={event => changeSlide(i, { bullets: event.target.value.split("\n") })} />
-          <TextField label="Speaker notes" multiline minRows={2} value={slide.notes} disabled={disabled}
-            onChange={event => changeSlide(i, { notes: event.target.value })} />
-        </Stack>)}
-      </> : <>
+      {tab === "slides" ? <VideoSlideEditor slides={slides} words={state.words} duration={file.duration}
+        disabled={disabled} changeSlide={changeSlide} replaceSlides={replaceSlides} /> : <>
         <Typography variant="body2" color="text.secondary">Use up to two lines of 42 characters per cue. Times are in seconds from the original recording.</Typography>
         {!cues.length && <Typography>No subtitle cues were generated.</Typography>}
         {cues.map((cue, i) => <Stack key={i} direction={{ xs: "column", sm: "row" }} gap={1.25} alignItems={{ sm: "flex-start" }}>
@@ -185,7 +170,7 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
       </>}
       <Stack direction="row" gap={1}>
         <Button variant="contained" disabled={disabled || !dirty} onClick={() => act("edit", {
-          slides: slides.map(slide => ({ ...slide, bullets: slide.bullets.map(bullet => bullet.trim()).filter(Boolean) })), cues,
+          slides: slides.map(slide => ({ ...slide, bullets: normalizeVideoBullets(slide.bullets) })), cues,
         })}>Save changes</Button>
         <Button disabled={disabled || !dirty} onClick={discard}>Discard changes</Button>
       </Stack>
