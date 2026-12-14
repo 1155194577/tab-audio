@@ -549,10 +549,9 @@
          </ShadcnButton>
 --- a/apps/web/src/hooks/useKeyboardShortcuts.ts
 +++ b/apps/web/src/hooks/useKeyboardShortcuts.ts
-@@ -94,3 +94,4 @@
-   nudgeSelectedEditSide,
- } from "../services/split-edit-commands";
- import { translateNow } from "@openreel/i18n/translate";
+@@ -96 +96,2 @@
+-import { translateNow } from "@openreel/i18n/translate";
++import { translateNow } from "@openreel/i18n/translate";
 +import { referSelectedTrackToAgent } from "../services/tab-audio-agent-ui";
 @@ -531,7 +532,7 @@
        ["file.saveAs", () => runSave(true)],
@@ -573,11 +572,9 @@
  import { useProjectStore } from "../../../stores/project-store";
  import { useSettingsStore } from "../../../stores/settings-store";
  import { ChatMessage } from "./ChatMessage";
-@@ -164,4 +165,10 @@
-   useEffect(() => {
-     setProjectContext(projectId);
-     setDraft(""); setKeptTurn(null);
-   }, [projectId, setProjectContext]);
+@@ -167 +168,7 @@
+-  }, [projectId, setProjectContext]);
++  }, [projectId, setProjectContext]);
 +  const agentDraft = useAgentReference((s) => s.draft);
 +  useEffect(() => {
 +    if (!agentDraft) return;
@@ -586,12 +583,10 @@
 +  }, [agentDraft]);
 --- a/apps/web/src/components/editor/chat/ChatPanel.test.tsx
 +++ b/apps/web/src/components/editor/chat/ChatPanel.test.tsx
-@@ -7,4 +7,5 @@
- import { useChatStore } from "../../../stores/chat-store";
- import { useAIConnectionStore } from "../../../stores/ai-connection-store";
- import { createEmptyProject } from "../../../stores/project/project-helpers";
+@@ -9 +9,2 @@
+-import { createEmptyProject } from "../../../stores/project/project-helpers";
++import { createEmptyProject } from "../../../stores/project/project-helpers";
 +import { referSelectedTrackToAgent } from "../../../services/tab-audio-agent-ui";
- import { CHAT_STARTER_PROMPTS } from "../../onboarding/ai/starter-prompts";
 @@ -43,3 +44,17 @@
  describe("ChatPanel empty state", () => {
 +  it("keeps a selected track reference when chat first opens", () => {
