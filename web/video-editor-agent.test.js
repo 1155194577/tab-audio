@@ -135,6 +135,7 @@ test("agent RPC checks room ownership, forwards to the editor tab and falls back
   while (!socket.sent.some(message => message.type === "agent-request")) await new Promise(resolve => setTimeout(resolve, 0));
   const request = socket.sent.find(message => message.type === "agent-request");
   assert.equal(request.tool, "get_project_state");
+  assert.ok(request.deadline > Date.now());
   assert.equal(invitedEditor.sent.some(message => message.type === "agent-request"), false);
   assert.equal(viewer.sent.some(message => message.type === "agent-request"), false);
   await room.onMessage(viewer, JSON.stringify({ type: "agent-result", id: request.id, ok: true, result: {} }));

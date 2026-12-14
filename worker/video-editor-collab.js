@@ -127,6 +127,7 @@ export class VideoEditorRoom extends ProjectRoom {
     }
     if (this.pending.size >= maxAgentRequests) return fail("Too many agent requests are waiting for the editor tab.", 429);
     const id = crypto.randomUUID();
+    const deadline = Date.now() + agentTimeout;
     let resolve;
     const answer = new Promise(done => { resolve = done; });
     const timer = setTimeout(() => {
@@ -135,7 +136,7 @@ export class VideoEditorRoom extends ProjectRoom {
     }, agentTimeout);
     this.pending.set(id, { editor, reply: result => { clearTimeout(timer); resolve(result); } });
     try {
-      this.safeSend(editor, JSON.stringify({ type: "agent-request", id, ...call }));
+      this.safeSend(editor, JSON.stringify({ type: "agent-request", id, ...call, deadline }));
       const { status, ...answerBody } = await answer;
       return json(answerBody, status ?? 200);
     } finally {
@@ -152,6 +153,6 @@ export class VideoEditorRoom extends ProjectRoom {
     const pending = this.pending.get(msg.id);
     if (!pending || pending.editor !== ws || ws.deserializeAttachment()?.role !== "editor") return;
     this.pending.delete(msg.id);
-    pending.reply({ ...(msg.ok ? { result: msg.result } : { error: msg.error ?? "The editor rejected this step." }), ...(msg.status ? { status: msg.status } : {}) });
+    pending.reply(msg.ok ? { result: msg.result } : { error: msg.error ?? "The editor rejected this step.", status: 422 });
   }
 }

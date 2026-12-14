@@ -9,6 +9,7 @@ import { mediaSummary, projectSummary } from "./video-agent.js";
 export interface AgentRequest {
   id: string;
   tool: string;
+  deadline: number;
   calls?: Array<{ name: string; args: Record<string, unknown> }>;
   label?: string;
   clipId?: string;
@@ -20,23 +21,31 @@ const destructive = new Map([["remove_clip", "a clip"], ["remove_text_clip", "a 
 
 // shortcut: a plain DOM toast bar instead of notification actions, because the
 // notification store has no action buttons; replace it if toasts gain actions.
-function confirmDelete(what: string): Promise<boolean> {
+function confirmDelete(what: string, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     const bar = document.createElement("div");
     bar.setAttribute("role", "alertdialog");
     bar.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:9999;display:flex;gap:12px;align-items:center;padding:12px 16px;border-radius:8px;background:#111;color:#fff;font:13px system-ui;box-shadow:0 4px 16px rgba(0,0,0,.3)";
     const label = document.createElement("span");
     label.textContent = `The agent wants to delete ${what}. Allow this?`;
+    const abort = () => finish(false);
+    const finish = (value: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      bar.remove();
+      resolve(value);
+    };
     const button = (text: string, value: boolean) => {
       const element = document.createElement("button");
       element.textContent = text;
       element.style.cssText = "padding:4px 10px;border-radius:6px;border:1px solid #555;background:transparent;color:inherit;cursor:pointer";
-      element.onclick = () => { clearTimeout(timer); bar.remove(); resolve(value); };
+      element.onclick = () => finish(value);
       return element;
     };
     bar.append(label, button("Delete", true), button("Keep", false));
     document.body.append(bar);
-    const timer = setTimeout(() => { bar.remove(); resolve(false); }, 30_000);
+    const timer = setTimeout(() => finish(false), 30_000);
+    signal.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -75,20 +84,29 @@ async function transcribe(clipId: string) {
   return body;
 }
 
-async function runTools(calls: NonNullable<AgentRequest["calls"]>, label: string) {
-  const session = new EditingSession();
+async function runTools(calls: NonNullable<AgentRequest["calls"]>, label: string, deadline: number) {
+  const checkDeadline = () => {
+    if (!Number.isFinite(deadline) || Date.now() >= deadline) throw new Error("The agent request expired; no edits were applied.");
+  };
+  checkDeadline();
+  const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+  const session = new EditingSession(signal);
   const handle = session.beginTransaction();
   const results = [];
   try {
     for (const call of calls) {
-      if (destructive.has(call.name) && !(await confirmDelete(destructive.get(call.name)!))) {
+      checkDeadline();
+      const target = destructive.get(call.name);
+      const allowed = !target || await confirmDelete(target, signal);
+      checkDeadline();
+      if (!allowed) {
         results.push({ name: call.name, ok: false, error: "The user did not allow this delete." });
         continue;
       }
       const result = await executeEditingTool(call.name, call.args, session);
       results.push({ name: call.name, ...result });
     }
-    // One commit = one undo entry for the whole agent step.
+    checkDeadline();
     await session.commitTransaction(handle, `Agent: ${label}`, { preserveMedia: true });
     return { results };
   } catch (error) {
@@ -120,7 +138,7 @@ async function run(msg: AgentRequest) {
       return { opened: true };
     }
     case "run_tools":
-      return runTools(msg.calls ?? [], msg.label ?? "edit");
+      return runTools(msg.calls ?? [], msg.label ?? "edit", msg.deadline);
     default:
       throw new Error("Unknown agent tool.");
   }
