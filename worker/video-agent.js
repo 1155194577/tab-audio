@@ -13,7 +13,7 @@ const track = string("Optional target trackId for a move.", 128);
 
 const editTimeline = object({
   operations: { type: "array", minItems: 1, maxItems: 20, items: object({
-    action: enumType(["split", "trim", "move", "delete", "volume", "fade"], "What to do to one clip."),
+    action: enumType(["split", "trim", "move", "delete", "volume", "fade", "cut_words"], "What to do to one clip."),
     clipId: clip,
     time: number(0, 86_400, "For split: absolute timeline seconds inside the clip."),
     inPoint: number(0, 86_400, "For trim: new source in-point."),
@@ -23,6 +23,10 @@ const editTimeline = object({
     volume: number(0, 4, "For volume: 1 is unchanged, 0 is silent."),
     fadeIn: number(0, 600, "For fade: seconds."),
     fadeOut: number(0, 600, "For fade: seconds."),
+    ranges: { type: "array", minItems: 1, maxItems: 20, description: "For cut_words: word ranges from transcribe_clip, in clip-segment seconds. Later clips on the track ripple left.", items: object({
+      start: number(0, 86_400, "Range start, usually a word start."),
+      end: number(0, 86_400, "Range end, usually the next word's start."),
+    }, ["start", "end"]) },
   }, ["action", "clipId"]) },
 }, ["operations"]);
 
@@ -44,9 +48,9 @@ const editText = object({
 export const videoTools = [
   { name: "get_project_state", description: "Read the open project: tracks, clips with stable IDs, captions (subtitles), captionClips (generated or imported caption tracks), text/slides and the playhead. Call this before editing. When no editor tab is open it returns the last shared snapshot, marked stale.", inputSchema: object({}), readOnly: true },
   { name: "list_media", description: "List media in the library with stable mediaIds, type, duration and whether the file is available in the tab.", inputSchema: object({}), readOnly: true },
-  { name: "edit_timeline", description: "Apply up to 20 timeline operations in one agent step: split, trim, move, delete, volume or fade on a clipId. Each call is one undoable step; deletes wait for the user to confirm in the tab.", inputSchema: editTimeline, readOnly: false },
+  { name: "edit_timeline", description: "Apply up to 20 timeline operations in one agent step: split, trim, move, delete, volume, fade or cut_words on a clipId. cut_words removes word ranges from one forward 1x clip (use transcribe_clip timings) and ripples later clips on that track left. Each call is one undoable step; deletes wait for the user to confirm in the tab.", inputSchema: editTimeline, readOnly: false },
   { name: "edit_text_or_slide", description: "Create, update, retime or delete overlays, slide wording and captions. Use the clipId or subtitleId returned by get_project_state for existing elements. Use kind=caption to create a caption.", inputSchema: editText, readOnly: false },
-  { name: "transcribe_clip", description: "Transcribe one clip's audio with the Tab Audio speech model. Returns the text and word timings. Charges one credit.", inputSchema: object({ clipId: clip }), readOnly: false },
+  { name: "transcribe_clip", description: "Transcribe one clip's audio with the Tab Audio speech model. Returns the text and word timings relative to the clip's in-point, ready for cut_words ranges. Charges one credit.", inputSchema: object({ clipId: clip }), readOnly: false },
   { name: "capture_frame", description: "Render one JPEG frame of the timeline at a timestamp so a vision model can see the video. Returns text stats plus an image content block.", inputSchema: object({
     time: number(0, 86_400, "Timeline seconds."), maxSize: integer(128, 1920, "Longest edge in pixels; default 768."),
   }, ["time"]), readOnly: true },

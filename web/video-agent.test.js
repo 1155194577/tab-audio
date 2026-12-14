@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { videoMcpTools, videoTools, isVideoTool, runVideoTool, videoToolInput } from "../worker/video-agent.js";
 import { collaboratorId } from "../worker/video-editor-collab.js";
-import { mediaSummary, projectSummary, textCalls, timelineCalls, trackReference } from "./video-agent.js";
+import { mediaSummary, mergeWordRanges, projectSummary, textCalls, timelineCalls, trackReference } from "./video-agent.js";
 
 test("the focused surface stays small and declares read-only tools", () => {
   assert.deepEqual(videoTools.map(tool => tool.name), [
@@ -41,6 +41,12 @@ test("focused operations map to real editor tools and reject malformed input ear
   assert.deepEqual(timelineCalls({ action: "fade", clipId: "c1", fadeIn: 1 }), [{ tool: "set_clip_fade", args: { clipId: "c1", fadeIn: 1, fadeOut: 0 }, destructive: false }]);
   assert.throws(() => timelineCalls({ action: "split", clipId: "c1" }), /split needs time/);
   assert.throws(() => timelineCalls({ action: "explode", clipId: "c1" }), /action must be/);
+  assert.deepEqual(timelineCalls({ action: "cut_words", clipId: "c1", ranges: [{ start: 3, end: 4 }, { start: 1, end: 2 }, { start: 1.9, end: 2.2 }] }),
+    [{ tool: "cut_words", args: { clipId: "c1", ranges: [{ start: 1, end: 2.2 }, { start: 3, end: 4 }] }, destructive: true }]);
+  assert.deepEqual(mergeWordRanges([{ start: 2, end: 3 }, { start: 0, end: 1 }, { start: 1.0005, end: 1.5 }]), [{ start: 0, end: 1.5 }, { start: 2, end: 3 }]);
+  assert.throws(() => timelineCalls({ action: "cut_words", clipId: "c1", ranges: [{ start: 1, end: 1 }] }), /end greater than start/);
+  assert.throws(() => timelineCalls({ action: "cut_words", clipId: "c1", ranges: [{ start: 1, end: Infinity }] }), /end greater than start/);
+  assert.throws(() => timelineCalls({ action: "cut_words", clipId: "c1" }), /needs ranges/);
   assert.throws(() => textCalls({ action: "update", clipId: "t1" }), /update needs text/);
 
   const input = videoToolInput("edit_timeline", { operations: [{ action: "trim", clipId: "c1", outPoint: 3 }] });

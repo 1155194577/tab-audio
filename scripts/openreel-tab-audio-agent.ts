@@ -19,6 +19,55 @@ export interface AgentRequest {
 
 const destructive = new Map([["remove_clip", "a clip"], ["remove_text_clip", "a text overlay"], ["remove_subtitle", "a caption"]]);
 
+const epsilon = 1e-3;
+
+// cut_words: split around each word range (last range first so earlier times stay
+// valid), remove the middle, then ripple later clips on the same track left.
+export async function cutWords(session: EditingSession, args: { clipId: string; ranges: Array<{ start: number; end: number }> }, signal: AbortSignal) {
+  const sourceTrack = session.getProject().timeline.tracks.find((track) => track.clips.some((clip) => clip.id === args.clipId));
+  const source = sourceTrack?.clips.find((clip) => clip.id === args.clipId);
+  if (!source || !sourceTrack) throw new Error("Unknown clipId. Read get_project_state for stable IDs.");
+  if ((source.speed ?? 1) !== 1 || source.reversed || source.speedKeyframes?.length || source.freezeFrames?.length) {
+    throw new Error("Word cuts need a forward clip at normal speed.");
+  }
+  const trackId = sourceTrack.id;
+  const origin = source.startTime;
+  const ranges = [...args.ranges].sort((a, b) => b.start - a.start);
+  const removed: Array<{ start: number; end: number }> = [];
+  const run = async (name: string, callArgs: Record<string, unknown>) => {
+    const result = await executeEditingTool(name, callArgs, session);
+    if (!result.ok) throw new Error(result.error?.message ?? `${name} failed.`);
+    return result;
+  };
+  const clipEnd = source.startTime + source.duration;
+  for (const range of ranges) {
+    signal.throwIfAborted();
+    const cutStart = origin + range.start;
+    const cutEnd = origin + range.end;
+    if (cutStart <= origin || cutEnd >= clipEnd) throw new Error("Each range must lie strictly inside the clip.");
+    const first = await run("split_clip", { clipId: args.clipId, time: cutStart });
+    const rightId = (first.data as { clipIds: string[] }).clipIds[1];
+    const second = await run("split_clip", { clipId: rightId, time: cutEnd });
+    const middleId = (second.data as { clipIds: string[] }).clipIds[0];
+    await run("remove_clip", { clipId: middleId });
+    const length = cutEnd - cutStart;
+    const track = session.getProject().timeline.tracks.find((item) => item.id === trackId);
+    const moves = (track?.clips.filter((clip) => clip.startTime >= cutEnd - epsilon) ?? [])
+      .map((later) => ({ clipId: later.id, startTime: later.startTime - length }));
+    if (moves.length) {
+      const moved = await session.applyAction({
+        type: "clip/moveBatch",
+        id: crypto.randomUUID(),
+        timestamp: Date.now(),
+        params: { moves },
+      });
+      if (!moved.success) throw new Error(moved.error?.message ?? "clip/moveBatch failed.");
+    }
+    removed.push(range);
+  }
+  return { removed: removed.reverse(), rippled: true };
+}
+
 // shortcut: a plain DOM toast bar instead of notification actions, because the
 // notification store has no action buttons; replace it if toasts gain actions.
 function confirmDelete(what: string, signal: AbortSignal): Promise<boolean> {
@@ -96,6 +145,16 @@ async function runTools(calls: NonNullable<AgentRequest["calls"]>, label: string
   try {
     for (const call of calls) {
       checkDeadline();
+      if (call.name === "cut_words") {
+        const ranges = (call.args.ranges as Array<{ start: number; end: number }>) ?? [];
+        const seconds = ranges.reduce((sum, range) => sum + range.end - range.start, 0).toFixed(1);
+        const allowed = await confirmDelete(`words in ${ranges.length} range${ranges.length === 1 ? "" : "s"} (${seconds} s of audio)`, signal);
+        checkDeadline();
+        results.push(allowed
+          ? { name: call.name, ok: true, data: await cutWords(session, call.args as { clipId: string; ranges: Array<{ start: number; end: number }> }, signal) }
+          : { name: call.name, ok: false, error: "The user did not allow this delete." });
+        continue;
+      }
       const target = destructive.get(call.name);
       const allowed = !target || await confirmDelete(target, signal);
       checkDeadline();
