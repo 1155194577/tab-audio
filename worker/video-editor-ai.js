@@ -3,9 +3,12 @@ import { withoutMediaMentionContext } from "../web/video-editor-mentions.js";
 import { insertEditLogEvent } from "./edit-log.js";
 
 const workersAIModel = { id: "@cf/openai/gpt-oss-120b", contextTokens: 128_000 };
+const nimResponseTokens = 8192;
 const nimModels = [
-  { id: "thinkingmachines/inkling-2-mini", contextTokens: 1_048_576 },
-  { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", contextTokens: 262_144 },
+  { id: "thinkingmachines/inkling-2-mini", contextTokens: 1_048_576,
+    completionOptions: { max_tokens: nimResponseTokens, reasoning_effort: "low" } },
+  { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", contextTokens: 262_144,
+    completionOptions: { max_tokens: nimResponseTokens, chat_template_kwargs: { enable_thinking: false } } },
 ];
 const nimEndpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
 const vaayaModel = { id: "vaaya/free", contextTokens: 24_000 };
@@ -123,6 +126,8 @@ class OpenAIRequestError extends Error {
   }
 }
 
+class InvalidEditorReplyError extends Error {}
+
 function openAIFailureDetail(error) {
   if (error instanceof SyntaxError) return "invalid JSON response";
   const detail = `${error?.cause?.code ?? error?.code ?? ""} ${error?.message ?? ""}`;
@@ -134,7 +139,7 @@ function openAIFailureDetail(error) {
   return "network or response error";
 }
 
-function openAIBackend({ id, contextTokens }, { provider, label, endpoint, apiKey }, fetcher) {
+function openAIBackend({ id, contextTokens, completionOptions }, { provider, label, endpoint, apiKey }, fetcher) {
   return {
     provider, model: id, contextTokens,
     async run({ tools, ...input }) {
@@ -144,7 +149,7 @@ function openAIBackend({ id, contextTokens }, { provider, label, endpoint, apiKe
           method: "POST",
           headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
           redirect: "manual", signal,
-          body: JSON.stringify({ ...input, model: id, ...(tools?.length ? {
+          body: JSON.stringify({ ...input, ...completionOptions, model: id, ...(tools?.length ? {
             tools: tools.map(fn => ({ type: "function", function: fn })),
           } : {}) }),
         });
@@ -188,7 +193,8 @@ export async function completeEditorTurn(backends, input, onAttempt = () => {}) 
     onAttempt(backend);
     try { return normalizeEditorReply(await backend.run(input), input); }
     catch (error) {
-      const retryable = error instanceof OpenAIRequestError && error.retryable;
+      const retryable = error instanceof InvalidEditorReplyError ||
+        (error instanceof OpenAIRequestError && error.retryable);
       if (!retryable || index + 1 === backends.length) throw error;
     }
   }
@@ -197,12 +203,14 @@ export async function completeEditorTurn(backends, input, onAttempt = () => {}) 
 
 function normalizeEditorReply(result, input) {
   const choice = result?.choices?.[0];
-  const content = choice?.message?.content ?? result?.response;
+  const rawContent = choice?.message?.content ?? result?.response;
+  const content = typeof rawContent === "string" && rawContent.trim() ? rawContent : null;
   const calls = choice?.message?.tool_calls ?? result?.tool_calls;
-  if (typeof content !== "string" && !calls?.length) throw new Error("Missing assistant message");
+  if (calls != null && !Array.isArray(calls)) throw new InvalidEditorReplyError("Invalid tool call");
+  if (!content && !calls?.length) throw new InvalidEditorReplyError("Missing assistant message");
   const toolCalls = (calls ?? []).map((call, index) => {
-    const fn = call.function ?? call;
-    if (typeof fn.name !== "string" || !toolName.test(fn.name)) throw new Error("Invalid tool call");
+    const fn = call?.function ?? call;
+    if (typeof fn?.name !== "string" || !toolName.test(fn.name)) throw new InvalidEditorReplyError("Invalid tool call");
     return {
       id: call.id || `call_${index}_${crypto.randomUUID()}`,
       type: "function",
@@ -214,7 +222,7 @@ function normalizeEditorReply(result, input) {
   });
   return {
     choices: [{
-      message: { role: "assistant", content: content || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
+      message: { role: "assistant", content, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
       finish_reason: toolCalls.length ? "tool_calls" : choice?.finish_reason ?? "stop",
     }],
     usage: result.usage,
