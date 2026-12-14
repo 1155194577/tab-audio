@@ -8,6 +8,8 @@ const nimModels = [
   { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", contextTokens: 262_144 },
 ];
 const nimEndpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
+const vaayaModel = { id: "vaaya/free", contextTokens: 24_000 };
+const vaayaEndpoint = "https://vaaya.ai/api/llm/v1/chat/completions";
 export const editorAISystem = `You are the Tab Audio video editor assistant. Help with the user's latest request.
 - Reply normally to greetings. If the request is unclear or lacks a specific goal, ask a brief clarifying question. Do not call tools in either case.
 - For a concrete edit, inspect the relevant timeline first if it can resolve the target. Ask only if the target is still ambiguous. Use list_tracks for trackId, list_clips or list_text_clips for clipId, and list_media for mediaId. Copy exact IDs from successful tool results; never guess IDs or use names, settings, or media IDs as clip IDs. Wait for inspection results before sending a call that uses those IDs.
@@ -114,39 +116,48 @@ function toolArguments(args, schema) {
   return JSON.stringify(normalizeToolNumbers(args ?? {}, schema));
 }
 
-class NimRequestError extends Error {
-  constructor(status) {
-    super(status === undefined ? "NVIDIA NIM request timed out" : `NVIDIA NIM returned HTTP ${status}`);
+class OpenAIRequestError extends Error {
+  constructor(label, status) {
+    super(status === undefined ? `${label} request timed out` : `${label} returned HTTP ${status}`);
     this.retryable = status === undefined || status === 408 || status === 429 || (status >= 500 && status < 600);
   }
 }
 
-export function editorAIBackends(env, { fetcher = fetch } = {}) {
-  const backends = env.NVIDIA_API_KEY ? nimModels.map(({ id, contextTokens }) => ({
-    provider: "nvidia-nim", model: id, contextTokens,
+function openAIBackend({ id, contextTokens }, { provider, label, endpoint, apiKey, redirect }, fetcher) {
+  return {
+    provider, model: id, contextTokens,
     async run({ tools, ...input }) {
       const signal = AbortSignal.timeout(30_000);
       try {
-        const response = await fetcher(nimEndpoint, {
+        const response = await fetcher(endpoint, {
           method: "POST",
-          headers: { Authorization: `Bearer ${env.NVIDIA_API_KEY}`, "Content-Type": "application/json" },
-          redirect: "error", signal,
+          headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          redirect, signal,
           body: JSON.stringify({ ...input, model: id, ...(tools?.length ? {
             tools: tools.map(fn => ({ type: "function", function: fn })),
           } : {}) }),
         });
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
-          throw new NimRequestError(response.status);
+          throw new OpenAIRequestError(label, response.status);
         }
         return await response.json();
       } catch (error) {
-        if (error instanceof NimRequestError) throw error;
-        if (signal.aborted || error?.name === "TimeoutError") throw new NimRequestError();
-        throw new Error("NVIDIA NIM request failed");
+        if (error instanceof OpenAIRequestError) throw error;
+        if (signal.aborted || error?.name === "TimeoutError") throw new OpenAIRequestError(label);
+        throw new Error(`${label} request failed`);
       }
     },
-  })) : [];
+  };
+}
+
+export function editorAIBackends(env, { fetcher = fetch } = {}) {
+  const backends = env.NVIDIA_API_KEY ? nimModels.map(model => openAIBackend(model, {
+    provider: "nvidia-nim", label: "NVIDIA NIM", endpoint: nimEndpoint, apiKey: env.NVIDIA_API_KEY, redirect: "error",
+  }, fetcher)) : [];
+  if (env.VAAYA_API_KEY) backends.push(openAIBackend(vaayaModel, {
+    provider: "vaaya", label: "Vaaya", endpoint: vaayaEndpoint, apiKey: env.VAAYA_API_KEY, redirect: "manual",
+  }, fetcher));
   if (env.AI) backends.push({
     provider: "workers-ai", model: workersAIModel.id, contextTokens: workersAIModel.contextTokens,
     run: input => env.AI.run(workersAIModel.id, input),
@@ -163,7 +174,7 @@ export async function completeEditorTurn(backends, input, onAttempt = () => {}) 
     onAttempt(backend);
     try { return normalizeEditorReply(await backend.run(input), input); }
     catch (error) {
-      const retryable = error instanceof NimRequestError && error.retryable;
+      const retryable = error instanceof OpenAIRequestError && error.retryable;
       if (!retryable || index + 1 === backends.length) throw error;
     }
   }
