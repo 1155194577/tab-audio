@@ -29,7 +29,7 @@ export function TabAudioAIButton({ onConnect }: { onConnect: () => void }) {
         {busy ? "Connecting…" : "Connect with Tab Audio AI"}
       </Button>
       <p className="text-xs text-fg-2">
-        No API key needed. Uses your Tab Audio account allowance. Prompts and timeline details may be sent to NVIDIA NIM, Vaaya, or Cloudflare Workers AI. Media and preview frames stay on this device.
+        No API key needed. Uses your Tab Audio account allowance. Prompts, timeline details, images you attach and preview frames the AI inspects may be sent to NVIDIA NIM, Vaaya, or Cloudflare Workers AI. Your media files stay on this device.
       </p>
       {error && <p className="text-xs text-fg-2" role="alert">
         {error} <a className="underline" href="/app" target="_blank" rel="noopener noreferrer">Open Tab Audio</a>
