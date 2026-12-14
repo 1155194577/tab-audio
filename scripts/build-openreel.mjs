@@ -45,7 +45,7 @@ const ticketBridge = "web/openreel-tickets.jsx";
 const shellBridge = "web/video-editor-shell.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
   "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
-  "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
@@ -77,6 +77,7 @@ if (createHash("sha256").update(readFileSync(archive)).digest("hex") !== archive
   throw new Error("OpenReel source archive checksum did not match the pinned revision.");
 }
 const source = join(build, revision);
+rmSync(source, { recursive: true, force: true });
 mkdirSync(source, { recursive: true });
 run("tar", ["-xzf", archive, "--strip-components=1", "-C", source]);
 for (const [from, to] of overlays) copyFileSync(join(root, from), join(source, to));
