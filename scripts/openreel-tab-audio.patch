@@ -549,14 +549,11 @@
          </ShadcnButton>
 --- a/apps/web/src/hooks/useKeyboardShortcuts.ts
 +++ b/apps/web/src/hooks/useKeyboardShortcuts.ts
-@@ -94,6 +94,7 @@
+@@ -94,3 +94,4 @@
    nudgeSelectedEditSide,
  } from "../services/split-edit-commands";
  import { translateNow } from "@openreel/i18n/translate";
 +import { referSelectedTrackToAgent } from "../services/tab-audio-agent-ui";
- 
- /** Deleting at least this many media clips at once uses the batched store action. */
- const BATCH_DELETE_MIN = 16;
 @@ -531,7 +532,7 @@
        ["file.saveAs", () => runSave(true)],
        ["collab.open", () => useCollabStore.getState().openDialog()],
@@ -587,6 +584,32 @@
 +    setDraft(agentDraft);
 +    useAgentReference.getState().clear();
 +  }, [agentDraft]);
+--- a/apps/web/src/components/editor/chat/ChatPanel.test.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.test.tsx
+@@ -7,4 +7,5 @@
+ import { useChatStore } from "../../../stores/chat-store";
+ import { useAIConnectionStore } from "../../../stores/ai-connection-store";
+ import { createEmptyProject } from "../../../stores/project/project-helpers";
++import { referSelectedTrackToAgent } from "../../../services/tab-audio-agent-ui";
+ import { CHAT_STARTER_PROMPTS } from "../../onboarding/ai/starter-prompts";
+@@ -43,3 +44,17 @@
+ describe("ChatPanel empty state", () => {
++  it("keeps a selected track reference when chat first opens", () => {
++    const project = createEmptyProject("Track reference QA", undefined, true);
++    const track = project.timeline.tracks[0];
++    useProjectStore.getState().loadProject(project);
++    useUIStore.getState().setPanelVisible("agentChat", false);
++    useUIStore.getState().select({ type: "track", id: track.id });
++    try {
++      expect(referSelectedTrackToAgent()).toBe(true);
++      render(<ChatPanel />);
++      expect(screen.getByRole("textbox", { name: "AI edit request" })).toHaveValue(`Track "${track.name}" (id: ${track.id}): `);
++    } finally {
++      useUIStore.getState().clearSelection();
++    }
++  });
+   it("shows the catalog-honest starter chips and sends one on click", () => {
+     const send = vi.fn(async () => undefined);
 --- a/apps/web/src/services/keyboard-shortcuts.ts
 +++ b/apps/web/src/services/keyboard-shortcuts.ts
 @@ -968,7 +968,7 @@
