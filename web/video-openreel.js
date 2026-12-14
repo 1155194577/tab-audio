@@ -18,8 +18,8 @@ export function openReelSlideRanges(timeline, duration) {
 }
 
 const transform = (x, y) => ({ position: { x, y }, scale: { x: 1, y: 1 }, anchor: { x: 0.5, y: 0.5 }, rotation: 0, opacity: 1 });
-const track = (id, type, name, clips, role) =>
-  ({ id, type, name, clips, role, transitions: [], locked: false, hidden: false, muted: false, solo: false });
+const track = (id, type, name, clips, role, groupId) =>
+  ({ id, type, name, clips, role, groupId, transitions: [], locked: false, hidden: false, muted: false, solo: false });
 const clip = (id, mediaId, trackId, startTime, duration) =>
   ({ id, mediaId, trackId, startTime, duration, inPoint: 0, outPoint: duration, effects: [], audioEffects: [], keyframes: [],
     volume: 1, transform: transform(0, 0) });
@@ -29,6 +29,7 @@ const item = (id, type, name, blob, metadata) =>
 
 export function createOpenReelPackage({ name, narration, duration, sampleRate, channels, slides, cues }) {
   const audio = item("narration", "audio", `${name}.wav`, narration, { duration, sampleRate, channels, codec: "pcm_s16le", audioTrackCount: 1 });
+  const narrationClip = clip("clip-voice", audio.id, "voice", 0, duration);
   const images = [];
   const blobs = [narration];
   const slideClips = slides.map(({ name, start, end, blob }, index) => {
@@ -39,14 +40,16 @@ export function createOpenReelPackage({ name, narration, duration, sampleRate, c
   });
   const textClips = cues.flatMap(({ start, end, text }, index) => start >= duration ? [] : [{
     id: `text-${index + 1}`, trackId: "captions", text, startTime: start, duration: Math.min(end, duration) - start,
+    metadata: { captionSourceClipId: narrationClip.id },
     style: { fontFamily: "Arial", fontSize: 25, fontWeight: "bold", fontStyle: "normal", color: "#ffffff",
       backgroundColor: "#0b1121", textAlign: "center", verticalAlign: "middle", lineHeight: 1.72, letterSpacing: 0 },
     transform: transform(0.5, 0.88), keyframes: [],
   }]);
+  const captionGroup = textClips.length ? "narration-captions" : undefined;
   const tracks = [
-    ...(textClips.length ? [track("captions", "video", "Captions", [], "captions")] : []),
+    ...(textClips.length ? [track("captions", "video", "Captions", [], "captions", captionGroup)] : []),
     track("slides", "video", "Slides", slideClips),
-    track("voice", "audio", "Narration", [clip("clip-voice", audio.id, "voice", 0, duration)], "dialogue"),
+    track("voice", "audio", "Narration", [narrationClip], "dialogue", captionGroup),
   ];
   const now = Date.now();
   const items = [audio, ...images];

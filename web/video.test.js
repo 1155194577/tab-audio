@@ -94,6 +94,11 @@ test("an OpenReel backup contains separate, synced slide, narration and caption 
   [["Captions", []], ["Slides", [["slide-1", 0, 2]]], ["Narration", [["narration", 0, 2]]]]);
   assert.deepEqual(project.textClips.map(({ trackId, text, startTime, duration }) => [trackId, text, startTime, duration]),
     [["captions", "大家好。", 0.5, 0.7], ["captions", "Tail", 1.5, 0.5]]);
+  const [captions, slides, voice] = project.timeline.tracks;
+  assert.ok(voice.groupId);
+  assert.equal(captions.groupId, voice.groupId);
+  assert.equal(slides.groupId, undefined);
+  assert.ok(project.textClips.every(({ metadata }) => metadata.captionSourceClipId === voice.clips[0].id));
   assert.deepEqual(manifest.assets, [
     { id: "narration", size: narration.size, type: "audio/wav" },
     { id: "slide-1", size: slide.size, type: "image/png" },
