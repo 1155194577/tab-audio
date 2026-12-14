@@ -147,26 +147,33 @@ async function saveProject(request, env, readBody, subject, plan, now, projectId
 async function startUpload(request, env, readBody, subject, plan, now, projectId, mediaId) {
   const input = await readJson(request, readBody, 4096);
   if (input === null) return fail("Upload request exceeds 4 KB.", 413);
-  const { name, type, size } = input ?? {};
+  const { name, type, size, fingerprint } = input ?? {};
   if (typeof name !== "string" || !name.trim() || name.length > 200 || /[\u0000-\u001f]/u.test(name) ||
       typeof type !== "string" || type.length > 100 || /[\u0000-\u001f]/u.test(type) ||
-      !Number.isSafeInteger(size) || size <= 0 || size > storagePartSize * maxParts) {
+      !Number.isSafeInteger(size) || size <= 0 || size > storagePartSize * maxParts ||
+      (fingerprint !== undefined && !/^[0-9a-f]{64}$/.test(fingerprint))) {
     return fail("Send the file name, MIME type and size in bytes.", 400);
   }
   const existing = await env.DB.prepare("SELECT * FROM media_objects WHERE subject = ? AND project_id = ? AND media_id = ?")
     .bind(subject, projectId, mediaId).first();
-  if (existing?.status === "ready" && existing.size === size && existing.name === name && !expired(existing, plan, now)) {
+  const key = await objectKey(subject, projectId, mediaId);
+  if (fingerprint && existing?.status === "ready" && existing.size === size && !expired(existing, plan, now) &&
+      (await env.VOICE.head(key))?.customMetadata?.fingerprint === fingerprint) {
     return json({ objectId: existing.id, status: "ready", partSize: storagePartSize, expiresAt: expiresAt(existing, plan) });
   }
   const used = await usedBytes(env, subject, plan, now) - (existing ? existing.size : 0);
   if (used + size > storageLimits[plan]) return fail(fullMessage(plan, used, size), 413);
-  const key = await objectKey(subject, projectId, mediaId);
-  const upload = await env.VOICE.createMultipartUpload(key, { httpMetadata: { contentType: type || "application/octet-stream" } });
+  const upload = await env.VOICE.createMultipartUpload(key, { httpMetadata: { contentType: type || "application/octet-stream" },
+    ...(fingerprint && { customMetadata: { fingerprint } }) });
   const kind = storageKind(type);
   const id = await reserve(env, subject, plan, now, { projectId, mediaId, name: name.trim(), type, kind, size, status: "pending", uploadId: upload.uploadId });
   if (!id) {
     await upload.abort().catch(() => {});
     return fail(fullMessage(plan, used, size), 413);
+  }
+  if (existing) {
+    await env.DB.prepare("DELETE FROM media_shares WHERE subject = ? AND project_id = ? AND media_id = ?")
+      .bind(subject, projectId, mediaId).run();
   }
   if (existing?.status === "pending" && existing.upload_id) {
     await env.VOICE.resumeMultipartUpload(key, existing.upload_id).abort().catch(() => {});

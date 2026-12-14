@@ -26,6 +26,7 @@ function database() {
 function bucket() {
   const objects = new Map();
   const uploads = new Map();
+  const metadata = new Map();
   let next = 0;
   const handle = (key, uploadId) => ({
     uploadId,
@@ -43,6 +44,7 @@ function bucket() {
       let offset = 0;
       for (const chunk of chunks) data.set(chunk, offset), offset += chunk.byteLength;
       objects.set(key, data);
+      metadata.set(key, upload.customMetadata);
       uploads.delete(uploadId);
       return { size: data.byteLength };
     },
@@ -50,13 +52,14 @@ function bucket() {
   });
   return {
     objects, uploads,
-    async createMultipartUpload(key) {
+    async createMultipartUpload(key, options) {
       const uploadId = `u${++next}`;
-      uploads.set(uploadId, { key, parts: new Map() });
+      uploads.set(uploadId, { key, parts: new Map(), customMetadata: options?.customMetadata });
       return handle(key, uploadId);
     },
     resumeMultipartUpload: (key, uploadId) => handle(key, uploadId),
     async put(key, data) { objects.set(key, new Uint8Array(data)); },
+    async head(key) { return objects.has(key) ? { size: objects.get(key).byteLength, customMetadata: metadata.get(key) } : null; },
     async get(key) {
       const data = objects.get(key);
       return data ? { size: data.byteLength, body: new Blob([data]).stream(), json: async () => JSON.parse(new TextDecoder().decode(data)) } : null;
@@ -128,8 +131,9 @@ test("cloud storage enforces plan caps, uploads in parts, expires Free raw video
   assert.equal((await call("/projects/p1", { method: "PUT", headers: alice, json: { ...project, modifiedAt: 5 } })).status, 409);
 
   const bytes = new Uint8Array(storagePartSize + 5).map((_, i) => i % 251);
+  const fingerprint = "a".repeat(64);
   const started = await call("/projects/p1/media/m1", { method: "POST", headers: alice,
-    json: { name: "clip.mp4", type: "video/mp4", size: bytes.byteLength } });
+    json: { name: "clip.mp4", type: "video/mp4", size: bytes.byteLength, fingerprint } });
   assert.equal(started.status, 201);
   const upload = await started.json();
   assert.equal(upload.parts, 2);
@@ -150,7 +154,7 @@ test("cloud storage enforces plan caps, uploads in parts, expires Free raw video
   assert.equal((await call(`/objects/${upload.objectId}`, { headers: bob })).status, 404);
 
   const again = await (await call("/projects/p1/media/m1", { method: "POST", headers: alice,
-    json: { name: "clip.mp4", type: "video/mp4", size: bytes.byteLength } })).json();
+    json: { name: "clip.mp4", type: "video/mp4", size: bytes.byteLength, fingerprint } })).json();
   assert.equal(again.status, "ready");
 
   const synced = await (await call("/projects/p1", { headers: alice })).json();
@@ -206,6 +210,19 @@ test("cloud storage enforces plan caps, uploads in parts, expires Free raw video
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM media_objects").get().n, 1);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM media_shares").get().n, 0);
   assert.equal([...VOICE.objects.keys()].filter(key => key.includes("/media/")).length, 0);
+
+  const small = await (await call("/projects/p1/media/m3", { method: "POST", headers: alice,
+    json: { name: "a.mp3", type: "audio/mpeg", size: 3, fingerprint } })).json();
+  const part = await (await call(`/objects/${small.objectId}/parts/1`, { method: "PUT", headers: alice, body: new Uint8Array(3) })).json();
+  assert.equal((await call(`/objects/${small.objectId}/complete`, { method: "POST", headers: alice, json: { parts: [part] } })).status, 200);
+  await call(`/rooms/${room.roomId}/media`, { method: "POST", headers: alice, json: { key: room.editorKey, projectId: "p1" } });
+  assert.equal((await (await call(`/rooms/${room.roomId}/media`, { headers: roomHeaders(room.viewerKey) })).json()).media.length, 1);
+  for (const replacement of [{}, { fingerprint: "b".repeat(64) }]) {
+    const replaced = await (await call("/projects/p1/media/m3", { method: "POST", headers: alice,
+      json: { name: "a.mp3", type: "audio/mpeg", size: 3, ...replacement } })).json();
+    assert.equal(replaced.status, "pending");
+  }
+  assert.equal((await (await call(`/rooms/${room.roomId}/media`, { headers: roomHeaders(room.viewerKey) })).json()).media.length, 0);
 
   assert.equal((await call("/projects/p1", { method: "DELETE", headers: alice })).status, 200);
   assert.equal((await (await call("", { headers: alice })).json()).used, 0);
