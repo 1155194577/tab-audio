@@ -9,11 +9,13 @@ Open [Audio to Video](/video) on the Tab Audio Worker. No account is required. E
 
 The Worker stores the batch and up to 20 revisions per file in private R2; reopening the page in the same browser resumes the current batch for seven days. Clearing browser storage removes the workspace token needed to access it. Starting a new batch replaces the current batch in the workspace UI. The IP rate limit and a 50-file monthly workspace allowance apply to anonymous uploads. Configure the existing `voice/` seven-day R2 lifecycle rule as described in the README.
 
-## Edit the video in OpenReel
+## Edit the video
 
-In a recording's review, save any pending changes and select **Edit video in OpenReel**. Tab Audio downloads an `.oreelpack` file. Select **Open OpenReel**, then **Backup → Choose backup to open**. Pick the downloaded file and open it as a copy. The timeline has separate slide image clips, narration, and editable caption text clips. To change the text inside a slide, edit the slide in Tab Audio and download a new project.
+In a recording's review, save any pending changes and select **Edit video**. The built-in editor opens with the slide image clips, narration, and editable captions already on the timeline. To change the text inside a slide, edit it in Tab Audio and reopen the draft in the editor.
 
-Use OpenReel's **Export** to download the edited video or **Backup** to keep an editable copy. Changes in OpenReel do not sync back to Tab Audio. The project file contains the media, so no Tab Audio account or workspace link is passed to the [OpenReel browser editor](https://github.com/Augani/openreel-video) (MIT).
+Use **Export** to download the edited video as MP4, **Backup** to keep an editable copy, or **Back to Tab Audio** to return to the studio. Edits in the video editor do not change the original draft. You can also select **Download .oreelpack** from the recording's review to save a portable copy of the original draft and its media.
+
+Tab Audio self-hosts a pinned build of [OpenReel Video](https://github.com/Augani/openreel-video) ([MIT license](/video/editor/LICENSE)). The draft is passed between pages in browser storage, not uploaded to another site.
 
 ## Download an Open Slide workspace
 

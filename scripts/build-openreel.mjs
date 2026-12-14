@@ -1,0 +1,75 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const [major, minor] = process.versions.node.split(".").map(Number);
+if (major < 22 || (major === 22 && minor < 13)) {
+  console.error(`Building the OpenReel web editor requires Node.js 22.13 or newer (found ${process.version}).`);
+  process.exit(1);
+}
+
+const revision = "d6bbac4ff99ed810877aaaea314d58042a3733c8";
+const archiveSha256 = "205bcdda939ea6b499c6d84fbddad926e63d371514bdfab6e96822b0bcb038f2";
+const root = resolve(import.meta.dirname, "..");
+const build = join(root, "web/generated/openreel-build");
+const output = join(root, "web/generated/editor");
+const overlays = [
+  ["web/video-editor-handoff.js", "apps/web/src/services/video-editor-handoff.js"],
+  ["scripts/openreel-tab-audio.ts", "apps/web/src/services/tab-audio.ts"],
+];
+const patch = join(import.meta.dirname, "openreel-tab-audio.patch");
+const digest = createHash("sha256");
+for (const file of [import.meta.filename, patch, ...overlays.map(([file]) => join(root, file))]) {
+  digest.update(readFileSync(file));
+}
+const key = digest.digest("hex");
+const stamp = join(build, "stamp");
+if (existsSync(stamp) && readFileSync(stamp, "utf8") === key && existsSync(join(output, "index.html"))) {
+  console.log("OpenReel editor assets are up to date.");
+  process.exit(0);
+}
+
+function run(command, args, cwd = build) {
+  execFileSync(command, args, { cwd, stdio: "inherit" });
+}
+
+mkdirSync(build, { recursive: true });
+const archive = join(build, `openreel-${revision}.tar.gz`);
+if (!existsSync(archive)) {
+  run("curl", ["-fsSL", "--retry", "2", "-o", `${archive}.part`,
+    `https://codeload.github.com/Augani/openreel-video/tar.gz/${revision}`]);
+  renameSync(`${archive}.part`, archive);
+}
+if (createHash("sha256").update(readFileSync(archive)).digest("hex") !== archiveSha256) {
+  rmSync(archive);
+  throw new Error("OpenReel source archive checksum did not match the pinned revision.");
+}
+const source = join(build, revision);
+mkdirSync(source, { recursive: true });
+run("tar", ["-xzf", archive, "--strip-components=1", "-C", source]);
+for (const [from, to] of overlays) copyFileSync(join(root, from), join(source, to));
+run("patch", ["-p1", "-i", patch], source);
+const pnpm = (...args) => run("npx", ["--yes", "--package=pnpm@11.7.0", "--", "pnpm", ...args], source);
+pnpm("--filter", "@openreel/web...", "install", "--frozen-lockfile", "--ignore-scripts");
+pnpm("--filter", "@openreel/core", "build:wasm");
+run(process.execPath, ["--max-old-space-size=4096", "node_modules/vite/bin/vite.js", "build", "--base=/video/editor/"],
+  join(source, "apps/web"));
+
+const assets = join(source, "apps/web/dist");
+copyFileSync(join(source, "LICENSE"), join(assets, "LICENSE"));
+let count = 0;
+let total = 0;
+for (const file of readdirSync(assets, { recursive: true, withFileTypes: true })) {
+  if (!file.isFile()) continue;
+  const path = join(file.parentPath, file.name);
+  const { size } = statSync(path);
+  if (size > 25 * 1024 * 1024) throw new Error(`OpenReel asset exceeds the Workers 25 MiB limit: ${path}`);
+  count++;
+  total += size;
+}
+if (count >= 20_000) throw new Error("OpenReel exceeds the Workers Free plan's static asset count limit.");
+rmSync(output, { recursive: true, force: true });
+renameSync(assets, output);
+writeFileSync(stamp, key);
+console.log(`OpenReel editor: ${count} assets, ${total} bytes.`);

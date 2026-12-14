@@ -58,6 +58,9 @@ export default {
     if (path === "/api/score") return scoreAudio(request, env, url);
     if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
     if (path === "/video") return env.ASSETS.fetch(new Request(new URL("/video.html", url), request));
+    if (path === "/video/editor" || path === "/video/editor/") {
+      return env.ASSETS.fetch(new Request(new URL("/video/editor/index.html", url), request));
+    }
     if (path === "/api/video" || path.startsWith("/api/video/")) return handleVideo(request, env, url, readBody);
     if (path === "/campus") {
       const page = new Request(new URL("/campus.html", url), request);
