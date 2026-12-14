@@ -17,10 +17,15 @@ const output = join(root, "web/generated/editor");
 const overlays = [
   ["web/video-editor-handoff.js", "apps/web/src/services/video-editor-handoff.js"],
   ["scripts/openreel-tab-audio.ts", "apps/web/src/services/tab-audio.ts"],
+  ["scripts/openreel-tab-audio-ai.ts", "apps/web/src/services/tab-audio-ai.ts"],
+  ["web/video-editor-ai.js", "apps/web/src/services/video-editor-ai.js"],
+  ["scripts/openreel-tab-audio-ai-button.tsx", "apps/web/src/components/TabAudioAIButton.tsx"],
 ];
+const accountBridge = "web/account.js";
 const patch = join(import.meta.dirname, "openreel-tab-audio.patch");
 const digest = createHash("sha256");
-for (const file of [import.meta.filename, patch, ...overlays.map(([file]) => join(root, file))]) {
+for (const file of [import.meta.filename, patch, ...overlays.map(([file]) => join(root, file)),
+  ...[accountBridge, "web/account-session.js", "worker/auth.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
 const key = digest.digest("hex");
@@ -49,6 +54,8 @@ const source = join(build, revision);
 mkdirSync(source, { recursive: true });
 run("tar", ["-xzf", archive, "--strip-components=1", "-C", source]);
 for (const [from, to] of overlays) copyFileSync(join(root, from), join(source, to));
+run(join(root, "node_modules/.bin/esbuild"), [accountBridge, "--bundle", "--format=esm",
+  `--outfile=${join(source, "apps/web/src/services/tab-audio-account.js")}`], root);
 run("patch", ["-p1", "-i", patch], source);
 const pnpm = (...args) => run("npx", ["--yes", "--package=pnpm@11.7.0", "--", "pnpm", ...args], source);
 pnpm("--filter", "@openreel/web...", "install", "--frozen-lockfile", "--ignore-scripts");

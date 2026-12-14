@@ -5,6 +5,7 @@ import { checkout, updateSubscription, verifySignature } from "../worker/billing
 import { clientID, issuer } from "../worker/auth.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
+import { editorAIRequestLimit } from "./video-editor-ai.js";
 
 test("Jev scoring reports missing configuration and does not proxy unauthenticated audio", async () => {
   const request = () => new Request("https://app.test/api/score", {
@@ -76,7 +77,7 @@ test("the root path serves the landing page, except for auth and billing returns
 });
 
 test("account and billing routes reject unauthenticated requests; unconfigured webhook returns 503", async () => {
-  for (const [path, method] of [["/api/usage", "GET"], ["/api/usage/increment", "POST"], ["/api/plan", "POST"], ["/api/billing/checkout", "POST"], ["/api/billing/portal", "POST"]]) {
+  for (const [path, method] of [["/api/usage", "GET"], ["/api/usage/increment", "POST"], ["/api/plan", "POST"], ["/api/video-editor-ai/chat/completions", "POST"], ["/api/billing/checkout", "POST"], ["/api/billing/portal", "POST"]]) {
     const result = await worker.fetch(new Request("https://app.test" + path, { method }), {});
     assert.equal(result.status, 401);
   }
@@ -220,6 +221,44 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.deepEqual(await failedBatch.json(), { error: "Jev scorer unavailable." });
   assert.deepEqual(scoreUsage, [[50, "Rate this clip"]]);
   assert.equal(account.used, 48);
+
+  const editorModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+  const probe = { name: "report_ready", description: "Confirm readiness", parameters: { type: "object" } };
+  const messages = [{ role: "user", content: "Check the timeline" }];
+  const editorInput = { model: "ignored", messages, tools: [{ type: "function", function: probe }], stream: true, max_completion_tokens: 99999 };
+  const editorCalls = [];
+  const ai = { run: async (...args) => {
+    editorCalls.push([account.used, ...args]);
+    return editorCalls.length === 1 ? { tool_calls: [{ name: probe.name, arguments: { ok: true } }] } :
+      { choices: [{ message: { content: "Ready", function_call: null, tool_calls: null }, finish_reason: "stop" }] };
+  } };
+  const editorRequest = (body = editorInput, padding = 0) => worker.fetch(
+    new Request("https://app.test/api/video-editor-ai/chat/completions", {
+      method: "POST",
+      headers: { Authorization: "Bearer access-token", "X-Authgear-ID-Token": `${jwt}.${Buffer.from(signature).toString("base64url")}` },
+      body: JSON.stringify(body) + " ".repeat(padding),
+    }), { ...env, AI: ai });
+  assert.equal((await editorRequest({ ...editorInput, messages: [{ role: "user", content: [] }] })).status, 400);
+  const overBudget = await editorRequest(editorInput, editorAIRequestLimit);
+  assert.equal(overBudget.status, 413);
+  assert.deepEqual(await overBudget.json(), { error: "Editor AI request exceeds the model input budget" });
+  assert.equal(account.used, 48);
+  const reply = await editorRequest();
+  assert.equal(reply.status, 200);
+  const [choice] = (await reply.json()).choices;
+  assert.equal(choice.finish_reason, "tool_calls");
+  const call = choice.message.tool_calls[0];
+  assert.ok(call.id);
+  assert.deepEqual(call.function, { name: probe.name, arguments: '{"ok":true}' });
+  const followUp = [...messages, choice.message, { role: "tool", tool_call_id: call.id, content: "Ready" }];
+  const followUpReply = await editorRequest({ ...editorInput, messages: followUp });
+  assert.equal(followUpReply.status, 200);
+  assert.deepEqual((await followUpReply.json()).choices[0].message, { role: "assistant", content: "Ready" });
+  assert.equal((await editorRequest()).status, 429);
+  assert.deepEqual(editorCalls, [
+    [49, editorModel, { messages, tools: [probe], max_tokens: 2048 }],
+    [50, editorModel, { messages: [messages[0], { ...choice.message, content: "" }, followUp[2]], tools: [probe], max_tokens: 2048 }],
+  ]);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {
