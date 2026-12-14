@@ -350,30 +350,37 @@ function normalizeToolCalls(calls) {
   });
 }
 
-function normalizeCompletion(result, modelId) {
-  const choice = result?.choices?.[0];
+function normalizeChoice(choice, index, fallbackResult) {
   const message = choice?.message;
   const content = message && "content" in message
     ? (message.content ?? null)
-    : (typeof result?.response === "string" ? result.response : null);
-  const toolCalls = normalizeToolCalls(message?.tool_calls ?? result?.tool_calls);
+    : (typeof fallbackResult?.response === "string" ? fallbackResult.response : null);
+  const toolCalls = normalizeToolCalls(message?.tool_calls ?? fallbackResult?.tool_calls);
   const reasoning = typeof message?.reasoning_content === "string" ? message.reasoning_content : undefined;
   const finishReason = choice?.finish_reason ?? (toolCalls?.length ? "tool_calls" : "stop");
+  return {
+    index: Number.isInteger(choice?.index) ? choice.index : index,
+    message: {
+      role: typeof message?.role === "string" ? message.role : "assistant",
+      content,
+      ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}),
+      ...(toolCalls ? { tool_calls: toolCalls } : {}),
+    },
+    ...(choice && "logprobs" in choice ? { logprobs: choice.logprobs } : {}),
+    finish_reason: finishReason,
+  };
+}
+
+function normalizeCompletion(result, modelId) {
+  const choices = Array.isArray(result?.choices) && result.choices.length
+    ? result.choices.map((choice, index) => normalizeChoice(choice, index, null))
+    : [normalizeChoice(null, 0, result)];
   return {
     id: typeof result?.id === "string" && result.id ? result.id : `chatcmpl-${crypto.randomUUID()}`,
     object: "chat.completion",
     created: Number.isInteger(result?.created) ? result.created : Math.floor(Date.now() / 1000),
     model: typeof result?.model === "string" && result.model ? result.model : modelId,
-    choices: [{
-      index: 0,
-      message: {
-        role: "assistant",
-        content,
-        ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}),
-        ...(toolCalls ? { tool_calls: toolCalls } : {}),
-      },
-      finish_reason: finishReason,
-    }],
+    choices,
     ...(result?.usage ? { usage: result.usage } : {}),
   };
 }
@@ -484,10 +491,14 @@ async function runOpenAICandidate(candidate, body, { fetcher, allowImageStrip })
     } catch {
       await response.body?.cancel().catch(() => {});
     }
+    const contextOverflow = allowImageStrip && (
+      response.status === 413 ||
+      (response.status === 400 && /context|token|too (?:long|large)|maximum|length/i.test(detail))
+    );
     return {
       ok: false,
       status: response.status >= 400 && response.status < 600 ? response.status : 502,
-      retryable: isRetryableStatus(response.status),
+      retryable: isRetryableStatus(response.status) || contextOverflow,
       message: detail,
     };
   }
@@ -527,9 +538,12 @@ async function runOpenAICandidate(candidate, body, { fetcher, allowImageStrip })
 }
 
 async function runWorkersAICandidate(env, candidate, body) {
+  const includeTools = Array.isArray(body.tools) && body.tools.length && body.tool_choice !== "none";
   const aiInput = {
     messages: normalizeMessages(body.messages, { stripImages: true, flattenText: true }),
-    ...(Array.isArray(body.tools) && body.tools.length ? { tools: body.tools } : {}),
+    ...(includeTools ? { tools: body.tools } : {}),
+    ...(includeTools && body.tool_choice !== undefined ? { tool_choice: body.tool_choice } : {}),
+    ...(body.response_format !== undefined ? { response_format: body.response_format } : {}),
     ...(body.max_tokens !== undefined ? { max_tokens: body.max_tokens }
       : body.max_completion_tokens !== undefined ? { max_tokens: body.max_completion_tokens } : {}),
     ...(body.temperature !== undefined ? { temperature: body.temperature } : {}),

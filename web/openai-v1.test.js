@@ -334,20 +334,118 @@ test("opencode-setup.sh merges provider into XDG_CONFIG_HOME/opencode/opencode.j
     assert.equal(saved.model, "tab-audio/auto");
     assert.equal(statSync(outPath).mode & 0o777, 0o600);
 
-    // 2. Preserves existing providers/model and supports --env
-    saved.provider.other = { npm: "@ai-sdk/openai-compatible", name: "Other" };
-    saved.model = "other/custom";
-    writeFileSync(outPath, JSON.stringify(saved, null, 2));
+    // 2. Rejects passing key as a CLI argument
+    const cliArg = await runSh(["-s", "--", validKey], { ...process.env, XDG_CONFIG_HOME: xdg, TAB_AUDIO_API_KEY: "" }, script);
+    assert.notEqual(cliArg.status, 0);
+    assert.match(cliArg.stderr, /command-line argument/);
 
-    const merged = await runSh(["-s", "--", "--env", validKey], { ...process.env, XDG_CONFIG_HOME: xdg, TAB_AUDIO_API_KEY: "" }, script);
+    // 3. Parses JSONC (comments + trailing commas), preserves existing providers/customizations, and supports --env
+    const jsonc = `{
+      // Existing comment
+      "$schema": "https://opencode.ai/config.json",
+      "model": "other/custom",
+      "provider": {
+        "other": { "npm": "@ai-sdk/openai-compatible", "name": "Other", },
+        "tab-audio": {
+          /* custom timeout + model override */
+          "options": { "timeout": 90000, },
+          "models": {
+            "custom/local": { "name": "My Custom", },
+          },
+        },
+      },
+    }`;
+    writeFileSync(outPath, jsonc);
+
+    const merged = await runSh(["-s", "--", "--env"], { ...process.env, XDG_CONFIG_HOME: xdg, TAB_AUDIO_API_KEY: validKey }, script);
     assert.equal(merged.status, 0, merged.stderr);
     const saved2 = JSON.parse(readFileSync(outPath, "utf8"));
     assert.equal(saved2.provider.other.name, "Other");
     assert.equal(saved2.model, "other/custom");
+    assert.equal(saved2.provider["tab-audio"].options.timeout, 90000);
     assert.equal(saved2.provider["tab-audio"].options.apiKey, "{env:TAB_AUDIO_API_KEY}");
+    assert.equal(saved2.provider["tab-audio"].models["custom/local"].name, "My Custom");
   } finally {
     server.closeAllConnections?.();
     await new Promise(resolve => server.close(resolve));
     rmSync(xdg, { recursive: true, force: true });
   }
+});
+
+test("POST /v1/chat/completions enforces monthly quota and refunds failed upstream turns", async () => {
+  const exhaustedDb = await mockDb(validKey, { used: 50, limit: 50 });
+  const exhaustedReq = new Request("https://tab-audio.example/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "vaaya/free", messages: [{ role: "user", content: "Hi" }] }),
+  });
+  const exhaustedRes = await handleOpenAIV1(exhaustedReq, { ...gatewayEnv, DB: exhaustedDb }, new URL(exhaustedReq.url), readBody);
+  assert.equal(exhaustedRes.status, 429);
+  assert.equal((await exhaustedRes.json()).error.code, "rate_limit_exceeded");
+
+  const refundDb = await mockDb(validKey, { used: 2, limit: 50 });
+  const failReq = new Request("https://tab-audio.example/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "vaaya/free", messages: [{ role: "user", content: "Hi" }] }),
+  });
+  const failRes = await handleOpenAIV1(failReq, { ...gatewayEnv, DB: refundDb }, new URL(failReq.url), readBody, {
+    fetcher: async () => new Response(JSON.stringify({ error: { message: "upstream down" } }), { status: 503 }),
+  });
+  assert.equal(failRes.status, 503);
+  assert.equal(refundDb.used, 2);
+});
+
+test("POST /v1/chat/completions falls back on context-length 400 in auto mode, preserves choices/logprobs, and respects Workers AI constraints", async () => {
+  const attempted = [];
+  const env = { ...gatewayEnv, DB: await mockDb() };
+  const ctxReq = new Request("https://tab-audio.example/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "auto",
+      n: 2,
+      logprobs: true,
+      messages: [{ role: "user", content: [{ type: "text", text: "big prompt" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] }],
+    }),
+  });
+  const ctxRes = await handleOpenAIV1(ctxReq, env, new URL(ctxReq.url), readBody, {
+    fetcher: async (_url, init) => {
+      const model = JSON.parse(init.body).model;
+      attempted.push(model);
+      if (attempted.length === 1) {
+        return Response.json({ error: { message: "This model's maximum context length is 262144 tokens" } }, { status: 400 });
+      }
+      return Response.json({
+        choices: [
+          { index: 0, message: { role: "assistant", content: "First" }, logprobs: { content: [{ token: "First", logprob: -0.1 }] }, finish_reason: "stop" },
+          { index: 1, message: { role: "assistant", content: "Second" }, logprobs: { content: [{ token: "Second", logprob: -0.2 }] }, finish_reason: "stop" },
+        ],
+      });
+    },
+  });
+  assert.equal(ctxRes.status, 200);
+  assert.deepEqual(attempted, ["nvidia/nemotron-3.5-super-vl-120b-a12b", "cohere/command-a-plus"]);
+  const multi = await ctxRes.json();
+  assert.equal(multi.choices.length, 2);
+  assert.equal(multi.choices[1].message.content, "Second");
+  assert.equal(multi.choices[0].logprobs.content[0].logprob, -0.1);
+
+  const aiCalls = [];
+  const waiEnv = { DB: await mockDb(), AI: { run: async (...args) => { aiCalls.push(args); return { response: '{"ok":true}' }; } } };
+  const waiReq = new Request("https://tab-audio.example/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "@cf/openai/gpt-oss-120b",
+      messages: [{ role: "user", content: "Return JSON" }],
+      tools: [{ type: "function", function: { name: "noop", description: "noop", parameters: { type: "object" } } }],
+      tool_choice: "none",
+      response_format: { type: "json_object" },
+    }),
+  });
+  const waiRes = await handleOpenAIV1(waiReq, waiEnv, new URL(waiReq.url), readBody);
+  assert.equal(waiRes.status, 200);
+  assert.equal(aiCalls[0][1].tools, undefined);
+  assert.deepEqual(aiCalls[0][1].response_format, { type: "json_object" });
 });
