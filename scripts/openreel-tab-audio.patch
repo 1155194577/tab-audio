@@ -562,6 +562,29 @@
        ["file.export", () => { if (window.openreel?.platform === "desktop") window.dispatchEvent(new CustomEvent("openreel:menu:export")); else useUIStore.getState().openModal("export"); }],
        ["tools.addText", () => {
          // T opens the Trim Monitor when an edit point is selected (or closes it); otherwise it adds a title.
+--- a/apps/web/src/components/editor/timeline/TrackHeader.tsx
++++ b/apps/web/src/components/editor/timeline/TrackHeader.tsx
+@@ -20,3 +20,4 @@
+ import { useProjectStore } from "../../../stores/project-store";
++import { useUIStore } from "../../../stores/ui-store";
+ import { toast } from "../../../stores/notification-store";
+ import { useTimelineStore } from "../../../stores/timeline-store";
+@@ -285,9 +286,12 @@
+             ) : (
+-              <span
+-                className="workspace-track-name block truncate cursor-grab active:cursor-grabbing"
++              <button
++                type="button"
++                className="workspace-track-name block w-full truncate text-left cursor-grab active:cursor-grabbing"
++                aria-pressed={active}
++                onClick={() => useUIStore.getState().select({ type: "track", id: track.id })}
+                 onDoubleClick={startRename}
+               >
+                 {track.name || trackInfo.label}
+-              </span>
++              </button>
+             )}
+             {(outputBus || sendCount > 0) && (
 --- a/apps/web/src/components/editor/chat/ChatPanel.tsx
 +++ b/apps/web/src/components/editor/chat/ChatPanel.tsx
 @@ -26,6 +26,7 @@
@@ -583,21 +606,25 @@
 +  }, [agentDraft]);
 --- a/apps/web/src/components/editor/chat/ChatPanel.test.tsx
 +++ b/apps/web/src/components/editor/chat/ChatPanel.test.tsx
-@@ -9 +9,2 @@
+@@ -9 +9,3 @@
 -import { createEmptyProject } from "../../../stores/project/project-helpers";
 +import { createEmptyProject } from "../../../stores/project/project-helpers";
 +import { referSelectedTrackToAgent } from "../../../services/tab-audio-agent-ui";
-@@ -43,3 +44,17 @@
++import { TrackHeader } from "../timeline/TrackHeader";
+@@ -43,3 +45,20 @@
  describe("ChatPanel empty state", () => {
-+  it("keeps a selected track reference when chat first opens", () => {
++  it("keeps a selected track reference when chat first opens", async () => {
 +    const project = createEmptyProject("Track reference QA", undefined, true);
 +    const track = project.timeline.tracks[0];
 +    useProjectStore.getState().loadProject(project);
 +    useUIStore.getState().setPanelVisible("agentChat", false);
-+    useUIStore.getState().select({ type: "track", id: track.id });
++    const noop = () => undefined;
++    render(<TrackHeader track={track} index={0} onDragStart={noop} onDragOver={noop} onDrop={noop} onDragEnd={noop} />);
++    fireEvent.click(screen.getByRole("button", { name: track.name }));
 +    try {
 +      expect(referSelectedTrackToAgent()).toBe(true);
-+      render(<ChatPanel />);
++      expect(useUIStore.getState().panels.agentChat.visible).toBe(true);
++      await act(async () => { render(<ChatPanel />); });
 +      expect(screen.getByRole("textbox", { name: "AI edit request" })).toHaveValue(`Track "${track.name}" (id: ${track.id}): `);
 +    } finally {
 +      useUIStore.getState().clearSelection();
