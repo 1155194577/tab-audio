@@ -74,6 +74,127 @@
 +};
 +
 +const ElevenLabsPanel: React.FC = () => {
+--- a/apps/web/src/services/font-catalog.ts
++++ b/apps/web/src/services/font-catalog.ts
+@@ -28,6 +28,8 @@
+   "Lora": "Lora:wght@400;500;600;700",
+   "Merriweather": "Merriweather:wght@400;700;900",
+   "Montserrat": "Montserrat:wght@300;400;500;600;700;800;900",
++  "Noto Sans JP": "Noto Sans JP:wght@400;700",
++  "Noto Sans TC": "Noto Sans TC:wght@400;700",
+   "Nunito": "Nunito:wght@300;400;600;700;800",
+   "Open Sans": "Open Sans:wght@300;400;600;700;800",
+   "Oswald": "Oswald:wght@300;400;500;600;700",
+--- a/apps/web/src/components/editor/inspector/PrimaryTextProperties.tsx
++++ b/apps/web/src/components/editor/inspector/PrimaryTextProperties.tsx
+@@ -54,6 +54,8 @@
+       <Textarea
+         aria-label={t("Text content")}
+         value={text.text}
++        style={style.fontFamily === "Noto Sans TC" || style.fontFamily === "Noto Sans JP"
++          ? { fontFamily: `"${style.fontFamily}", sans-serif` } : undefined}
+         onChange={(e) =>
+           useProjectStore.getState().updateTextContent(clipId, e.target.value)
+         }
+--- a/apps/web/src/services/project-fonts.ts
++++ b/apps/web/src/services/project-fonts.ts
+@@ -78,3 +78,9 @@
+ export async function ensureProjectFonts(project: Pick<Project, "textClips" | "timeline" | "motionCompositions">): Promise<void> {
+-  await Promise.all(collectProjectFonts(project).map((font) => ensureFontFamily(font.family, font.weight, font.sample)));
++  await Promise.all(collectProjectFonts(project).map(async (font) => {
++    try {
++      await ensureFontFamily(font.family, font.weight, font.sample);
++    } catch (error) {
++      if (font.family !== "Noto Sans JP" && font.family !== "Noto Sans TC") throw error;
++    }
++  }));
+ }
+--- a/apps/web/src/services/project-fonts.test.ts
++++ b/apps/web/src/services/project-fonts.test.ts
+@@ -52,0 +53,10 @@
++
++  it("allows export to continue when a slide font cannot be downloaded", async () => {
++    const project = createEmptyProject("Slide fonts");
++    const modified = { ...project, timeline: { ...project.timeline, subtitles: [
++      { id: "subtitle", text: "字幕", startTime: 0, endTime: 1, style: { fontFamily: "Noto Sans TC", fontSize: 24, color: "white", backgroundColor: "black", position: "bottom" as const } },
++    ] } };
++    const ready = ensureProjectFonts(modified);
++    document.querySelector('link[data-openreel-font="Noto Sans TC"]')!.dispatchEvent(new Event("error"));
++    await expect(ready).resolves.toBeUndefined();
++  });
+--- a/apps/web/src/stores/project/text-graphics-slice.ts
++++ b/apps/web/src/stores/project/text-graphics-slice.ts
+@@ -233,5 +233,5 @@
+       const before = titleEngine.getTextClip(clipId);
+       const beforeSnapshot = before ? cloneClipSnapshot(before) : undefined;
+-      const updatedClip = titleEngine.updateText(clipId, text);
++      const updatedClip = titleEngine.updateText(clipId, text, get().project.settings.width);
+       if (updatedClip) {
+         recordOverlayUpdate("text", "textClips", clipId, updatedClip, beforeSnapshot);
+--- a/packages/core/src/text/title-engine.ts
++++ b/packages/core/src/text/title-engine.ts
+@@ -185,3 +185,14 @@
+-  updateText(id: string, text: string): TextClip | undefined {
+-    return this.updateTextClip(id, { text });
++  updateText(id: string, text: string, frameWidth?: number): TextClip | undefined {
++    const clip = this.getTextClip(id);
++    const fit = clip?.metadata?.tabAudioTextFit as { height?: unknown } | undefined;
++    if (!clip || !frameWidth || typeof fit?.height !== "number" || !Number.isFinite(fit.height) || fit.height <= 0) {
++      return this.updateTextClip(id, { text });
++    }
++    const width = getCaptionWrapWidth(clip, frameWidth);
++    let fontSize = clip.style.fontSize;
++    const height = fit.height / Math.max(0.001, Math.abs(clip.transform.scale.y));
++    while (fontSize > 1 && this.measureText(text, { ...clip.style, fontSize }, width).height > height) {
++      fontSize = Math.max(1, fontSize - 1);
++    }
++    return this.updateTextClip(id, fontSize === clip.style.fontSize ? { text } : { text, style: { fontSize } });
+   }
+--- a/packages/core/src/text/title-engine.wrap-ratio.test.ts
++++ b/packages/core/src/text/title-engine.wrap-ratio.test.ts
+@@ -1,3 +1,26 @@
+-import { describe, expect, it } from "vitest";
+-import { getCaptionWrapWidth } from "./title-engine";
++import { describe, expect, it, vi } from "vitest";
++import { getCaptionWrapWidth, TitleEngine } from "./title-engine";
+ import { DEFAULT_TEXT_TRANSFORM } from "./types";
++
++it("fits replacement slide text without truncating the saved wording", () => {
++  const engine = new TitleEngine();
++  vi.spyOn(engine, "measureText").mockImplementation((_text, style) => ({ width: 100, height: style.fontSize * 10, lines: [] }));
++  const options = { trackId: "bullets", startTime: 0, text: "Short", style: { fontSize: 24 } };
++  const slide = engine.createTextClip({ ...options, metadata: { wrapWidthRatio: 0.4, tabAudioTextFit: { height: 120 } } });
++  const plain = engine.createTextClip(options);
++  const text = "A longer bullet ".repeat(30);
++  expect(engine.updateText(slide.id, text, 1280)).toMatchObject({ text, style: { fontSize: 12 } });
++  expect(engine.updateText(plain.id, text, 1280)).toMatchObject({ text, style: { fontSize: 24 } });
++});
++
++it("preserves a manually enlarged slide font unless the new wording overflows", () => {
++  const engine = new TitleEngine();
++  vi.spyOn(engine, "measureText").mockImplementation((text, style) => ({
++    width: 100, height: style.fontSize * (text === "Short edit" ? 2 : 4), lines: [],
++  }));
++  const slide = engine.createTextClip({ trackId: "title", startTime: 0, text: "Title",
++    style: { fontSize: 24 }, metadata: { wrapWidthRatio: 0.4, tabAudioTextFit: { height: 120, fontSize: 24 } } });
++  engine.updateTextClip(slide.id, { style: { fontSize: 36 } });
++  expect(engine.updateText(slide.id, "Short edit", 1280)).toMatchObject({ text: "Short edit", style: { fontSize: 36 } });
++  expect(engine.updateText(slide.id, "Longer edit", 1280)).toMatchObject({ text: "Longer edit", style: { fontSize: 30 } });
++});
+--- a/apps/web/src/components/editor/reference-workspace.css
++++ b/apps/web/src/components/editor/reference-workspace.css
+@@ -4478,2 +4478,11 @@
+ .workspace-stock-grid.is-compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+ .workspace-stock-grid.is-compact > button > span { height: 52px; }
++
++.workspace-timeline-text-label,
++.workspace-clip-header[data-clip-type="text"] strong {
++  font-family: Inter, "Noto Sans TC", "Noto Sans JP", system-ui, sans-serif;
++}
++
++.workspace-preview-meta > span:last-child {
++  font-family: ui-monospace, "Noto Sans TC", "Noto Sans JP", monospace;
++}
 --- a/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
 +++ b/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
 @@ -28 +28,3 @@
