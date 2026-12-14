@@ -267,6 +267,10 @@ test("hosted AI exposes clip naming and native caption editing tools", () => {
   for (const { function: { name } } of tools) assert.doesNotThrow(() => assertTabAudioTool(name));
   const input = editorAIInput({ tools, messages: [{ role: "user", content: "Edit these captions." }] });
   assert.deepEqual(input.tools, tools.map(tool => tool.function));
+  const prompt = input.messages[0].content;
+  for (const { function: { name } } of tools) assert.ok(prompt.includes(name), `Missing ${name} from the system prompt`);
+  assert.match(prompt, /Use transcribe_clip to transcribe a clip's audio and cut_words to cut using the returned word timings/);
+  assert.doesNotMatch(prompt, /cannot[^.]*transcribe audio/i);
 });
 
 test("hosted AI compacts large and older tool replies while preserving the newest replies and tool IDs", () => {
