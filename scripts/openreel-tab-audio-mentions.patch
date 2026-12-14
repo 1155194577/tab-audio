@@ -157,7 +157,7 @@
    const contentRef = useRef<HTMLDivElement>(null), scrollRef = useRef<HTMLDivElement>(null);
    const [sheetTop, setSheetTop] = useState(() => 58 + Math.round(window.innerWidth * 9 / 16));
    useEffect(() => {
-@@ -24,22 +26,27 @@
+@@ -24,22 +26,28 @@
      if (viewport) viewport.scrollTop = viewport.scrollHeight;
    }, [open, activity, error, pendingConfirm]);
    const android = /Android/i.test(navigator.userAgent);
@@ -169,6 +169,7 @@
 +      onEscapeKeyDown={event => {
 +        if (!mentions.suggestions) return;
 +        event.preventDefault();
++        event.stopPropagation();
 +        mentions.dismiss();
 +      }}
        onOpenAutoFocus={event => { event.preventDefault(); contentRef.current?.focus({ preventScroll: true }); }}>
@@ -189,7 +190,7 @@
    const t = useT();
    const status = useChatStore(s => s.status), send = useChatStore(s => s.send), stop = useChatStore(s => s.stop);
    const busy = status === "running" || status === "awaiting_confirm";
-@@ -53,10 +60,11 @@
+@@ -53,10 +61,11 @@
      if (useChatStore.getState().messages === before) onDraftChange(current => current || text);
    };
    return <div className="mobile-ai-composer">
