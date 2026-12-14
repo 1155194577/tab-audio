@@ -1,6 +1,8 @@
 const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const lineLength = 42;
 export const maxSlides = 12;
+export const maxVideoBullets = 5;
+export const maxVideoBulletLength = 140;
 export const videoSlideLayouts = {
   bullets: "Title and bullets",
   title: "Title only",
@@ -67,11 +69,16 @@ function templateSlides(words, name) {
     const sentences = notes.match(/[^.!?。！？]+[.!?。！？]?/gu) ?? [];
     slides.push({ firstWord: range[0].id, lastWord: range.at(-1).id,
       title: truncate(wordText(range.slice(0, 8)), 100),
-      bullets: sentences.map(text => text.trim()).filter(Boolean).slice(0, 4).map(text => truncate(text, 140)),
+      bullets: sentences.map(text => text.trim()).filter(Boolean).slice(0, 4).map(text => truncate(text, maxVideoBulletLength)),
       notes: truncate(notes, 4000) });
     start = end;
   }
   return slides;
+}
+
+export function validVideoBullets(bullets) {
+  return Array.isArray(bullets) && bullets.length <= maxVideoBullets &&
+    bullets.every(bullet => typeof bullet === "string" && bullet.trim() && length(bullet) <= maxVideoBulletLength);
 }
 
 export function validVideoSlides(slides, words) {
@@ -83,8 +90,7 @@ export function validVideoSlides(slides, words) {
         slide.lastWord < slide.firstWord || (ids.size ? !ids.has(slide.firstWord) || !ids.has(slide.lastWord) :
           slide.firstWord !== 0 || slide.lastWord !== 0) ||
         typeof slide.title !== "string" || !slide.title.trim() || length(slide.title) > 100 ||
-        !Array.isArray(slide.bullets) || slide.bullets.length > 5 ||
-        slide.bullets.some(bullet => typeof bullet !== "string" || !bullet.trim() || length(bullet) > 140) ||
+        !validVideoBullets(slide.bullets) ||
         typeof slide.notes !== "string" || length(slide.notes) > 4000 ||
         (slide.layout !== undefined && (typeof slide.layout !== "string" || !Object.hasOwn(videoSlideLayouts, slide.layout)))) return false;
     last = slide.lastWord;
@@ -143,8 +149,8 @@ export async function generateVideoSlides(ai, words, name, current, feedback) {
           const notes = copy?.[`notes_${number}`];
           return { firstWord, lastWord, ...(slideLayout === undefined ? {} : { layout: slideLayout }),
             title: typeof title === "string" ? truncate(title.trim(), 100) : title,
-            bullets: Array.isArray(bullets) ? bullets.filter(bullet => typeof bullet === "string" && bullet.trim()).slice(0, 5)
-              .map(bullet => truncate(bullet.trim(), 140)) : bullets,
+            bullets: Array.isArray(bullets) ? bullets.filter(bullet => typeof bullet === "string" && bullet.trim())
+              .slice(0, maxVideoBullets).map(bullet => truncate(bullet.trim(), maxVideoBulletLength)) : bullets,
             notes: typeof notes === "string" && notes.trim() ? truncate(notes.trim(), 4000) : sections[i].transcript };
         });
         if (validVideoSlides(slides, words)) return { slides, generation: "workers-ai" };

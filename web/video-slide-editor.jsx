@@ -1,11 +1,22 @@
 import { Box, Button, Dialog, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
-import { maxSlides, videoSlideLayouts } from "../worker/video-draft.js";
+import { maxSlides, maxVideoBulletLength, maxVideoBullets, videoSlideLayouts } from "../worker/video-draft.js";
 import { paintVideoSlide, videoFonts, videoHeight, videoTimeline, videoWidth } from "./video-media.js";
-import { clampVideoSlideIndex, insertVideoSlide, moveVideoSlide } from "./video-slides.js";
+import { clampVideoSlideIndex, editVideoBullets, insertVideoSlide, moveVideoSlide } from "./video-slides.js";
 
 const stamp = time => `${Number(time).toFixed(2)} s`;
 const numeric = value => value === "" ? "" : Number(value);
+
+function SlideBullets({ bullets, disabled, onChange }) {
+  const [rejected, setRejected] = useState(false);
+  return <TextField label="Bullets (one per line)" multiline minRows={2} value={bullets.join("\n")} disabled={disabled}
+    helperText={`${rejected ? "Change not applied. " : ""}Up to ${maxVideoBullets} bullets of ${maxVideoBulletLength} characters each.`}
+    onChange={event => {
+      const next = editVideoBullets(event.target.value);
+      setRejected(next === null);
+      if (next) onChange(next);
+    }} />;
+}
 
 function SlideCanvas({ slide, index, total, presenting = false }) {
   const canvas = useRef(null);
@@ -78,8 +89,7 @@ export function VideoSlideEditor({ slides, words, duration, disabled, changeSlid
         <TextField label={slide.layout === "quote" ? "Quote" : "Slide title"} value={slide.title} disabled={disabled}
           onChange={event => update({ title: event.target.value })} />
         {slide.layout !== "title" && slide.layout !== "quote" &&
-          <TextField label="Bullets (one per line)" multiline minRows={2} value={slide.bullets.join("\n")} disabled={disabled}
-            onChange={event => update({ bullets: event.target.value.split("\n") })} />}
+          <SlideBullets key={index} bullets={slide.bullets} disabled={disabled} onChange={bullets => update({ bullets })} />}
         <TextField label="Speaker notes" multiline minRows={2} value={slide.notes} disabled={disabled}
           onChange={event => update({ notes: event.target.value })} />
         <Stack direction={{ xs: "column", sm: "row" }} gap={1}>

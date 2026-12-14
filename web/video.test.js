@@ -9,7 +9,7 @@ import { readWav } from "../worker/voice-wav.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
 import { paintVideo, videoPptx, videoSrt, videoTimeline } from "./video-media.js";
 import { videoOpenSlide } from "./video-open-slide.js";
-import { clampVideoSlideIndex, insertVideoSlide, moveVideoSlide } from "./video-slides.js";
+import { clampVideoSlideIndex, editVideoBullets, insertVideoSlide, moveVideoSlide, normalizeVideoBullets } from "./video-slides.js";
 
 const words = [
   { id: 1, text: "Good", start: 0.08, end: 0.3 },
@@ -88,6 +88,19 @@ test("adding and moving slides keep the timed draft ordered and non-overlapping"
   ]);
   assert.ok(validVideoSlides(moved, words));
   assert.equal(validVideoSlides([{ ...first, layout: "toString" }], words), false);
+});
+
+test("bullet edits keep hidden bullets within the draft save limits", () => {
+  const text = `  ${"🎵".repeat(140)}  \n\nTwo\nThree\nFour\nFive\n`;
+  const lines = editVideoBullets(text);
+  assert.equal(lines.join("\n"), text);
+  assert.equal(editVideoBullets(text + "Six"), null);
+  assert.equal(editVideoBullets("🎵".repeat(141)), null);
+  const bullets = normalizeVideoBullets(lines);
+  assert.deepEqual(bullets, ["🎵".repeat(140), "Two", "Three", "Four", "Five"]);
+  for (const layout of ["title", "quote"]) {
+    assert.ok(validVideoSlides([{ firstWord: 1, lastWord: 2, title: "Opening", notes: "", layout, bullets }], words));
+  }
 });
 
 test("timed canvas and PPTX reflect the same slide layouts and retain captions or notes", async () => {

@@ -13,6 +13,7 @@ import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoRes
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 import { videoOpenSlide } from "./video-open-slide.js";
 import { VideoSlideEditor } from "./video-slide-editor.jsx";
+import { normalizeVideoBullets } from "./video-slides.js";
 
 const theme = editorTheme("light");
 const stage = { waiting: "Not uploaded", rejected: "Upload rejected", queued: "Queued", processing: "Transcribing", failed: "ASR failed", ready: "Drafting slides" };
@@ -169,7 +170,7 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
       </>}
       <Stack direction="row" gap={1}>
         <Button variant="contained" disabled={disabled || !dirty} onClick={() => act("edit", {
-          slides: slides.map(slide => ({ ...slide, bullets: slide.bullets.map(bullet => bullet.trim()).filter(Boolean) })), cues,
+          slides: slides.map(slide => ({ ...slide, bullets: normalizeVideoBullets(slide.bullets) })), cues,
         })}>Save changes</Button>
         <Button disabled={disabled || !dirty} onClick={discard}>Discard changes</Button>
       </Stack>

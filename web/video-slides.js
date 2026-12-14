@@ -1,6 +1,13 @@
-import { maxSlides } from "../worker/video-draft.js";
+import { maxSlides, validVideoBullets } from "../worker/video-draft.js";
 
 export const clampVideoSlideIndex = (index, count) => Math.max(0, Math.min(index, count - 1));
+
+export const normalizeVideoBullets = bullets => bullets.map(bullet => bullet.trim()).filter(Boolean);
+
+export function editVideoBullets(text) {
+  const lines = text.split("\n");
+  return validVideoBullets(normalizeVideoBullets(lines)) ? lines : null;
+}
 
 export function moveVideoSlide(slides, from, to) {
   if (from === to || !slides[from] || !slides[to]) return slides;
