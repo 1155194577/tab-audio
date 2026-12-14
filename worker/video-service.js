@@ -1,3 +1,4 @@
+import { withAIGateway } from "./ai-gateway.js";
 import { ensureAccount, getAccount } from "./usage.js";
 import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "./video-draft.js";
 import { callVoiceTool, getVoiceTranscript, uploadVoiceFiles, VoiceAllowanceError, withCharge } from "./voice-service.js";
@@ -135,7 +136,7 @@ async function handleDraft(request, env, subject, file, duration, key, readBody)
   if (!input) return fail("Invalid review request.", 400);
   if (input.action === "draft") {
     if (draft) return withDraft(words, draft);
-    const initial = await generateVideoSlides(env.AI, words, file.name);
+    const initial = await generateVideoSlides(withAIGateway(env, { metadata: { surface: "video-slides" } }), words, file.name);
     const state = { approved: false, revision: 1, versions: [{ ...initial, cues: createVideoCues(words), id: 1,
       kind: "Draft", createdAt: Date.now() }] };
     if (!await writeJson(env.VOICE, key, state)) return conflict();
@@ -156,7 +157,7 @@ async function handleDraft(request, env, subject, file, duration, key, readBody)
     if (typeof input.feedback !== "string" || !input.feedback.trim() || input.feedback.length > 1500) {
       return fail("Enter feedback of up to 1,500 characters.", 400);
     }
-    const revised = await generateVideoSlides(env.AI, words, file.name, current.slides, input.feedback.trim());
+    const revised = await generateVideoSlides(withAIGateway(env, { metadata: { surface: "video-slides" } }), words, file.name, current.slides, input.feedback.trim());
     if (revised.generation !== "workers-ai") return fail("AI could not revise the slides. Your saved version is unchanged; try again or edit manually.", 502);
     version = { ...revised, cues: current.cues, kind: "Revision" };
   } else if (input.action === "restore") {
