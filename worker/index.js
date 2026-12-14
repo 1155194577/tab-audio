@@ -193,7 +193,10 @@ export default {
       if (billing && !enabled) return fail("Billing not configured", 503);
       const now = new Date();
       const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
-      if (path === "/api/mcp/key") return json(await manageKey(env.DB, user.sub, request.method));
+      if (path === "/api/mcp/key") {
+        const key = await manageKey(env.DB, user.sub, request.method, user.qaSessionDigest);
+        return key ? json(key) : fail("Sign in required", 401);
+      }
       const usage = row => describeUsage(row, now, enabled && !user.qa);
       if (path === "/api/usage") {
         return json({ ...usage(account), storage: await accountStorage(env, user.sub, account.plan, enabled && !user.qa) });

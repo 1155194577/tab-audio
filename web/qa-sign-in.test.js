@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { manageKey } from "../worker/mcp-keys.js";
 import worker from "../worker/index.js";
 import { clearQASession, qaAccountRequest, readQASession, saveQASession } from "./qa-session.js";
 
@@ -13,7 +14,7 @@ const grant = char => "qag_" + char.repeat(64);
 function database(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const file of ["0001_accounts.sql", "0007_qa_sign_in.sql"]) {
+  for (const file of ["0001_accounts.sql", "0002_voice_mcp.sql", "0007_qa_sign_in.sql", "0008_qa_mcp_session.sql"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8"));
   }
   return {
@@ -101,6 +102,33 @@ test("QA redemption fails closed without the limiter and respects its decision",
   const result = await worker.fetch(request(), { DB: {}, QA_SIGN_IN_LIMIT: { limit: async () => ({ success: false }) } });
   assert.equal(result.status, 429);
   assert.equal(result.headers.get("Retry-After"), "60");
+});
+
+test("QA MCP keys are only valid while the issuing QA session is active", async t => {
+  const { sqlite, DB } = database(t);
+  const env = { DB, QA_SIGN_IN_LIMIT: { limit: async () => ({ success: true }) } };
+  const execute = (path, init) => worker.fetch(new Request(origin + path, init), env);
+  const session = "qa_" + "a".repeat(64);
+  const issuingDigest = sha256(session);
+  const insert = sqlite.prepare("INSERT INTO qa_sessions (digest, expires_at) VALUES (?, unixepoch() + 600)");
+  insert.run(issuingDigest);
+  const headers = { Origin: origin, Authorization: `Bearer ${session}` };
+  const issue = await execute("/api/mcp/key", { method: "POST", headers });
+  assert.equal(issue.status, 200);
+  const { key } = await issue.json();
+  const call = () => execute("/mcp", {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+  });
+  assert.equal((await call()).status, 200);
+  const updateExpiry = sqlite.prepare("UPDATE qa_sessions SET expires_at = unixepoch() + ? WHERE digest = ?");
+  updateExpiry.run(-1, issuingDigest);
+  assert.equal((await call()).status, 401);
+  updateExpiry.run(600, issuingDigest);
+  assert.equal((await execute("/api/qa/logout", { method: "POST", headers })).status, 200);
+  insert.run(sha256("qa_" + "b".repeat(64)));
+  assert.equal((await call()).status, 401);
+  assert.equal(await manageKey(DB, "qa:devin", "POST", issuingDigest), null);
 });
 
 test("browser QA tokens stay in their session store and are never sent cross-origin or via redirects", () => {

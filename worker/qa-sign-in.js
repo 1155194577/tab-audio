@@ -11,9 +11,10 @@ const fail = (error, status, headers) => json({ error }, status, headers);
 
 export async function authenticateQA(db, token) {
   if (!db || !sessionPattern.test(token)) return null;
+  const sessionDigest = await digest(token);
   const row = await db.prepare("SELECT 1 FROM qa_sessions WHERE digest = ? AND revoked = 0 AND expires_at > unixepoch()")
-    .bind(await digest(token)).first();
-  return row ? { sub: qaSubject, name: "QA tester", qa: true } : null;
+    .bind(sessionDigest).first();
+  return row ? { sub: qaSubject, name: "QA tester", qa: true, qaSessionDigest: sessionDigest } : null;
 }
 
 export async function handleQASignIn(request, env, url, readBody) {

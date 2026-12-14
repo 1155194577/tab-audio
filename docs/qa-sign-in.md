@@ -4,7 +4,7 @@ Use only synthetic QA data. All testers share the fixed Free-plan `qa:devin` acc
 including its normal allowance, storage, and history. Billing is disabled for QA.
 This is an alternative authenticated QA flow; it does not test Google or Authgear login.
 
-After migration `0007_qa_sign_in.sql` has been applied to the target D1 database and
+After migrations `0007_qa_sign_in.sql` and `0008_qa_mcp_session.sql` have been applied to the target D1 database and
 the Worker is deployed, run from the repo with Node and an authorized
 `CLOUDFLARE_API_TOKEN` in the environment:
 
@@ -34,6 +34,6 @@ can revoke every outstanding grant and QA session and remove the QA MCP key:
 node scripts/qa-grant.mjs revoke
 ```
 
-Delete synthetic projects, revoke any MCP key you create, and close QA rooms
-after testing. QA logout is not a revocation of separately issued MCP or
-collaboration credentials.
+Delete synthetic projects and close QA rooms after testing. A QA MCP key stops
+working when the session that issued it expires or is revoked. QA logout does
+not revoke collaboration credentials.
