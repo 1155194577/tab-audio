@@ -733,3 +733,260 @@
    }, [text, busy, connected, send, setText]);
  
    const onKeyDown = useCallback(
+--- a/apps/web/src/components/editor/EditorInterface.tsx
++++ b/apps/web/src/components/editor/EditorInterface.tsx
+@@ -46,6 +46,8 @@
+ import { startLinkedCompHost } from "../../services/linked-comp-host";
+ import "./editor-responsive.css";
+ import { useT } from "@openreel/i18n/react";
++import { ChromeLayoutMenu, useHiddenChrome, type ChromeRegion } from "../../services/tab-audio-chrome";
++import { useChatPip } from "../../services/tab-audio-chat-pip";
+ 
+ // Spotlight tours: loaded on the web build (first-run auto-start) or when a tour is requested; never on the desktop first-paint path.
+ const TourHost = React.lazy(() => import("./tour/TourHost"));
+@@ -392,6 +394,10 @@
+   const [timelineVh, setTimelineVh] = useDockSize("timelineVh");
+ 
+   const chatVisible = panels.agentChat?.visible ?? false;
++  const hiddenChrome = useHiddenChrome((state) => state.hidden);
++  const isHidden = (region: ChromeRegion) => hiddenChrome.includes(region);
++  const chatDetached = useChatPip((state) => state.window !== null);
++  const chatInGrid = chatVisible && !chatDetached;
+   useEffect(() => {
+     if (chatVisible) {
+       setHasOpenedChat(true);
+@@ -540,9 +546,17 @@
+   // Grid template uses inline CSS for the resizable columns. The CSS
+   // variables `--media-w`, `--inspector-w`, `--tl-height` are kept in
+   // sync via the effect above so other components can use them too.
+-  const effectiveTimelineVh = timelineMaximized
+-    ? COMPACT_TIMELINE_VH
+-    : timelineVh;
++  const timelineHidden = isHidden("timeline");
++  const effectiveTimelineVh = timelineHidden
++    ? 0
++    : timelineMaximized
++      ? COMPACT_TIMELINE_VH
++      : timelineVh;
++  const railVisible = !isHidden("rail");
++  const stageVisible = !isHidden("stage");
++  const leftVisible = !isHidden("left");
++  const rightVisible = !isHidden("right");
++  const leftWidth = chatInGrid ? chatWidth : mediaWidth;
+   const gridStyle: React.CSSProperties = compact
+     ? {
+         gridTemplateColumns: "minmax(0, 1fr)",
+@@ -552,9 +566,9 @@
+         gridTemplateAreas: compactPanel === "media" ? "'stage' 'rail' 'media'" : `'stage' '${compactPanel}'`,
+       }
+     : {
+-        gridTemplateColumns: `${RAIL_WIDTH}px ${chatVisible ? chatWidth : mediaWidth}px ${RESIZE_HANDLE}px minmax(0, 1fr) ${RESIZE_HANDLE}px ${inspectorWidth}px`,
+-        gridTemplateRows: `minmax(0, 1fr) ${RESIZE_HANDLE}px ${effectiveTimelineVh}vh`,
+-        gridTemplateAreas: chatVisible
++        gridTemplateColumns: `${railVisible ? RAIL_WIDTH : 0}px ${leftVisible ? leftWidth : 0}px ${leftVisible ? RESIZE_HANDLE : 0}px ${stageVisible ? "minmax(0, 1fr)" : 0}px ${rightVisible ? RESIZE_HANDLE : 0}px ${rightVisible ? inspectorWidth : 0}px`,
++        gridTemplateRows: `minmax(0, 1fr) ${timelineHidden ? 0 : RESIZE_HANDLE}px ${effectiveTimelineVh}vh`,
++        gridTemplateAreas: chatInGrid
+           ? "'rail chat mh stage ih inspector' 'th th th th th th' 'timeline timeline timeline timeline timeline timeline'"
+           : "'rail media mh stage ih inspector' 'th th th th th th' 'timeline timeline timeline timeline timeline timeline'",
+       };
+@@ -566,7 +580,7 @@
+       data-platform={phone ? /Android/i.test(navigator.userAgent) ? "android" : "ios" : undefined}
+       className={`editor-shell w-full h-full bg-bg text-fg overflow-hidden font-sans select-none relative z-20 flex flex-col ${compact ? "editor-compact" : ""} ${phone ? "editor-phone" : ""}`}
+     >
+-      <Toolbar />
++      {!isHidden("toolbar") && <Toolbar />}
+       <ProjectLockBanner />
+       <MissingFontsBanner />
+ 
+@@ -578,13 +592,13 @@
+       <div className="editor-body flex-1 min-h-0 flex">
+ 
+         <div
+-          className={`editor-workspace flex-1 min-w-0 min-h-0 grid gap-0 bg-bg ${chatVisible && !compact ? "ai-workspace-grid" : ""}`}
++          className={`editor-workspace flex-1 min-w-0 min-h-0 grid gap-0 bg-bg ${chatInGrid && !compact ? "ai-workspace-grid" : ""}`}
+           style={gridStyle}
+         >
+-        <div className="editor-rail" style={{ gridArea: "rail" }} hidden={compact && compactPanel !== "media"}><EditorActionRail /></div>
++        <div className="editor-rail" style={{ gridArea: "rail" }} hidden={!railVisible || (compact && compactPanel !== "media")}><EditorActionRail /></div>
+         <div
+           id="editor-panel-media"
+-          hidden={chatVisible || (compact && compactPanel !== "media")}
++          hidden={!leftVisible || chatInGrid || (compact && compactPanel !== "media")}
+           className="editor-panel bg-bg-1 min-w-0 min-h-0 overflow-hidden workspace-surface"
+           style={{ gridArea: "media" }}
+         >
+@@ -597,13 +611,13 @@
+           hidden={compact}
+           className="editor-resizer grid place-items-center cursor-col-resize group/h"
+           style={{ gridArea: "mh" }}
+-          onMouseDown={beginResize(chatVisible ? "chat" : "media")}
++          onMouseDown={beginResize(chatInGrid ? "chat" : "media")}
+           role="separator"
+           aria-label={t("Resize media panel")}
+           aria-orientation="vertical"
+-          aria-valuenow={chatVisible ? chatWidth : mediaWidth}
++          aria-valuenow={chatInGrid ? chatWidth : mediaWidth}
+           tabIndex={0}
+-          onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); if (chatVisible) setChatWidth(w => clamp(w + (e.key === "ArrowRight" ? 20 : -20), MIN_CHAT_W, MAX_CHAT_W)); else setMediaWidth((w) => clamp(w + (e.key === "ArrowRight" ? 20 : -20), MIN_MEDIA_W, MAX_MEDIA_W)); } }}
++          onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); if (chatInGrid) setChatWidth(w => clamp(w + (e.key === "ArrowRight" ? 20 : -20), MIN_CHAT_W, MAX_CHAT_W)); else setMediaWidth((w) => clamp(w + (e.key === "ArrowRight" ? 20 : -20), MIN_MEDIA_W, MAX_MEDIA_W)); } }}
+         >
+           <span className="h-10 w-1 rounded-full bg-transparent group-hover/h:bg-accent/40 transition-colors" />
+         </div>
+@@ -611,6 +625,7 @@
+         <div
+           className="editor-stage relative bg-stage-bg min-w-0 min-h-0 overflow-hidden workspace-surface"
+           style={{ gridArea: "stage" }}
++          hidden={isHidden("stage")}
+         >
+           <PanelErrorBoundary name="Stage">
+             <Preview />
+@@ -634,16 +649,16 @@
+ 
+         <div
+           id="editor-panel-inspector"
+-          hidden={compact && compactPanel !== "inspector"}
++          hidden={!rightVisible || (compact && compactPanel !== "inspector")}
+           className="editor-panel bg-bg-1 min-w-0 min-h-0 overflow-hidden workspace-surface"
+           style={{ gridArea: "inspector" }}
+         >
+           <PanelErrorBoundary name="Inspector">
+-            {chatVisible && !compact ? <React.Suspense fallback={null}><ChangesPanel /></React.Suspense> : <InspectorPanel />}
++            {chatInGrid && !compact ? <React.Suspense fallback={null}><ChangesPanel /></React.Suspense> : <InspectorPanel />}
+           </PanelErrorBoundary>
+         </div></>
+ 
+-        {(chatVisible || hasOpenedChat) && (
++        {(chatInGrid || hasOpenedChat) && (
+           <>
+             <div
+               hidden
+@@ -662,7 +677,7 @@
+ 
+             <div
+               id="editor-panel-chat"
+-              hidden={phone || !chatVisible || (compact && compactPanel !== "chat")}
++              hidden={phone || !chatInGrid || (compact && compactPanel !== "chat")}
+               className="editor-panel bg-bg-1 min-w-0 min-h-0 overflow-hidden workspace-surface"
+               style={{ gridArea: "chat" }}
+             >
+@@ -694,7 +709,7 @@
+ 
+         <div
+           id="editor-panel-timeline"
+-          hidden={compact && compactPanel !== "timeline"}
++          hidden={timelineHidden || (compact && compactPanel !== "timeline")}
+           className="editor-panel bg-tl-bg min-w-0 min-h-0 overflow-hidden flex flex-col workspace-surface"
+           style={{ gridArea: "timeline" }}
+         >
+@@ -741,7 +756,7 @@
+       </div>
+ 
+       {!phone && (
+-        <footer data-testid="editor-status-bar" className="flex h-7 shrink-0 items-center justify-between border-t border-border bg-bg-1 px-1">
++        <footer data-testid="editor-status-bar" hidden={isHidden("statusbar")} className="flex h-7 shrink-0 items-center justify-between border-t border-border bg-bg-1 px-1">
+           <BackgroundTasksIndicator />
+         </footer>
+       )}
+@@ -811,6 +826,7 @@
+       <WorkspaceSaveDialog />
+       <ClipSpeedDialog />
+       {tourHostWanted ? <React.Suspense fallback={null}><TourHost /></React.Suspense> : null}
++      <ChromeLayoutMenu />
+     </div>
+   );
+ };
+--- a/apps/web/src/components/editor/chat/ChangesPanel.tsx
++++ b/apps/web/src/components/editor/chat/ChangesPanel.tsx
+@@ -3,6 +3,7 @@
+ import { getTimelineItems } from "@openreel/core";
+ import { Check, Eye, Sparkles } from "lucide-react";
+ import { editingToolReadOnly } from "../../../services/agent/editing-tools";
++import { ChromeClose } from "../../../services/tab-audio-chrome";
+ import { resolveAIEditTarget } from "../../../services/agent/edit-target";
+ import { jumpToAIEdit } from "../../../services/agent/edit-navigation";
+ import { useChatStore, type ChatMessage } from "../../../stores/chat-store";
+@@ -59,6 +60,7 @@
+       <header>
+         <strong>{t("Changes")} <span>{count}</span></strong>
+         <small>{t("Click to jump · ⌘Z undoes one")}</small>
++        <ChromeClose region="right" />
+       </header>
+       <ScrollArea className="flex-1 min-h-0">
+         <div className="workspace-changes-list">
+--- a/apps/web/src/components/editor/chat/ChatPanel.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.tsx
+@@ -1,5 +1,6 @@
+ import type { JSX } from "react";
+ import { lazy, Suspense, useEffect, useRef, useState } from "react";
++import { createPortal } from "react-dom";
+ import {
+   Button as ShadcnButton,
+   DropdownMenu,
+@@ -38,6 +39,8 @@
+ import { EditSharingPanel } from "./EditSharingPanel";
+ import { useEditorWorkspaceStore } from "../../../stores/editor-workspace-store";
+ import { useAIConnectionStore } from "../../../stores/ai-connection-store";
++import { useChatPip, openChatPip, closeChatPip } from "../../../services/tab-audio-chat-pip";
++import { toast } from "../../../stores/notification-store";
+ import { aiModelLabel, aiProviderLabel, isConnectionReady } from "./ai-connection-labels";
+ import { ConnectionStatus } from "../AIConnectionStatus";
+ import { CHAT_STARTER_PROMPTS } from "../../onboarding/ai/starter-prompts";
+@@ -155,6 +158,7 @@
+   const [historyOpen, setHistoryOpen] = useState(false);
+   const [sharingOpen, setSharingOpen] = useState(false);
+   const connection = useAIConnectionStore();
++  const pipWindow = useChatPip((state) => state.window);
+ 
+   useEffect(() => {
+     const el = scrollRef.current?.querySelector<HTMLDivElement>("[data-radix-scroll-area-viewport]");
+@@ -244,7 +248,7 @@
+       <span className={configured ? "is-configured" : ""} aria-hidden/><span>{configured ? `${providerName} · ${aiModelLabel(connection.provider, connection.model)}` : t("Connect a model")}</span>
+     </ShadcnButton></DropdownMenuTrigger>{actionMenu}</DropdownMenu>}
+     auxiliary={auxiliary}>{conversation}</MobileAISheet></Suspense>;
+-  return (
++  const chatPanel = (
+     <div className="workspace-chat relative flex h-full flex-col bg-bg-1" data-tour="ai-chat">
+       <header className="workspace-chat-header">
+         <span className="shrink-0 text-[13px] font-semibold text-fg">
+@@ -268,6 +272,18 @@
+         </ShadcnButton>
+         <div className="workspace-chat-actions ml-auto flex items-center">
+           <ShadcnButton
++            aria-label={pipWindow ? t("Dock the assistant") : t("Float the assistant in its own window")}
++            title={pipWindow ? t("Dock the assistant") : t("Float the assistant in its own window (Chrome)")}
++            variant="ghost"
++            onClick={() => {
++              if (pipWindow) { closeChatPip(); return; }
++              void openChatPip().catch((reason: unknown) => toast.error(t("Floating assistant"), reason instanceof Error ? reason.message : t("Could not open the window.")));
++            }}
++          >
++            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>
++          </ShadcnButton>
++          {onClose && <ShadcnButton aria-label={t("Close assistant")} title={t("Close assistant")} variant="ghost" onClick={onClose}>✕</ShadcnButton>}
++          <ShadcnButton
+             aria-label={t("New chat")}
+             title={t("New chat")}
+             variant="ghost"
+@@ -310,5 +326,6 @@
+       <Suspense fallback={null}><CoachMarks/></Suspense>
+     </div>
+   );
++  return pipWindow ? createPortal(chatPanel, pipWindow.document.body) : chatPanel;
+ }
+ 
+--- a/apps/web/src/components/editor/Timeline.tsx
++++ b/apps/web/src/components/editor/Timeline.tsx
+@@ -1,4 +1,5 @@
+ import { useEditorWorkspaceStore } from "../../stores/editor-workspace-store";
++import { ChromeClose } from "../../services/tab-audio-chrome";
+ import { translateNow } from "@openreel/i18n/translate";
+ import { useT } from "@openreel/i18n/react";
+ import { getPrimarySelectedTrackId } from "./timeline/primary-track";
+@@ -1484,6 +1485,7 @@
+         <RenderCacheControls />
+         <div className="workspace-timeline-summary">{t("{count} tracks ·", { count: tracks.length })} {project.timeline.duration > 0 ? t("{count} clips", { count: tracks.reduce((sum,track) => sum+track.clips.length,0)+(project.textClips?.length??0)+(project.shapeClips?.length??0)+(project.svgClips?.length??0)+(project.stickerClips?.length??0) }) : t("empty")}</div>
+         <Slider aria-label={t("Timeline zoom")} className="workspace-timeline-zoom" min={ZOOM_PRESETS.MIN} max={ZOOM_PRESETS.MAX} value={[pixelsPerSecond]} onValueChange={([value]) => setZoom(value)} />
++        <ChromeClose region="timeline" />
+       </div>
+   );
+ 
