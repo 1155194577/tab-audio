@@ -96,3 +96,32 @@
          onChange={(e) =>
            useProjectStore.getState().updateTextContent(clipId, e.target.value)
          }
+--- a/apps/web/src/services/project-fonts.ts
++++ b/apps/web/src/services/project-fonts.ts
+@@ -78,3 +78,9 @@
+ export async function ensureProjectFonts(project: Pick<Project, "textClips" | "timeline" | "motionCompositions">): Promise<void> {
+-  await Promise.all(collectProjectFonts(project).map((font) => ensureFontFamily(font.family, font.weight, font.sample)));
++  await Promise.all(collectProjectFonts(project).map(async (font) => {
++    try {
++      await ensureFontFamily(font.family, font.weight, font.sample);
++    } catch (error) {
++      if (font.family !== "Noto Sans JP" && font.family !== "Noto Sans TC") throw error;
++    }
++  }));
+ }
+--- a/apps/web/src/services/project-fonts.test.ts
++++ b/apps/web/src/services/project-fonts.test.ts
+@@ -50,3 +50,13 @@
+     await ensureProjectFonts(modified);
+     expect(load).toHaveBeenCalledWith('700 48px "Inter"', "Olá 字幕");
+   });
++
++  it("allows export to continue when a slide font cannot be downloaded", async () => {
++    const project = createEmptyProject("Slide fonts");
++    const modified = { ...project, timeline: { ...project.timeline, subtitles: [
++      { id: "subtitle", text: "字幕", startTime: 0, endTime: 1, style: { fontFamily: "Noto Sans TC", fontSize: 24, color: "white", backgroundColor: "black", position: "bottom" as const } },
++    ] } };
++    const ready = ensureProjectFonts(modified);
++    document.querySelector('link[data-openreel-font="Noto Sans TC"]')!.dispatchEvent(new Event("error"));
++    await expect(ready).resolves.toBeUndefined();
++  });
