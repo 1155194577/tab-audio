@@ -569,7 +569,7 @@
 +import { useUIStore } from "../../../stores/ui-store";
  import { toast } from "../../../stores/notification-store";
  import { useTimelineStore } from "../../../stores/timeline-store";
-@@ -285,9 +286,12 @@
+@@ -285,9 +286,15 @@
              ) : (
 -              <span
 -                className="workspace-track-name block truncate cursor-grab active:cursor-grabbing"
@@ -577,7 +577,10 @@
 +                type="button"
 +                className="workspace-track-name block w-full truncate text-left cursor-grab active:cursor-grabbing"
 +                aria-pressed={active}
-+                onClick={() => useUIStore.getState().select({ type: "track", id: track.id })}
++                onClick={(event) => {
++                  event.stopPropagation();
++                  useUIStore.getState().select({ type: "track", id: track.id });
++                }}
                  onDoubleClick={startRename}
                >
                  {track.name || trackInfo.label}
@@ -611,7 +614,7 @@
 +import { createEmptyProject } from "../../../stores/project/project-helpers";
 +import { referSelectedTrackToAgent } from "../../../services/tab-audio-agent-ui";
 +import { TrackHeader } from "../timeline/TrackHeader";
-@@ -43,3 +45,20 @@
+@@ -43,3 +45,24 @@
  describe("ChatPanel empty state", () => {
 +  it("keeps a selected track reference when chat first opens", async () => {
 +    const project = createEmptyProject("Track reference QA", undefined, true);
@@ -619,7 +622,11 @@
 +    useProjectStore.getState().loadProject(project);
 +    useUIStore.getState().setPanelVisible("agentChat", false);
 +    const noop = () => undefined;
-+    render(<TrackHeader track={track} index={0} onDragStart={noop} onDragOver={noop} onDrop={noop} onDragEnd={noop} />);
++    render(
++      <div onClick={useUIStore.getState().clearSelection}>
++        <TrackHeader track={track} index={0} onDragStart={noop} onDragOver={noop} onDrop={noop} onDragEnd={noop} />
++      </div>
++    );
 +    fireEvent.click(screen.getByRole("button", { name: track.name }));
 +    try {
 +      expect(referSelectedTrackToAgent()).toBe(true);
