@@ -12,7 +12,7 @@ index 74ff8f9..289f076 100644
        }} /> : (
 diff --git a/apps/web/src/components/editor/chat/ChatAttachments.tsx b/apps/web/src/components/editor/chat/ChatAttachments.tsx
 new file mode 100644
-index 0000000..81fbcae
+index 0000000..1b80b4c
 --- /dev/null
 +++ b/apps/web/src/components/editor/chat/ChatAttachments.tsx
 @@ -0,0 +1,83 @@
@@ -36,7 +36,7 @@ index 0000000..81fbcae
 +  useEffect(() => {
 +    const previous = lastConversation.current;
 +    lastConversation.current = conversationId;
-+    if (previous && previous !== conversationId) { setImages([]); setError(""); }
++    if (previous && !conversationId) { setImages([]); setError(""); }
 +  }, [conversationId]);
 +
 +  const add = useCallback(async (files: File[]) => {
