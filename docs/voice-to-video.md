@@ -11,7 +11,7 @@ The Worker stores the batch and up to 20 revisions per file in private R2; reope
 
 ## Edit the video
 
-In a recording's review, save any pending changes and select **Edit video**. The built-in editor opens with the slide image clips, narration, and editable captions already on the timeline. To change the text inside a slide, edit it in Tab Audio and reopen the draft in the editor.
+In a recording's review, save any pending changes and select **Edit video**. The built-in editor opens with slide backgrounds, editable slide text, narration, and captions on the timeline. To change a slide's wording, select its clip in **Slide Titles & Quotes**, **Slide Bullets**, or **Slide Bullets · Right Column**, then edit **Text Content** in the inspector. If you have an older backup with slide text baked into the images, reopen the draft from Tab Audio to get editable text.
 
 Use **Export** to download the edited video as MP4, **Backup** to keep an editable copy, or **Back to Tab Audio** to return to the studio. Edits in the video editor do not change the original draft. You can also select **Download .oreelpack** from the recording's review to save a portable copy of the original draft and its media.
 

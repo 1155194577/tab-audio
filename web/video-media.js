@@ -14,7 +14,7 @@ export function videoTimeline(slides, words, duration) {
     end: byId.get(slide.lastWord)?.end ?? duration }));
 }
 
-function lines(ctx, text, width, limit) {
+export function videoTextLines(ctx, text, width, limit) {
   const result = [];
   let line = "";
   const tokens = text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|\s+/gu) ?? [];
@@ -54,13 +54,18 @@ export function paintVideo(canvas, timeline, cues, t) {
   paintVideoSlide(canvas, slide, current, timeline.length, cue);
 }
 
-export function paintVideoSlide(canvas, slide, index, total, cue) {
+export function paintVideoBackground(canvas) {
   const ctx = canvas.getContext("2d");
   const background = ctx.createLinearGradient(0, 0, videoWidth, videoHeight);
   background.addColorStop(0, "#101c31");
   background.addColorStop(1, "#273352");
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, videoWidth, videoHeight);
+}
+
+export function paintVideoSlide(canvas, slide, index, total, cue) {
+  paintVideoBackground(canvas);
+  const ctx = canvas.getContext("2d");
   ctx.textBaseline = "top";
   ctx.fillStyle = "#91e0c5";
   ctx.font = `700 20px ${font}`;
@@ -70,13 +75,13 @@ export function paintVideoSlide(canvas, slide, index, total, cue) {
     const quote = slide.layout === "quote";
     if (quote || slide.layout === "title") {
       ctx.font = `${quote ? "italic 500 62" : "700 72"}px ${font}`;
-      const heading = lines(ctx, quote ? `“${slide.title}”` : slide.title, 1070, 4);
+      const heading = videoTextLines(ctx, quote ? `“${slide.title}”` : slide.title, 1070, 4);
       ctx.textAlign = "center";
       heading.forEach((line, i) => ctx.fillText(line, videoWidth / 2, 325 + (i - heading.length / 2) * 78));
       ctx.textAlign = "left";
     } else {
       ctx.font = `700 48px ${font}`;
-      const heading = lines(ctx, slide.title, 1110, 2);
+      const heading = videoTextLines(ctx, slide.title, 1110, 2);
       heading.forEach((line, i) => ctx.fillText(line, 76, 95 + i * 54));
       const compact = slide.bullets.length >= 4 || slide.layout === "columns";
       ctx.font = `400 ${compact ? 22 : 27}px ${font}`;
@@ -87,7 +92,7 @@ export function paintVideoSlide(canvas, slide, index, total, cue) {
         for (const bullet of bullets) {
           if (!bullet.trim()) continue;
           ctx.fillText("•", x, y);
-          for (const line of lines(ctx, bullet, width, 2)) {
+          for (const line of videoTextLines(ctx, bullet, width, 2)) {
             ctx.fillText(line, x + 32, y);
             y += compact ? 25 : 31;
           }

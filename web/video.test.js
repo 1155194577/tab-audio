@@ -9,7 +9,7 @@ import { readWav } from "../worker/voice-wav.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
 import { isVideoEditorMobile } from "./video-editor-handoff.js";
 import { paintVideo, videoPptx, videoSrt, videoTimeline } from "./video-media.js";
-import { createOpenReelPackage, openReelSlideRanges } from "./video-openreel.js";
+import { createOpenReelPackage, exportOpenReelProject, openReelSlideRanges } from "./video-openreel.js";
 import { videoOpenSlide } from "./video-open-slide.js";
 import { clampVideoSlideIndex, editVideoBullets, insertVideoSlide, moveVideoSlide, normalizeVideoBullets } from "./video-slides.js";
 
@@ -100,7 +100,7 @@ test("an OpenReel backup contains separate, synced slide, narration and caption 
   const slide = new Blob(["slide image"], { type: "image/png" });
   const backup = await createOpenReelPackage({
     name: "錄音", narration, duration: 2, sampleRate: 48_000, channels: 2,
-    slides: [{ name: "Title", start: 0, end: 2, blob: slide }],
+    slides: [{ start: 0, end: 2, blob: slide }],
     cues: [{ text: "大家好。", start: 0.5, end: 1.2 }, { text: "Tail", start: 1.5, end: 2.2 }],
   }).arrayBuffer();
   const decoder = new TextDecoder();
@@ -112,7 +112,7 @@ test("an OpenReel backup contains separate, synced slide, narration and caption 
   assert.equal(project.name, "錄音");
   assert.deepEqual(project.timeline.tracks.map(({ name, clips }) =>
     [name, clips.map(({ mediaId, startTime, duration }) => [mediaId, startTime, duration])]),
-  [["Captions", []], ["Slides", [["slide-1", 0, 2]]], ["Narration", [["narration", 0, 2]]]]);
+  [["Captions", []], ["Slide Backgrounds", [["slide-1", 0, 2]]], ["Narration", [["narration", 0, 2]]]]);
   assert.deepEqual(project.textClips.map(({ trackId, text, startTime, duration }) => [trackId, text, startTime, duration]),
     [["captions", "大家好。", 0.5, 0.7], ["captions", "Tail", 1.5, 0.5]]);
   const [captions, slides, voice] = project.timeline.tracks;
@@ -129,6 +129,58 @@ test("an OpenReel backup contains separate, synced slide, narration and caption 
   assert.equal(audio.getUint16(22, true), 2);
   assert.deepEqual([44, 46, 48, 50].map(index => audio.getInt16(index, true)), [0, -32768, 32767, 16384]);
   assert.equal(decoder.decode(backup.slice(offset + narration.size)), "slide image");
+});
+
+test("OpenReel exports full, editable slide text above text-free backgrounds and below captions", async (t) => {
+  const png = new Blob(["background"], { type: "image/png" });
+  const ctx = {
+    createLinearGradient: () => ({ addColorStop() {} }),
+    fillRect: t.mock.fn(),
+    measureText(text) { return { width: Array.from(text).length * parseInt(this.font.match(/\d+px/)[0]) }; },
+  };
+  const canvas = { getContext: () => ctx, toBlob: callback => callback(png) };
+  const document = { createElement: () => canvas };
+  class OfflineAudioContext {
+    async decodeAudioData() {
+      return { duration: 8, sampleRate: 48_000, numberOfChannels: 1, length: 2, getChannelData: () => [0, 1] };
+    }
+  }
+  Object.assign(globalThis, { document, OfflineAudioContext });
+  t.after(() => { delete globalThis.document; delete globalThis.OfflineAudioContext; });
+
+  const title = "這個很長的標題要保留所有文字".repeat(6);
+  const bullet = "A long bullet that remains editable even when it wraps across several lines. ".repeat(2).trim();
+  const slides = [
+    { layout: "title", title, bullets: ["Hidden bullet"], firstWord: 1, lastWord: 1 },
+    { layout: "quote", title: "日本語の引用", bullets: [], firstWord: 2, lastWord: 2 },
+    { layout: "columns", title: "Columns", bullets: [bullet, "Left", "右欄"], firstWord: 3, lastWord: 3 },
+    { title: "Bullet slide", bullets: ["One bullet"], firstWord: 4, lastWord: 4 },
+  ];
+  const words = [{ id: 1, start: 0.2, end: 1 }, { id: 2, start: 2, end: 3.5 },
+    { id: 3, start: 4, end: 5.5 }, { id: 4, start: 6, end: 7 }];
+  const cues = [{ text: "Caption", start: 0.5, end: 1 }];
+  const backup = await (await exportOpenReelProject({ current: { slides, cues }, words }, new Blob(), "Editable")).arrayBuffer();
+  const offset = 16 + new DataView(backup).getUint32(12, true);
+  const { projectJson } = JSON.parse(new TextDecoder().decode(backup.slice(16, offset)));
+  const { project } = JSON.parse(projectJson);
+  assert.equal(ctx.fillRect.mock.callCount(), 1);
+  assert.deepEqual(project.timeline.tracks.map(({ name }) => name), ["Captions", "Slide Titles & Quotes",
+    "Slide Bullets", "Slide Bullets · Right Column", "Slide Backgrounds", "Narration"]);
+  assert.deepEqual(project.timeline.tracks.find(track => track.id === "slides").clips.map(({ startTime, duration }) =>
+    [startTime, duration]), [[0, 1], [1, 1], [2, 2], [4, 2], [6, 2]]);
+  assert.deepEqual(project.textClips.map(({ trackId, text, startTime, duration }) => [trackId, text, startTime, duration]), [
+    ["captions", "Caption", 0.5, 0.5],
+    ["slide-headings", title, 0, 1],
+    ["slide-headings", "“日本語の引用”", 2, 2],
+    ["slide-headings", "Columns", 4, 2],
+    ["slide-bullets", `•\u00a0${bullet}\n•\u00a0Left`, 4, 2],
+    ["slide-right-bullets", "•\u00a0右欄", 4, 2],
+    ["slide-headings", "Bullet slide", 6, 2],
+    ["slide-bullets", "•\u00a0One bullet", 6, 2],
+  ]);
+  assert.equal(project.textClips[1].style.fontFamily, "Noto Sans TC");
+  assert.equal(project.textClips[2].style.fontFamily, "Noto Sans JP");
+  assert.ok(project.textClips.slice(1).every(({ metadata }) => metadata.wrapWidthRatio > 0 && !metadata.captionSource));
 });
 
 test("the presentation index stays in range when a restored draft has fewer slides", () => {

@@ -74,3 +74,25 @@
 +};
 +
 +const ElevenLabsPanel: React.FC = () => {
+--- a/apps/web/src/services/font-catalog.ts
++++ b/apps/web/src/services/font-catalog.ts
+@@ -28,6 +28,8 @@
+   "Lora": "Lora:wght@400;500;600;700",
+   "Merriweather": "Merriweather:wght@400;700;900",
+   "Montserrat": "Montserrat:wght@300;400;500;600;700;800;900",
++  "Noto Sans JP": "Noto Sans JP:wght@400;700",
++  "Noto Sans TC": "Noto Sans TC:wght@400;700",
+   "Nunito": "Nunito:wght@300;400;600;700;800",
+   "Open Sans": "Open Sans:wght@300;400;600;700;800",
+   "Oswald": "Oswald:wght@300;400;500;600;700",
+--- a/apps/web/src/components/editor/inspector/PrimaryTextProperties.tsx
++++ b/apps/web/src/components/editor/inspector/PrimaryTextProperties.tsx
+@@ -54,6 +54,8 @@
+       <Textarea
+         aria-label={t("Text content")}
+         value={text.text}
++        style={style.fontFamily === "Noto Sans TC" || style.fontFamily === "Noto Sans JP"
++          ? { fontFamily: `"${style.fontFamily}", sans-serif` } : undefined}
+         onChange={(e) =>
+           useProjectStore.getState().updateTextContent(clipId, e.target.value)
+         }
