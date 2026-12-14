@@ -8,6 +8,7 @@ import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides 
 import { readWav } from "../worker/voice-wav.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
 import { paintVideo, videoPptx, videoSrt, videoTimeline } from "./video-media.js";
+import { createOpenReelPackage, openReelSlideRanges } from "./video-openreel.js";
 import { videoOpenSlide } from "./video-open-slide.js";
 import { clampVideoSlideIndex, editVideoBullets, insertVideoSlide, moveVideoSlide, normalizeVideoBullets } from "./video-slides.js";
 
@@ -61,6 +62,46 @@ test("PPTX contains Unicode text and speaker notes; SRT uses the audio timeline"
   assert.match(strFromU8(deck["ppt/slides/slide1.xml"]), /簡報.*第 1 點/s);
   assert.match(strFromU8(deck["ppt/notesSlides/notesSlide1.xml"]), /你好，這是講者筆記。/);
   assert.equal(videoSrt(createVideoCues(words)), "1\n00:00:00,080 --> 00:00:00,600\nGood morning.\n\n2\n00:00:01,400 --> 00:00:01,900\n大家好。\n");
+});
+
+test("OpenReel slide clips preserve the preview's slide holds and long gaps", () => {
+  assert.deepEqual(openReelSlideRanges([{ start: 0.2, end: 0.5 }, { start: 0.7, end: 1 }, { start: 2, end: 2.5 }], 3), [
+    { slide: 0, start: 0, end: 0.7 },
+    { slide: 1, start: 0.7, end: 1 },
+    { slide: -1, start: 1, end: 2 },
+    { slide: 2, start: 2, end: 3 },
+  ]);
+  assert.deepEqual(openReelSlideRanges([{ start: 0, end: 3 }], 2), [{ slide: 0, start: 0, end: 2 }]);
+});
+
+test("an OpenReel backup contains separate, synced slide, narration and caption clips with embedded media", async () => {
+  const narration = pcmWave([0, 1], 48_000, [-1, 0.5]);
+  const slide = new Blob(["slide image"], { type: "image/png" });
+  const backup = await createOpenReelPackage({
+    name: "錄音", narration, duration: 2, sampleRate: 48_000, channels: 2,
+    slides: [{ name: "Title", start: 0, end: 2, blob: slide }],
+    cues: [{ text: "大家好。", start: 0.5, end: 1.2 }, { text: "Tail", start: 1.5, end: 2.2 }],
+  }).arrayBuffer();
+  const decoder = new TextDecoder();
+  assert.equal(decoder.decode(backup.slice(0, 12)), "OREELPACK01\n");
+  const offset = 16 + new DataView(backup).getUint32(12, true);
+  const manifest = JSON.parse(decoder.decode(backup.slice(16, offset)));
+  const { version, project } = JSON.parse(manifest.projectJson);
+  assert.equal(version, "1.2.0");
+  assert.equal(project.name, "錄音");
+  assert.deepEqual(project.timeline.tracks.map(({ name, clips }) =>
+    [name, clips.map(({ mediaId, startTime, duration }) => [mediaId, startTime, duration])]),
+  [["Captions", []], ["Slides", [["slide-1", 0, 2]]], ["Narration", [["narration", 0, 2]]]]);
+  assert.deepEqual(project.textClips.map(({ trackId, text, startTime, duration }) => [trackId, text, startTime, duration]),
+    [["captions", "大家好。", 0.5, 0.7], ["captions", "Tail", 1.5, 0.5]]);
+  assert.deepEqual(manifest.assets, [
+    { id: "narration", size: narration.size, type: "audio/wav" },
+    { id: "slide-1", size: slide.size, type: "image/png" },
+  ]);
+  const audio = new DataView(backup, offset, narration.size);
+  assert.equal(audio.getUint16(22, true), 2);
+  assert.deepEqual([44, 46, 48, 50].map(index => audio.getInt16(index, true)), [0, -32768, 32767, 16384]);
+  assert.equal(decoder.decode(backup.slice(offset + narration.size)), "slide image");
 });
 
 test("the presentation index stays in range when a restored draft has fewer slides", () => {

@@ -45,8 +45,11 @@ export async function decodeVideoAudio(file, sampleRate, maxChannels) {
   return mix.startRendering();
 }
 
-export function pcmWave(samples, sampleRate = 16_000) {
-  const bytes = new ArrayBuffer(44 + samples.length * 2);
+export function pcmWave(samples, sampleRate = 16_000, ...otherChannels) {
+  const channels = [samples, ...otherChannels];
+  const stride = channels.length * 2;
+  const size = samples.length * stride;
+  const bytes = new ArrayBuffer(44 + size);
   const view = new DataView(bytes);
   view.setUint32(0, 0x52494646);
   view.setUint32(4, bytes.byteLength - 8, true);
@@ -54,16 +57,18 @@ export function pcmWave(samples, sampleRate = 16_000) {
   view.setUint32(12, 0x666d7420);
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
+  view.setUint16(22, channels.length, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
+  view.setUint32(28, sampleRate * stride, true);
+  view.setUint16(32, stride, true);
   view.setUint16(34, 16, true);
   view.setUint32(36, 0x64617461);
-  view.setUint32(40, samples.length * 2, true);
+  view.setUint32(40, size, true);
   for (let i = 0; i < samples.length; i++) {
-    const sample = Math.min(1, Math.max(-1, samples[i]));
-    view.setInt16(44 + i * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+    for (let channel = 0; channel < channels.length; channel++) {
+      const sample = Math.min(1, Math.max(-1, channels[channel][i]));
+      view.setInt16(44 + i * stride + channel * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+    }
   }
   return new Blob([bytes], { type: "audio/wav" });
 }
