@@ -1,11 +1,10 @@
 diff --git a/apps/web/src/components/editor/chat/ChatComposer.test.tsx b/apps/web/src/components/editor/chat/ChatComposer.test.tsx
-index a202f64..05dfd88 100644
 --- a/apps/web/src/components/editor/chat/ChatComposer.test.tsx
 +++ b/apps/web/src/components/editor/chat/ChatComposer.test.tsx
-@@ -27,6 +27,32 @@ afterEach(() => {
- });
+@@ -53,6 +53,32 @@ describe("ChatComposer connection state", () => {
+     expect(input).toHaveValue(expected);
+   });
  
- describe("ChatComposer connection state", () => {
 +  it("lists caption files, caption tracks and cues in the composer", () => {
 +    connect(true);
 +    const previous = useProjectStore.getState();
@@ -32,9 +31,9 @@ index a202f64..05dfd88 100644
 +    }
 +  });
 +
-   it("filters workspace files and inserts a selected mention before sending", () => {
+   it("filters workspace files and inserts a selected mention before sending", async () => {
      connect(true);
-     const send = vi.fn();
+     const send = vi.fn(async () => undefined);
 diff --git a/apps/web/src/components/editor/chat/ChatMessage.test.tsx b/apps/web/src/components/editor/chat/ChatMessage.test.tsx
 index c23e387..139c476 100644
 --- a/apps/web/src/components/editor/chat/ChatMessage.test.tsx
