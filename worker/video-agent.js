@@ -114,8 +114,9 @@ export function videoToolInput(tool, args) {
 }
 
 // One logged tool call into the room, shared by the MCP dispatcher.
-export async function runVideoTool(env, roomId, account, tool, args) {
+export async function runVideoTool(env, roomId, account, tool, args, tab = null) {
   if (!/^r_[a-f0-9]{32}$/.test(roomId ?? "")) return { status: 400, body: { error: `A room ID is required. Create a room in the editor at ${collabPath} first.` } };
+  if (tab !== null && !/^[\w-]{1,64}$/.test(tab)) return { status: 400, body: { error: "Invalid editor tab ID." } };
   if (!isVideoTool(tool)) return { status: 400, body: { error: "Unknown tool." } };
   if (!env.VIDEO_COLLAB_ROOMS) return { status: 503, body: { error: "The video editor is unavailable in this deployment." } };
   const started = Date.now();
@@ -136,7 +137,7 @@ export async function runVideoTool(env, roomId, account, tool, args) {
   const room = env.VIDEO_COLLAB_ROOMS.getByName(roomId);
   const response = await room.fetch(new Request("https://room/agent", {
     method: "POST", headers: { "Content-Type": "application/json", "x-agent-owner": await collaboratorId(roomId, account.subject) },
-    body: JSON.stringify({ ...input.request, readOnly: videoToolReadOnly(tool) }),
+    body: JSON.stringify({ ...input.request, readOnly: videoToolReadOnly(tool), ...(tab === null ? {} : { tab }) }),
   }));
   const body = await response.json().catch(() => ({ error: "The editor room returned no answer." }));
   await log(response.ok ? "action" : "rejection", {

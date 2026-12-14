@@ -144,6 +144,17 @@ test("agent RPC checks room ownership, forwards to the editor tab and falls back
   assert.equal(live.status, 200);
   assert.deepEqual(await live.json(), { result: { live: true } });
 
+  const secondTab = await join(alice, "second-editor-tab", editorKey);
+  const targeted = agent("alice", { tool: "open_export", tab: "second-editor-tab" });
+  while (!secondTab.sent.some(message => message.type === "agent-request")) await new Promise(resolve => setTimeout(resolve, 0));
+  const targetedRequest = secondTab.sent.find(message => message.type === "agent-request");
+  assert.equal(targetedRequest.tool, "open_export");
+  assert.equal(socket.sent.filter(message => message.type === "agent-request").length, 1);
+  await room.onMessage(secondTab, JSON.stringify({ type: "agent-result", id: targetedRequest.id, ok: true, result: { opened: true } }));
+  assert.deepEqual(await (await targeted).json(), { result: { opened: true } });
+  await room.onClose(secondTab);
+  assert.equal((await agent("alice", { tool: "open_export", tab: "second-editor-tab" })).status, 409);
+
   // A result for an unknown request is ignored rather than crashing the room.
   await room.onMessage(socket, JSON.stringify({ type: "agent-result", id: "unknown", ok: true, result: {} }));
 });

@@ -200,7 +200,7 @@ async function dispatch(message, env, account, url) {
       const args = params.arguments ?? {};
       try {
         if (isVideoTool(definition.name)) {
-          const result = await runVideoTool(env, url.searchParams.get("room"), account, definition.name, args);
+          const result = await runVideoTool(env, url.searchParams.get("room"), account, definition.name, args, url.searchParams.get("tab"));
           if (result.status !== 200) return success(id, { isError: true, content: [{ type: "text", text: result.body.error }] });
           let rest = result.body;
           let image;

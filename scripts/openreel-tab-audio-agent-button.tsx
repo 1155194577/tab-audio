@@ -19,20 +19,21 @@ function snippet(client: string, url: string, key: string): string {
 }
 
 function ConnectAgentDialog({ close }: { close: () => void }) {
-  const [room, setRoom] = useState(useCollabStore.getState().session?.roomId ?? "");
+  const room = useCollabStore(state => state.session?.roomId);
+  const tab = useCollabStore(state => state.snapshot?.role === "editor" ? state.snapshot.clientId : undefined);
   const [key, setKey] = useState("");
   const [client, setClient] = useState<string>("opencode");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const started = useRef(false);
-  const url = `${location.origin}/mcp${room ? `?room=${room}` : ""}`;
+  const ready = !!room && !!tab;
+  const url = `${location.origin}/mcp${ready ? `?${new URLSearchParams({ room, tab })}` : ""}`;
 
   useEffect(() => {
     if (started.current || useCollabStore.getState().session) return;
     started.current = true;
     void startCollab({ name: rememberedName() || "Editor" })
-      .then(() => setRoom(useCollabStore.getState().session?.roomId ?? ""))
       .catch((reason) => setError(reason instanceof Error ? reason.message : "Could not create the collaboration room."));
   }, []);
 
@@ -68,9 +69,9 @@ function ConnectAgentDialog({ close }: { close: () => void }) {
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/30" onClick={close}>
       <div role="dialog" aria-label="Connect Agent" className="w-[560px] max-w-[calc(100vw-24px)] space-y-3 rounded-lg border border-border bg-bg-1 p-4 text-sm text-fg" onClick={(event) => event.stopPropagation()}>
         <h2 className="font-semibold">Connect an agent</h2>
-        {room
+        {ready
           ? <p className="text-fg-2">Room <code>{room}</code> is live in this tab. Edits appear here as the agent makes them; Ctrl+Z undoes each step.</p>
-          : <p className="text-fg-2">Creating the room…</p>}
+          : <p className="text-fg-2">Waiting for this tab to join as an editor…</p>}
         <label className="block space-y-1">
           <span className="text-fg-2">Client</span>
           <select value={client} onChange={(event) => setClient(event.target.value)} className="w-full rounded border border-border bg-bg-0 px-2 py-1">
@@ -83,7 +84,7 @@ function ConnectAgentDialog({ close }: { close: () => void }) {
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={close}>Close</Button>
           <Button variant="secondary" disabled={busy} onClick={() => void generate()}>Generate key</Button>
-          <Button disabled={!room} onClick={() => void copy()}>{copied ? "Copied" : "Copy"}</Button>
+          <Button disabled={!ready} onClick={() => void copy()}>{copied ? "Copied" : "Copy"}</Button>
         </div>
       </div>
     </div>

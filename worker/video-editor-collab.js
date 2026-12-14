@@ -119,12 +119,14 @@ export class VideoEditorRoom extends ProjectRoom {
     if (!owner || owner !== this.meta.owner) {
       return fail("This room belongs to another account.", 403);
     }
-    const call = await request.json();
+    const { tab, ...call } = await request.json();
     const editor = [...this.liveSockets().values()].find(ws => {
       const member = ws.deserializeAttachment();
-      return member?.role === "editor" && member.userId === owner && this.core.clients.get(member.clientId)?.connected;
+      return member?.role === "editor" && member.userId === owner &&
+        (tab === undefined || tab === member.clientId) && this.core.isConnected(member.clientId);
     });
     if (!editor) {
+      if (tab !== undefined && !projectViews[call.tool]) return fail("Reconnect the editor tab selected in Connect Agent.", 409);
       const view = projectViews[call.tool];
       const project = this.core.snapshot?.project;
       if (!view || !project) {
