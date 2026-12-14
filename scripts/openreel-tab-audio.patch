@@ -287,23 +287,26 @@
 +++ b/apps/web/src/services/collab/collab-session.ts
 @@ -2 +2 @@
 -import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
-+import { collabDefaultServer, CollabJoinError, isTabAudioCollabServer, tabAudioRoomRequest, tabAudioRoomSocket } from "../tab-audio-collab";
++import { collabDefaultServer, CollabJoinError, isTabAudioCollabServer, rememberTabAudioInvite, tabAudioRoomRequest, tabAudioRoomSocket, tabAudioRoomTicket } from "../tab-audio-collab";
 @@ -50 +50 @@
 -    const url = new URL(input || OPENREEL_CLOUD_URL);
 +    const url = new URL(input || collabDefaultServer);
+@@ -132 +132 @@
+-  start(): void {
++  start(ticket?: string): void {
 @@ -135 +135 @@
 -    this.connect();
-+    void this.connect();
++    void this.connect(ticket);
 @@ -146,3 +146,14 @@
 -  private connect(): void {
 -    if (this.stopped) return;
 -    const socket = new WebSocket(socketUrl(this.invite.server, this.invite.roomId));
-+  private async connect(): Promise<void> {
++  private async connect(ticket?: string): Promise<void> {
 +    if (this.stopped) return;
 +    let socket: WebSocket | null;
 +    try {
 +      socket = isTabAudioCollabServer(this.invite.server)
-+        ? await tabAudioRoomSocket(this.invite.roomId, () => this.stopped)
++        ? await tabAudioRoomSocket(this.invite.roomId, () => this.stopped, ticket)
 +        : new WebSocket(socketUrl(this.invite.server, this.invite.roomId));
 +    } catch (error) {
 +      if (this.stopped) return;
@@ -322,6 +325,12 @@
 +    this.reconnectTimer = setTimeout(() => void this.connect(), delay);
 +  }
 +
+@@ -247 +262 @@
+-function begin(invite: CollabInvite, name: string, adoptCurrentProject: boolean, invites: { editor: string; viewer: string } | null): void {
++function begin(invite: CollabInvite, name: string, adoptCurrentProject: boolean, invites: { editor: string; viewer: string } | null, ticket?: string): void {
+@@ -256 +271 @@
+-  session.start();
++  session.start(ticket);
 @@ -263 +278,3 @@
 -  const response = await fetch(`${server}/v1/collab/rooms`, { method: "POST", headers: { Authorization: `Bearer ${anonymousUserId()}` } });
 +  const response = isTabAudioCollabServer(server)
@@ -330,19 +339,47 @@
 @@ -269 +286 @@
 -  const link = (key: string) => buildInviteLink(base, { roomId: room.roomId, key, server }, OPENREEL_CLOUD_URL);
 +  const link = (key: string) => buildInviteLink(base, { roomId: room.roomId, key, server }, collabDefaultServer);
+@@ -274 +291 @@
+-export function joinCollab(invite: CollabInvite, name: string): void {
++export async function joinCollab(invite: CollabInvite, name: string): Promise<void> {
+@@ -280 +297,7 @@
+-  begin({ ...invite, server }, name, false, null);
++  let ticket: string | undefined;
++  if (isTabAudioCollabServer(server)) {
++    rememberTabAudioInvite(invite);
++    ticket = await tabAudioRoomTicket(invite.roomId);
++  }
++  rememberTabAudioInvite();
++  begin({ ...invite, server }, name, false, null, ticket);
+--- a/apps/web/src/hooks/useCollabInvite.ts
++++ b/apps/web/src/hooks/useCollabInvite.ts
+@@ -3,0 +4 @@
++import { pendingTabAudioInvite } from "../services/tab-audio-collab";
+@@ -12 +13 @@
+-    const invite = parseInviteHash(window.location.hash);
++    const invite = parseInviteHash(window.location.hash) ?? parseInviteHash(pendingTabAudioInvite());
 --- a/apps/web/src/components/editor/CollaborationDialog.tsx
 +++ b/apps/web/src/components/editor/CollaborationDialog.tsx
 @@ -6 +6 @@
 -import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
-+import { collabDefaultServer, isTabAudioCollabServer } from "../../services/tab-audio-collab";
++import { collabDefaultServer, isTabAudioCollabServer, rememberTabAudioInvite } from "../../services/tab-audio-collab";
+@@ -122,2 +122,4 @@
+-      mod.joinCollab(invite, who);
++      await mod.joinCollab(invite, who);
+       setLink("");
++    } catch (e) {
++      useCollabStore.getState().setError(e instanceof Error ? e.message : "Could not join the collaboration room.");
 @@ -158 +158,3 @@
 -                <p className="text-xs text-fg-muted">{t("Anyone with a link can join, so share it only with people you trust. The key lives after the # and is never sent to a web server.")}</p>
 +                <p className="text-xs text-fg-muted">{isTabAudioCollabServer(sessionInfo.server)
 +                  ? t("Anyone signed in to Tab Audio with this link can join. Share it only with people you trust.")
 +                  : t("Anyone with a link can join, so share it only with people you trust. The key lives after the # and is never sent to a web server.")}</p>
-@@ -176 +178 @@
+@@ -176 +180 @@
 -                {pendingInvite.server && pendingInvite.server !== OPENREEL_CLOUD_URL && (
 +                {pendingInvite.server && pendingInvite.server !== collabDefaultServer && (
-@@ -195 +197 @@
+@@ -182 +186 @@
+-                  <Button type="button" variant="secondary" onClick={() => useCollabStore.getState().setPendingInvite(null)}>{t("Not now")}</Button>
++                  <Button type="button" variant="secondary" onClick={() => { rememberTabAudioInvite(); useCollabStore.getState().setPendingInvite(null); }}>{t("Not now")}</Button>
+@@ -195 +199 @@
 -                  {advanced && <Input aria-label={t("Collaboration server")} placeholder={OPENREEL_CLOUD_URL} value={server} onChange={(event) => setServer(event.target.value)} />}
 +                  {advanced && <Input aria-label={t("Collaboration server")} placeholder={collabDefaultServer} value={server} onChange={(event) => setServer(event.target.value)} />}
