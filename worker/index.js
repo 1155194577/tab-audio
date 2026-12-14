@@ -16,6 +16,7 @@ import { collabPath, handleVideoCollab } from "./video-editor-collab.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 import { handleTickets, ticketsPath } from "./tickets.js";
 import { handleEditorShell, shellPath } from "./video-editor-shell.js";
+import { handleQASignIn } from "./qa-sign-in.js";
 
 export { VideoEditorRoom } from "./video-editor-collab.js";
 
@@ -75,6 +76,8 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/api/qa/redeem" || path === "/api/qa/logout") return handleQASignIn(request, env, url, readBody);
+    if (path === "/qa-login") return env.ASSETS.fetch(new Request(new URL("/index.html", url), request));
     if (path === "/api/score") return scoreAudio(request, env, url);
     if (path === "/api/video-editor-ai/transcribe") return transcribeClip(request, env);
     if (path === "/api/video-editor-ai/chat/completions") return editorCompletion(request, env, ctx);
@@ -175,8 +178,9 @@ export default {
         return json({ received: true });
       }
 
-      const user = await authenticate(request);
+      const user = await authenticate(request, env.DB);
       if (!user) return fail("Sign in required", 401);
+      if (user.qa && path.startsWith("/api/billing/")) return fail("Billing is unavailable for QA accounts", 403);
       let input;
       if (path === "/api/plan") {
         if (!env.AI) return fail("AI planner unavailable", 503);
@@ -190,9 +194,9 @@ export default {
       const now = new Date();
       const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
       if (path === "/api/mcp/key") return json(await manageKey(env.DB, user.sub, request.method));
-      const usage = row => describeUsage(row, now, enabled);
+      const usage = row => describeUsage(row, now, enabled && !user.qa);
       if (path === "/api/usage") {
-        return json({ ...usage(account), storage: await accountStorage(env, user.sub, account.plan, enabled) });
+        return json({ ...usage(account), storage: await accountStorage(env, user.sub, account.plan, enabled && !user.qa) });
       }
       if (path === "/api/usage/increment" || path === "/api/plan") {
         const updated = await increment(env.DB, account, now);
@@ -231,7 +235,7 @@ async function transcribeClip(request, env) {
   if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
   if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "audio/wav") return fail("Use audio/wav.", 415);
   let user;
-  try { user = await authenticate(request); } catch { return fail("Account service unavailable", 503); }
+  try { user = await authenticate(request, env.DB); } catch { return fail("Account service unavailable", 503); }
   if (!user) return fail("Sign in required", 401);
   if (!env.AI) return fail("Tab Audio AI is unavailable", 503);
   const wav = await readBody(request, maxTranscribeBytes);
@@ -276,7 +280,7 @@ async function editorCompletion(request, env, ctx) {  if (request.method !== "PO
   };
   const reject = (error, status) => finish({ error }, status);
   try {
-    user = await authenticate(request);
+    user = await authenticate(request, env.DB);
     if (!user) return reject("Sign in required", 401);
     const backends = editorAIBackends(env);
     backend = backends[0];
@@ -333,7 +337,7 @@ async function scoreAudio(request, env, url) {
   if (question?.length > 300 || scale?.length > 120) return fail("Score options are too long.", 400);
   let user;
   try {
-    user = await authenticate(request);
+    user = await authenticate(request, env.DB);
     if (!user) return fail("Sign in to score audio.", 401);
   } catch {
     return fail("Account service unavailable.", 503);

@@ -1,3 +1,5 @@
+import { authenticateQA, qaSubject } from "./qa-sign-in.js";
+
 export const issuer = "https://close-ikw51q.authgear.cloud";
 export const clientID = "608c674cedea220a";
 
@@ -21,8 +23,9 @@ async function keys() {
 const bytes = (part) => Uint8Array.from(atob(part.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
 const json = (part) => JSON.parse(new TextDecoder().decode(bytes(part)));
 
-export async function authenticate(request) {
+export async function authenticate(request, db) {
   const accessToken = request.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  if (accessToken?.startsWith("qa_")) return authenticateQA(db, accessToken);
   const idToken = request.headers.get("X-Authgear-ID-Token");
   if (!accessToken || !idToken) return null;
   // Authgear's default access token is opaque. Validate the client-bound ID token
@@ -41,7 +44,7 @@ export async function authenticate(request) {
     (Array.isArray(audience) && audience.includes(clientID) && (audience.length === 1 || claims.azp === clientID));
   if (header?.alg !== "RS256" || typeof header.kid !== "string" || claims?.iss !== issuer ||
       !audienceMatches || (claims.azp !== undefined && claims.azp !== clientID) ||
-      typeof claims.sub !== "string" || !claims.sub ||
+      typeof claims.sub !== "string" || !claims.sub || claims.sub === qaSubject ||
       !Number.isFinite(claims.exp) || claims.exp <= now ||
       !Number.isFinite(claims.iat) || claims.iat > now + 60) return null;
   const jwk = (await keys()).find(key => key.kid === header.kid && key.kty === "RSA");

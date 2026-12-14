@@ -8,13 +8,13 @@ const identifier = /^[a-z0-9][a-z0-9:._-]{0,127}$/i;
 const maxBytes = 512 * 1024;
 const workspaceHistoryLimit = 1000;
 
-async function ownerFor(request) {
+async function ownerFor(request, db) {
   const workspace = /^Bearer (tv_[0-9a-f]{64})$/.exec(request.headers.get("Authorization") ?? "");
   if (workspace) {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(workspace[1]));
     return "workspace:" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
   }
-  const user = await authenticate(request);
+  const user = await authenticate(request, db);
   return user && `account:${user.sub}`;
 }
 
@@ -66,7 +66,7 @@ export async function handleEditLog(request, env, path, readBody) {
     if (env.EDIT_LOG_LIMIT && !(await env.EDIT_LOG_LIMIT.limit({ key })).success) {
       return fail("Edit-log rate limit reached", 429, { "Retry-After": "60" });
     }
-    const owner = await ownerFor(request);
+    const owner = await ownerFor(request, env.DB);
     if (!owner) return fail("Sign in or provide a workspace token", 401);
     if (path === exportPath) return exportEvents(env.DB, owner);
     if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {

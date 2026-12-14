@@ -13,7 +13,7 @@ async function shellUser(sub) {
   return [...new Uint8Array(digest).slice(0, 16)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Proxies the editor's shell to the per-user sandbox server once the Authgear user is known. */
+/** Proxies the editor's shell to the sandbox server for the authenticated user. */
 export async function handleEditorShell(request, env, url) {
   const route = routes[url.pathname];
   if (!route) return json({ error: "Not found" }, 404);
@@ -21,7 +21,7 @@ export async function handleEditorShell(request, env, url) {
   if (!route.slice(0, -1).includes(request.method)) return json({ error: "Method not allowed" }, 405);
   if (!env.SHELL_SANDBOX_URL || !env.SHELL_SANDBOX_TOKEN) return unavailable("The server shell is not configured.");
   let user;
-  try { user = await authenticate(request); } catch { return unavailable("Account service unavailable"); }
+  try { user = await authenticate(request, env.DB); } catch { return unavailable("Account service unavailable"); }
   if (!user) return json({ error: "Sign in required" }, 401);
   if (env.SHELL_LIMIT && !(await env.SHELL_LIMIT.limit({ key: user.sub })).success) {
     return json({ error: "Too many shell requests. Wait a minute and try again." }, 429);

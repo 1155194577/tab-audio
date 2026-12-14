@@ -45,7 +45,7 @@ export async function handleVideoCollab(request, env, url) {
       return await room(roomId).fetch(new Request("https://room/ws", { headers }));
     }
 
-    const user = await authenticate(request);
+    const user = await authenticate(request, env.DB);
     if (!user) return fail("Sign in required", 401);
     if (env.VIDEO_COLLAB_LIMIT && !(await env.VIDEO_COLLAB_LIMIT.limit({ key: user.sub })).success) {
       return fail("Too many collaboration requests", 429);
