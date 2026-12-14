@@ -76,7 +76,8 @@ test("NIM uses OpenAI tools and tries the second NIM model before Workers AI on 
     const payload = JSON.parse(request.body);
     const { model } = payload;
     assert.deepEqual(payload, {
-      ...input, model, tools: [{ type: "function", function: fn }],
+      ...input, model, tools: [{ type: "function", function: fn }], max_tokens: 8192,
+      ...(model === primary ? { reasoning_effort: "low" } : { chat_template_kwargs: { enable_thinking: false } }),
     });
     const status = statuses.get(model) ?? 200;
     if (status === 307) return Response.redirect("https://elsewhere.test/completions", status);
@@ -155,6 +156,70 @@ test("Vaaya uses its Worker secret to call OpenAI tools after NIM and before Wor
   const fallback = await completeEditorTurn(editorAIBackends({ VAAYA_API_KEY: env.VAAYA_API_KEY, AI: env.AI }, options), input, record);
   assert.equal(fallback.choices[0].message.content, "Workers AI reply");
   assert.deepEqual(attempted, ["vaaya", "workers-ai"]);
+});
+
+test("empty replies and invalid tool calls fall through the configured editor backends", async () => {
+  const content = "Workers AI reply";
+  const reasoning = "private upstream reasoning";
+  const input = editorAIInput({ messages: [{ role: "user", content: "List clips" }], tools: [] });
+  const env = {
+    NVIDIA_API_KEY: "fixture-nim-key", VAAYA_API_KEY: "fixture-vaaya-key",
+    AI: { run: async () => ({ response: content }) },
+  };
+  const backends = editorAIBackends(env, { fetcher: async (_, request) => {
+    const { model } = JSON.parse(request.body);
+    switch (model) {
+      case "thinkingmachines/inkling-2-mini":
+        return Response.json({ choices: [{ finish_reason: "length", message: { content: "", reasoning_content: reasoning } }] });
+      case "nvidia/nemotron-3.5-super-vl-120b-a12b":
+        return Response.json({ choices: [{ message: { tool_calls: [{ function: { name: "invalid tool" } }] } }] });
+      case "vaaya/free":
+        return Response.json({ choices: [{ message: { content: " \n", tool_calls: [] } }] });
+      default:
+        assert.fail(`Unexpected model: ${model}`);
+    }
+  } });
+  const attempted = [];
+  const reply = await completeEditorTurn(backends, input, ({ model }) => attempted.push(model));
+  assert.equal(reply.choices[0].message.content, content);
+  assert.deepEqual(attempted, [
+    "thinkingmachines/inkling-2-mini", "nvidia/nemotron-3.5-super-vl-120b-a12b", "vaaya/free", "@cf/openai/gpt-oss-120b",
+  ]);
+});
+
+test("exhausted editor backends expose only safe reply validation errors to the edit log", async () => {
+  const input = editorAIInput({ messages: [{ role: "user", content: "List clips" }], tools: [] });
+  const reasoning = "private upstream reasoning";
+  const options = { fetcher: async () => Response.json({ choices: [{ message: { reasoning_content: reasoning } }] }) };
+  const invalidCalls = [null, { name: "private upstream tool name" }];
+  for (const [result, expected] of [
+    [{ response: "", reasoning_content: reasoning }, "Missing assistant message"],
+    ...invalidCalls.map(call => [{ tool_calls: [call] }, "Invalid tool call"]),
+    [{ tool_calls: { content: reasoning } }, "Invalid tool call"],
+  ]) {
+    const backends = editorAIBackends({
+      NVIDIA_API_KEY: "fixture-nim-key", VAAYA_API_KEY: "fixture-vaaya-key", AI: { run: async () => result },
+    }, options);
+    const attempted = [];
+    let upstreamError;
+    await assert.rejects(
+      () => completeEditorTurn(backends, input, backend => attempted.push(backend)),
+      error => {
+        assert.equal(error.message, expected);
+        upstreamError = error.message;
+        return true;
+      },
+    );
+    assert.deepEqual(attempted, backends);
+    let fields;
+    const db = { prepare: () => ({ bind: (...args) => {
+      fields = args;
+      return { run: async () => {} };
+    } }) };
+    await logEditorTurn(db, "user-1", { started: 100, status: 502, input, backend: attempted.at(-1), upstreamError });
+    assert.ok(JSON.stringify(fields).includes(expected));
+    assert.doesNotMatch(JSON.stringify(fields), /private upstream/);
+  }
 });
 
 test("exhausted OpenAI backends expose safe transport diagnostics to the edit log", async () => {
