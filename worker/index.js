@@ -8,7 +8,7 @@ import { manageKey } from "./mcp-keys.js";
 import { handleMcp } from "./mcp.js";
 import { exportPath, handleEditLog } from "./edit-log.js";
 import { handleVideo } from "./video-service.js";
-import { editorAIInput, completeEditorTurn } from "./video-editor-ai.js";
+import { editorAIInput, completeEditorTurn, logEditorTurn } from "./video-editor-ai.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 import { editorAIRequestLimit } from "../web/video-editor-ai.js";
 
@@ -16,7 +16,6 @@ const routes = {
   "/api/usage": "GET",
   "/api/usage/increment": "POST",
   "/api/plan": "POST",
-  "/api/video-editor-ai/chat/completions": "POST",
   "/api/billing/checkout": "POST",
   "/api/billing/portal": "POST",
   "/api/stripe/webhook": "POST",
@@ -55,10 +54,11 @@ async function readBody(request, maxBytes) {
 
 export default {
   queue: consumeVoiceJobs,
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/api/score") return scoreAudio(request, env, url);
+    if (path === "/api/video-editor-ai/chat/completions") return editorCompletion(request, env, ctx);
     if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
     if (path === "/video") return env.ASSETS.fetch(new Request(new URL("/video.html", url), request));
     if (path === "/video/editor" || path === "/video/editor/") {
@@ -154,7 +154,6 @@ export default {
 
       const user = await authenticate(request);
       if (!user) return fail("Sign in required", 401);
-      const editorAI = path === "/api/video-editor-ai/chat/completions";
       let input;
       if (path === "/api/plan") {
         if (!env.AI) return fail("AI planner unavailable", 503);
@@ -163,13 +162,6 @@ export default {
         try { input = plannerInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
         if (!input) return fail("Invalid planner request", 400);
       }
-      if (editorAI) {
-        if (!env.AI) return fail("Tab Audio AI is unavailable", 503);
-        const raw = await readBody(request, editorAIRequestLimit);
-        if (!raw) return fail("Editor AI request exceeds the model input budget", 413);
-        try { input = editorAIInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
-        if (!input) return fail("Invalid editor AI request", 400);
-      }
       const billing = path.startsWith("/api/billing/");
       if (billing && !enabled) return fail("Billing not configured", 503);
       const now = new Date();
@@ -177,18 +169,14 @@ export default {
       if (path === "/api/mcp/key") return json(await manageKey(env.DB, user.sub, request.method));
       const usage = row => describeUsage(row, now, enabled);
       if (path === "/api/usage") return json(usage(account));
-      if (path === "/api/usage/increment" || path === "/api/plan" || editorAI) {
+      if (path === "/api/usage/increment" || path === "/api/plan") {
         const updated = await increment(env.DB, account, now);
         if (!updated) {
           return json({ ...usage(await getAccount(env.DB, user.sub)),
-            error: editorAI ? "Monthly Tab Audio AI allowance reached" : "Monthly planner limit reached" }, 429);
+            error: "Monthly planner limit reached" }, 429);
         }
         const allowance = usage(updated);
         if (path === "/api/usage/increment") return json(allowance);
-        if (editorAI) {
-          try { return json(await completeEditorTurn(env.AI, input)); }
-          catch { return fail("Tab Audio AI could not complete this turn", 502); }
-        }
         try {
           return json({ edits: await planEdits(env.AI, input), usage: allowance });
         } catch {
@@ -210,6 +198,44 @@ export default {
     }
   },
 };
+
+async function editorCompletion(request, env, ctx) {
+  if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
+  const started = Date.now();
+  let user, input;
+  const finish = (body, status = 200) => {
+    if (user && ctx) {
+      const entry = {
+        started, status, input, latencyMs: Date.now() - started,
+        ...(status === 200 ? { reply: body } : { error: body.error }),
+      };
+      ctx.waitUntil(Promise.resolve().then(() => logEditorTurn(env.DB, user.sub, entry)).catch(() => {
+        console.warn("Video editor AI edit-log write failed");
+      }));
+    }
+    return json(body, status);
+  };
+  const reject = (error, status) => finish({ error }, status);
+  try {
+    user = await authenticate(request);
+    if (!user) return reject("Sign in required", 401);
+    if (!env.AI) return reject("Tab Audio AI is unavailable", 503);
+    const raw = await readBody(request, editorAIRequestLimit);
+    if (!raw) return reject("Editor AI request exceeds the model input budget", 413);
+    try { input = editorAIInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
+    if (!input) return reject("Invalid editor AI request", 400);
+    const now = new Date();
+    const account = await getAccount(env.DB, user.sub) ?? await ensureAccount(env.DB, user.sub, now);
+    if (!await increment(env.DB, account, now)) {
+      const usage = describeUsage(await getAccount(env.DB, user.sub), now, billingEnabled(env));
+      return finish({ ...usage, error: "Monthly Tab Audio AI allowance reached" }, 429);
+    }
+    try { return finish(await completeEditorTurn(env.AI, input)); }
+    catch { return reject("Tab Audio AI could not complete this turn", 502); }
+  } catch {
+    return reject("Account service unavailable", 503);
+  }
+}
 
 async function scoreAudio(request, env, url) {
   if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });

@@ -3,6 +3,7 @@
   "account_id": "9174824ca8823e7be0176079b0ea4221",
   "compatibility_date": "2025-06-01",
   "workers_dev": true,
+  "observability": { "enabled": true },
   "main": "worker/index.js",
   "assets": {
     "directory": "./dist",

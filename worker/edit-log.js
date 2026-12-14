@@ -48,6 +48,12 @@ function exportEvents(db, owner) {
   } });
 }
 
+export function insertEditLogEvent(db, owner, event) {
+  return db.prepare(`INSERT INTO edit_log (owner, event_id, surface, kind, flow_id, context_id, occurred_at, data)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (owner, event_id) DO NOTHING`)
+    .bind(owner, event.id, event.surface, event.kind, event.flowId, event.contextId ?? null, event.at, JSON.stringify(event.data));
+}
+
 export async function handleEditLog(request, env, path, readBody) {
   const fail = (error, status, headers) => Response.json({ error }, { status, headers: { "Cache-Control": "no-store", ...headers } });
   const method = path === eventsPath ? "POST" : "GET";
@@ -72,9 +78,7 @@ export async function handleEditLog(request, env, path, readBody) {
     try { event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); }
     catch { return fail("Invalid JSON", 400); }
     if (!valid(event)) return fail("Invalid edit-log event", 400);
-    const insert = env.DB.prepare(`INSERT INTO edit_log (owner, event_id, surface, kind, flow_id, context_id, occurred_at, data)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (owner, event_id) DO NOTHING`)
-      .bind(owner, event.id, event.surface, event.kind, event.flowId, event.contextId ?? null, event.at, JSON.stringify(event.data));
+    const insert = insertEditLogEvent(env.DB, owner, event);
     if (owner.startsWith("workspace:")) {
       const trim = env.DB.prepare(`DELETE FROM edit_log WHERE owner = ? AND sequence < (
         SELECT sequence FROM edit_log WHERE owner = ? ORDER BY sequence DESC LIMIT 1 OFFSET ?

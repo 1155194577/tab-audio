@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { checkout, updateSubscription, verifySignature } from "../worker/billing.js";
 import { clientID, issuer } from "../worker/auth.js";
@@ -227,17 +229,32 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   const messages = [{ role: "user", content: "Check the timeline" }];
   const editorInput = { model: "ignored", messages, tools: [{ type: "function", function: probe }], stream: true, max_completion_tokens: 99999 };
   const editorCalls = [];
+  const sqlite = new DatabaseSync(":memory:");
+  t.after(() => sqlite.close());
+  sqlite.exec(readFileSync(new URL("../migrations/0004_edit_log.sql", import.meta.url), "utf8"));
+  const writes = [];
+  const ctx = { waitUntil: task => writes.push(task) };
+  const writeGate = Promise.withResolvers();
+  const editorDB = { prepare: sql => sql.includes("edit_log") ? { bind: (...params) => ({
+    run: async () => { await writeGate.promise; sqlite.prepare(sql).run(...params); },
+    all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
+  }) } : env.DB.prepare(sql) };
+  const token = `${jwt}.${Buffer.from(signature).toString("base64url")}`;
+  const editorAuth = { Authorization: "Bearer access-token", "X-Authgear-ID-Token": token };
+  const modelUsage = { prompt_tokens: 30, completion_tokens: 3, total_tokens: 33 };
   const ai = { run: async (...args) => {
     editorCalls.push([account.used, ...args]);
     return editorCalls.length === 1 ? { tool_calls: [{ name: probe.name, arguments: { ok: true } }] } :
-      { choices: [{ message: { content: "Ready", function_call: null, tool_calls: null }, finish_reason: "stop" }] };
+      { choices: [{ message: { content: "Ready", function_call: null, tool_calls: null }, finish_reason: "stop" }], usage: modelUsage };
   } };
-  const editorRequest = (body = editorInput, padding = 0) => worker.fetch(
+  const editorRequest = (body = editorInput, padding = 0, headers = editorAuth, DB = editorDB, AI = ai) => worker.fetch(
     new Request("https://app.test/api/video-editor-ai/chat/completions", {
       method: "POST",
-      headers: { Authorization: "Bearer access-token", "X-Authgear-ID-Token": `${jwt}.${Buffer.from(signature).toString("base64url")}` },
+      headers,
       body: JSON.stringify(body) + " ".repeat(padding),
-    }), { ...env, AI: ai });
+    }), { ...env, DB, AI }, ctx);
+  assert.equal((await editorRequest(editorInput, 0, {})).status, 401);
+  assert.equal(writes.length, 0);
   assert.equal((await editorRequest({ ...editorInput, messages: [{ role: "user", content: [] }] })).status, 400);
   const overBudget = await editorRequest(editorInput, editorAIRequestLimit);
   assert.equal(overBudget.status, 413);
@@ -259,6 +276,48 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
     [49, editorModel, { messages, tools: [probe], max_tokens: 2048 }],
     [50, editorModel, { messages: [messages[0], { ...choice.message, content: "" }, followUp[2]], tools: [probe], max_tokens: 2048 }],
   ]);
+  assert.equal(writes.length, 5);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM edit_log").get().count, 0);
+  writeGate.resolve();
+  await Promise.all(writes);
+
+  const exportLog = async headers => {
+    const response = await worker.fetch(new Request("https://app.test/api/edit-log.jsonl", { headers }), { DB: editorDB });
+    assert.equal(response.status, 200);
+    return (await response.text()).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  };
+  const events = await exportLog(editorAuth);
+  assert.deepEqual(events.map(event => event.data.status), [400, 413, 200, 200, 429]);
+  assert.ok(events.every(event => event.surface === "video" && Number.isFinite(Date.parse(event.at)) &&
+    event.data.source === "video-editor-ai" && event.data.model === editorModel && event.data.latencyMs >= 0));
+  assert.equal(events[1].data.error, "Editor AI request exceeds the model input budget");
+  assert.equal(events[2].data.prompt, "Check the timeline");
+  assert.deepEqual(events[2].data.toolCalls, [call.function]);
+  assert.deepEqual(events[3].data.toolResults, [followUp[2]]);
+  assert.equal(events[3].data.reply, "Ready");
+  assert.deepEqual(events[3].data.usage, modelUsage);
+  assert.equal(events[4].data.error, "Monthly Tab Audio AI allowance reached");
+  assert.deepEqual(await exportLog({ Authorization: `Bearer tv_${"a".repeat(64)}` }), []);
+
+  account.used = 48;
+  const modelFailure = { run: async () => { throw new Error("private upstream details"); } };
+  const longPrompt = "🎞".repeat(3000);
+  assert.equal((await editorRequest({ ...editorInput, messages: [{ role: "user", content: longPrompt }] },
+    0, editorAuth, editorDB, modelFailure)).status, 502);
+  await writes.at(-1);
+  const { data } = (await exportLog(editorAuth)).at(-1);
+  assert.equal(data.error, "Tab Audio AI could not complete this turn");
+  assert.match(data.prompt, / \[truncated\]$/);
+  assert.ok(Buffer.byteLength(data.prompt) <= 8 * 1024 && !data.prompt.includes("\ufffd"));
+
+  const brokenLog = { prepare: sql => {
+    if (sql.includes("edit_log")) throw new Error("D1 unavailable");
+    return env.DB.prepare(sql);
+  } };
+  const warn = t.mock.method(console, "warn", () => {});
+  assert.equal((await editorRequest(editorInput, 0, editorAuth, brokenLog)).status, 200);
+  await writes.at(-1);
+  assert.equal(warn.mock.callCount(), 1);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {
