@@ -202,7 +202,13 @@ async function dispatch(message, env, account, url) {
         if (isVideoTool(definition.name)) {
           const result = await runVideoTool(env, url.searchParams.get("room"), account, definition.name, args);
           if (result.status !== 200) return success(id, { isError: true, content: [{ type: "text", text: result.body.error }] });
-          const { image, ...rest } = result.body;
+          let rest = result.body;
+          let image;
+          if (definition.name === "capture_frame" && record(rest.result)) {
+            const { image: frame, ...stats } = rest.result;
+            image = frame;
+            rest = { ...rest, result: stats };
+          }
           return success(id, {
             content: [{ type: "text", text: JSON.stringify(rest) },
               ...(image ? [{ type: "image", data: String(image.dataUrl).replace(/^data:[^,]+,/, ""), mimeType: image.mimeType ?? "image/jpeg" }] : [])],

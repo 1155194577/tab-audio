@@ -52,8 +52,8 @@ const origin = "https://app.test";
 const wav = renderWavs([{ channels: 1, rate: 8000, samples: new Int16Array(16000).fill(400), duration: 2 }]).buffer;
 const base64 = Buffer.from(wav).toString("base64");
 
-function client(env, key) {
-  return (method, params, { id = 1, ...headers } = {}) => worker.fetch(new Request(origin + "/mcp", {
+function client(env, key, room = "") {
+  return (method, params, { id = 1, ...headers } = {}) => worker.fetch(new Request(origin + "/mcp" + (room ? `?room=${room}` : ""), {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: id === false ? undefined : id, method, params }),
   }), env);
@@ -65,6 +65,27 @@ async function result(response) {
   assert.equal(error, undefined);
   return result;
 }
+
+test("MCP sends a captured frame as JPEG content and keeps frame stats as structured text", async () => {
+  const { env, sqlite } = fixture();
+  sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, ?)").run("editor", new Date().toISOString(), 0);
+  const { key } = await manageKey(env.DB, "editor", "POST");
+  const roomId = "r_" + "a".repeat(32);
+  env.VIDEO_COLLAB_ROOMS = { getByName: name => {
+    assert.equal(name, roomId);
+    return { fetch: async request => {
+      assert.equal((await request.json()).tool, "capture_frame");
+      return Response.json({ result: { frames: [{ time: 2 }], image: { dataUrl: "data:image/jpeg;base64,/9j/", mimeType: "image/jpeg" } } });
+    } };
+  } };
+  const capture = await result(await client(env, key, roomId)("tools/call", { name: "capture_frame", arguments: { time: 2 } }));
+  assert.deepEqual(capture.structuredContent, { result: { frames: [{ time: 2 }] } });
+  assert.deepEqual(capture.content, [
+    { type: "text", text: JSON.stringify(capture.structuredContent) },
+    { type: "image", data: "/9j/", mimeType: "image/jpeg" },
+  ]);
+  sqlite.close();
+});
 
 test("MCP batch queues, isolates sources, aligns words, proposes and renders cuts, and charges the shared plan", async () => {
   const { env, sqlite, jobs } = fixture();

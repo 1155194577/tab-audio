@@ -103,10 +103,13 @@ async function run(msg: AgentRequest) {
       return projectSummary(useProjectStore.getState().getFullProject(), useTimelineStore.getState().playheadPosition);
     case "list_media":
       return mediaSummary(useProjectStore.getState().getFullProject());
-    case "capture_frame":
-      return new EditingSession().inspectFrames({
+    case "capture_frame": {
+      const session = new EditingSession();
+      session.beginTransaction();
+      return session.inspectFrames({
         times: [msg.time ?? 0], includeImage: true, ...(msg.maxSize === undefined ? {} : { maxSize: msg.maxSize }),
       });
+    }
     case "transcribe_clip":
       return transcribe(msg.clipId ?? "");
     case "open_export": {
