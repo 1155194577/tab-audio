@@ -5,6 +5,7 @@ import { checkout, updateSubscription, verifySignature } from "../worker/billing
 import { clientID, issuer } from "../worker/auth.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
+import { editorAIRequestLimit } from "./video-editor-ai.js";
 
 test("Jev scoring reports missing configuration and does not proxy unauthenticated audio", async () => {
   const request = () => new Request("https://app.test/api/score", {
@@ -238,7 +239,9 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
       body: JSON.stringify(body) + " ".repeat(padding),
     }), { ...env, AI: ai });
   assert.equal((await editorRequest({ ...editorInput, messages: [{ role: "user", content: [] }] })).status, 400);
-  assert.equal((await editorRequest(editorInput, 128 * 1024)).status, 413);
+  const overBudget = await editorRequest(editorInput, editorAIRequestLimit);
+  assert.equal(overBudget.status, 413);
+  assert.deepEqual(await overBudget.json(), { error: "Editor AI request exceeds the model input budget" });
   assert.equal(account.used, 48);
   const reply = await editorRequest();
   assert.equal(reply.status, 200);

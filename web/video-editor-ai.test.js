@@ -13,7 +13,7 @@ test("hosted AI advertises and executes only supported timeline tools", () => {
 
 test("hosted AI compacts large and older tool replies while preserving the newest replies and tool IDs", () => {
   const latest = { role: "user", content: "Move the first caption." };
-  const longResult = JSON.stringify({ ok: true, data: [{ id: "first-clip", text: "字幕".repeat(12_000) }] });
+  const longResult = JSON.stringify({ ok: true, data: [{ id: "first-clip", text: "字幕".repeat(6000) }] });
   const messages = [latest, ...Array.from({ length: 40 }, (_, index) => {
     const id = `call_${index}`;
     return [
@@ -46,12 +46,13 @@ test("hosted AI leaves short transcripts unchanged and reports a request that ca
 });
 
 test("hosted AI retains a large latest reply in full unless it alone exceeds the request budget", () => {
-  const toolResult = { role: "tool", tool_call_id: "call_0", content: "📼\n".repeat(21_000) };
+  const toolResult = { role: "tool", tool_call_id: "call_0", content: "📼\n".repeat(9000) };
   const input = { messages: [{ role: "user", content: "List text clips" }, toolResult], tools: [] };
   const full = serializeTabAudioCompletion(input);
-  assert.ok(Buffer.byteLength(full) > 96 * 1024);
+  assert.ok(Buffer.byteLength(full) > 8 * 1024);
   assert.deepEqual(JSON.parse(full), input);
   const oversized = { ...input, messages: [input.messages[0], { ...toolResult, content: toolResult.content.repeat(2) }] };
+  assert.ok(Buffer.byteLength(JSON.stringify(oversized)) < 128 * 1024);
   const compact = serializeTabAudioCompletion(oversized);
   assert.ok(Buffer.byteLength(compact) <= editorAIRequestLimit);
   const latest = JSON.parse(compact).messages.at(-1);

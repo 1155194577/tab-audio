@@ -1,3 +1,5 @@
+import { editorAIResponseTokens } from "../web/video-editor-ai.js";
+
 const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const toolName = /^[a-zA-Z0-9_-]{1,64}$/;
 const toolId = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -39,7 +41,7 @@ export function editorAIInput(input) {
         typeof description !== "string" || !isRecord(parameters)) return null;
     tools.push({ name, description, parameters });
   }
-  return { messages, ...(tools.length ? { tools } : {}), max_tokens: 2048 };
+  return { messages, ...(tools.length ? { tools } : {}), max_tokens: editorAIResponseTokens };
 }
 
 export async function completeEditorTurn(ai, input) {

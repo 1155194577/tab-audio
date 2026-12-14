@@ -13,7 +13,9 @@ export function assertTabAudioTool(name) {
   if (!timelineTools.has(name)) throw new Error("Tab Audio AI requested an unsupported timeline tool.");
 }
 
-export const editorAIRequestLimit = 128 * 1024;
+export const editorAIResponseTokens = 2048;
+// Estimate 3 UTF-8 bytes per token; leave room for the reply and the model's chat template.
+export const editorAIRequestLimit = 3 * (24_000 - editorAIResponseTokens - 2000);
 const encoder = new TextEncoder();
 const byteLength = text => encoder.encode(text).byteLength;
 const jsonBytes = value => byteLength(JSON.stringify(value));

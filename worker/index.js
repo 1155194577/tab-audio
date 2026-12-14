@@ -166,7 +166,7 @@ export default {
       if (editorAI) {
         if (!env.AI) return fail("Tab Audio AI is unavailable", 503);
         const raw = await readBody(request, editorAIRequestLimit);
-        if (!raw) return fail("Editor AI request exceeds 128 KB", 413);
+        if (!raw) return fail("Editor AI request exceeds the model input budget", 413);
         try { input = editorAIInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
         if (!input) return fail("Invalid editor AI request", 400);
       }
