@@ -2,6 +2,7 @@ import { ensureAccount, getAccount } from "./usage.js";
 import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "./video-draft.js";
 import { callVoiceTool, getVoiceTranscript, uploadVoiceFiles } from "./voice-service.js";
 import { maxSeconds, readWav, VoiceError } from "./voice-wav.js";
+import { transcribeWav } from "./whisper.js";
 
 export const maxVideoFiles = 20;
 export const maxOriginalBytes = 12 * 1024 * 1024;
@@ -174,14 +175,54 @@ async function handleDraft(request, env, subject, file, duration, key, readBody)
   return withDraft(words, draft);
 }
 
+async function transcribeVideo(request, env, url, readBody) {
+  if (request.method !== "POST") return methodNotAllowed("POST");
+  if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "audio/wav") {
+    return fail("Use audio/wav.", 415);
+  }
+  const language = url.searchParams.get("language");
+  if (language !== null && !/^[a-z]{2}$/u.test(language)) return fail("Invalid transcription language.", 400);
+  if (!env.AI) return fail("Video transcription unavailable.", 503);
+  const raw = await readBody(request, 44 + maxSeconds * 32_000);
+  if (!raw) return fail("Transcription audio exceeds the upload limit.", 413);
+  let duration;
+  try {
+    const wav = readWav(raw.slice().buffer);
+    if (wav.channels !== 1 || wav.rate !== 16_000 || wav.duration > maxSeconds) {
+      return fail("Use up to two minutes of mono 16 kHz PCM WAV per request.", 400);
+    }
+    duration = wav.duration;
+  } catch (error) {
+    if (!(error instanceof VoiceError || error instanceof RangeError)) throw error;
+    return fail("Invalid PCM WAV audio.", 400);
+  }
+  try {
+    const result = await transcribeWav(env, new Blob([raw]).stream(), language ? { language } : {});
+    if (typeof result?.text !== "string") throw new Error("Invalid inference response");
+    const chunks = (Array.isArray(result.segments) ? result.segments : []).flatMap(segment => {
+      const text = typeof segment?.text === "string" ? segment.text.trim() : "";
+      const start = Math.max(0, segment?.start);
+      const end = Math.min(duration, segment?.end);
+      return text && Number.isFinite(segment.start) && Number.isFinite(segment.end) && end > start ?
+        [{ text, timestamp: [start, end] }] : [];
+    });
+    if (!chunks.length && result.text.trim()) return fail("Transcription did not return usable timestamps.", 502);
+    return json({ chunks });
+  } catch {
+    return fail("Video transcription failed. Try again.", 502);
+  }
+}
+
 export async function handleVideo(request, env, url, readBody) {
   if (request.headers.has("Origin") && request.headers.get("Origin") !== url.origin) return fail("Origin not allowed.", 403);
   const subject = await workspace(request);
   if (!subject) return fail("A video workspace token is required.", 401);
-  if (!env.VOICE || !env.DB) return fail("Video workspace unavailable.", 503);
+  const transcribe = url.pathname === "/api/video/transcribe";
+  if (!transcribe && (!env.VOICE || !env.DB)) return fail("Video workspace unavailable.", 503);
   if (request.method === "POST" && env.VIDEO_LIMIT && !(await env.VIDEO_LIMIT.limit({
     key: request.headers.get("CF-Connecting-IP") ?? "unknown",
   })).success) return fail("Video request limit reached. Try again in a minute.", 429, { "Retry-After": "60" });
+  if (transcribe) return transcribeVideo(request, env, url, readBody);
   const base = `voice/video/${subject.slice(6)}`;
   const [, , , id, segment, action, extra] = url.pathname.split("/");
   try {

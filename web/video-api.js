@@ -21,9 +21,11 @@ export function workspaceToken() {
 export async function videoRequest(path = "", { method = "GET", input, binary = false, signal } = {}) {
   const headers = { Authorization: `Bearer ${workspaceToken()}` };
   const multipart = input instanceof FormData;
-  if (input !== undefined && !multipart) headers["Content-Type"] = "application/json";
+  const blob = input instanceof Blob;
+  if (blob) headers["Content-Type"] = input.type;
+  else if (input !== undefined && !multipart) headers["Content-Type"] = "application/json";
   const response = await fetch(`/api/video${path}`, {
-    method, headers, body: multipart || input === undefined ? input : JSON.stringify(input), signal,
+    method, headers, body: blob || multipart || input === undefined ? input : JSON.stringify(input), signal,
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));

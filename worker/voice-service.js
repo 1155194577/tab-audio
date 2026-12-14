@@ -1,6 +1,7 @@
 import { increment, refund, usageCycle } from "./usage.js";
 import { alignTranscript, proposeCuts } from "./voice-transcript.js";
 import { maxBatchBytes, maxFileBytes, maxSeconds, readWav, renderWavs, VoiceError } from "./voice-wav.js";
+import { transcribeWav } from "./whisper.js";
 
 const source = id => `voice/source/${id}.wav`;
 const transcriptKey = id => `voice/transcript/${id}.json`;
@@ -89,9 +90,9 @@ export async function consumeVoiceJobs(batch, env) {
       if (row) {
         const wav = await env.VOICE.get(source(id));
         if (!wav) throw new VoiceError("Source audio not found.");
-        const options = { audio: { body: wav.body, contentType: "audio/wav" } };
+        const options = {};
         if (glossary.length) options.initial_prompt = `Expected terms and names: ${glossary.join(", ")}.`;
-        const result = await env.AI.run("@cf/openai/whisper-large-v3-turbo", options);
+        const result = await transcribeWav(env, wav.body, options);
         if (typeof result?.text !== "string") throw new VoiceError("Unexpected transcription response.");
         const aligned = alignTranscript(result, duration, glossary);
         await env.VOICE.put(transcriptKey(id), JSON.stringify(aligned), {
