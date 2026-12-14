@@ -80,14 +80,15 @@
 +import { TabAudioAIButton } from "../../TabAudioAIButton";
 +import { tabAudioEditor } from "../../../services/tab-audio-ai";
  import {
-@@ -201 +203,5 @@
+@@ -201 +203,6 @@
 -      <ToggleGroup type="single" value="provider" role="radiogroup" aria-label={t("How to power AI assist")} className="workspace-ai-plans">
 +      {tabAudioEditor ? <TabAudioAIButton onConnect={() => {
++        useSettingsStore.getState().setAgentDryRun(dryRun);
 +        useUIStore.getState().setPanelVisible("agentChat", true);
 +        onClose();
 +      }} /> : (
 +      <ToggleGroup type="single" value="provider" role="radiogroup" aria-label={t("How to power AI assist")} className="workspace-ai-plans">
-@@ -210,0 +217 @@
+@@ -210,0 +218 @@
 +      )}
 --- a/apps/web/src/components/onboarding/ai/ConnectModel.tsx
 +++ b/apps/web/src/components/onboarding/ai/ConnectModel.tsx
