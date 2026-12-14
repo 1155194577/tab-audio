@@ -152,11 +152,30 @@ export function snapshotStorage(indexedDB = globalThis.indexedDB) {
 }
 
 let shell = null;
+let shellLock = null;
+
+// Every tab saves to one IndexedDB snapshot, so only one tab may run the shell.
+function holdShellLock(scope) {
+  const locks = scope.navigator?.locks;
+  if (!locks) return Promise.resolve();
+  shellLock ??= new Promise((resolve, reject) => {
+    locks.request("tab-audio-shell", { ifAvailable: true }, lock => {
+      resolve(Boolean(lock));
+      return lock ? new Promise(() => {}) : undefined;
+    }).catch(reject);
+  });
+  return shellLock.then(held => {
+    if (held) return;
+    shellLock = null;
+    throw new Error("The shell is already open in another Tab Audio editor tab. Close that tab or use the shell there.");
+  });
+}
 
 export function bootShell({ load = () => import("@webcontainer/api"), storage = snapshotStorage(), scope = globalThis } = {}) {
   shell ??= (async () => {
     const error = shellSupportError(scope);
     if (error) throw new Error(error);
+    await holdShellLock(scope);
     const { WebContainer } = await load();
     const container = await WebContainer.boot({ coep: "credentialless", workdirName: shellWorkdir });
     const servers = new Map();
@@ -174,7 +193,7 @@ export function bootShell({ load = () => import("@webcontainer/api"), storage = 
   return shell;
 }
 
-export function resetShellForTests() { shell = null; }
+export function resetShellForTests() { shell = null; shellLock = null; }
 
 async function saveSnapshot(state) {
   try {
@@ -242,7 +261,10 @@ export async function runShell(args, { signal, boot = bootShell } = {}) {
   const running = background && outcome.code === undefined;
   if (running) {
     state.background = process;
-    process.exit.finally(() => { if (state.background === process) state.background = null; });
+    process.exit.finally(() => {
+      if (state.background === process) state.background = null;
+      return saveSnapshot(state);
+    });
     await delay(500);
   } else if (outcome.timedOut) {
     process.kill();

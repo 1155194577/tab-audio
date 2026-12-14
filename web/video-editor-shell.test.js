@@ -60,6 +60,21 @@ test("the shell refuses to boot without cross-origin isolation", async () => {
   resetShellForTests();
 });
 
+test("only one tab runs the shell, because tabs share one saved workspace", async () => {
+  resetShellForTests();
+  const held = new Set();
+  const locks = { request: async (name, options, callback) => {
+    const lock = held.has(name) ? null : (held.add(name), { name });
+    return callback(lock);
+  } };
+  const scope = { isSecureContext: true, crossOriginIsolated: true, navigator: { locks } };
+  const WebContainer = { boot: async () => fakeContainer() };
+  await bootShell({ scope, load: async () => ({ WebContainer }), storage: { load: async () => undefined } });
+  resetShellForTests();
+  await assert.rejects(bootShell({ scope, load: async () => assert.fail("loaded"), storage: { load: async () => undefined } }), /another Tab Audio editor tab/);
+  resetShellForTests();
+});
+
 test("boot uses credentialless COEP and mounts the saved workspace or the Open Slide starter", async () => {
   resetShellForTests();
   const container = fakeContainer();
@@ -109,9 +124,10 @@ test("run_shell cancels with the chat", async () => {
   assert.equal(container.killed, 1);
 });
 
-test("background commands return the preview URL once the server is ready", async () => {
-  const container = fakeContainer({ exit: new Promise(() => {}) });
-  const { state } = stateFor(container);
+test("background commands return the preview URL once the server is ready and save the workspace when they exit", async () => {
+  let finish;
+  const container = fakeContainer({ exit: new Promise(resolve => { finish = resolve; }) });
+  const { saved, state } = stateFor(container);
   container.on("server-ready", (port, url) => state.servers.set(port, url));
   setTimeout(() => container.emit("server-ready", 5173, "https://preview.example"), 20);
   const result = await runShell({ command: "npm run dev", background: true }, { boot: async () => state });
@@ -119,6 +135,11 @@ test("background commands return the preview URL once the server is ready", asyn
   assert.deepEqual(result.data.previewUrls, [{ port: 5173, url: "https://preview.example" }]);
   assert.equal(container.killed, 0);
   assert.ok(state.background);
+  assert.equal(saved.length, 0);
+  finish(0);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(state.background, null);
+  assert.equal(saved.length, 1);
 });
 
 test("files move between the editor and the shell workspace", async () => {
