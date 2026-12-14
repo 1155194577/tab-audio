@@ -13,7 +13,8 @@ const nimModels = [
 ];
 const nimEndpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
 const xkiroModels = [
-  { id: "qwen/qwen3.8-max-preview:free", contextTokens: 1_000_000 },
+  { id: "cohere/command-a-plus", contextTokens: 436_000 },
+  { id: "subquadratic/subq-savant-1.4:free", contextTokens: 4_194_304 },
   { id: "qwen/qwen3.8-max:free", contextTokens: 1_000_000 },
 ];
 const xkiroEndpoint = "https://api.xkiro.com/v1/chat/completions";

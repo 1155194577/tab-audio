@@ -78,7 +78,7 @@ test("editorAIBackends routes NIM, xKiro, Vaaya, and Workers AI through AI Gatew
   });
   const reply = await completeEditorTurn(backends, input);
   assert.equal(reply.choices[0].message.content, "Workers AI via gateway");
-  assert.equal(fetched.length, 5);
+  assert.equal(fetched.length, 6);
   assert.equal(fetched[0].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-nvidia-nim/v1/chat/completions");
   assert.equal(fetched[0].headers["cf-aig-authorization"], "Bearer fixture-aig-token");
   assert.equal(fetched[0].headers["cf-aig-max-attempts"], "2");
@@ -86,10 +86,12 @@ test("editorAIBackends routes NIM, xKiro, Vaaya, and Workers AI through AI Gatew
   assert.equal(fetched[2].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-xkiro/v1/chat/completions");
   assert.equal(fetched[2].headers["cf-aig-authorization"], "Bearer fixture-aig-token");
   assert.equal(fetched[2].headers.Authorization, "Bearer fixture-xkiro-key");
-  assert.deepEqual([fetched[2].model, fetched[3].model], ["qwen/qwen3.8-max-preview:free", "qwen/qwen3.8-max:free"]);
-  assert.equal(fetched[4].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-vaaya/api/llm/v1/chat/completions");
-  assert.equal(fetched[4].headers["cf-aig-authorization"], "Bearer fixture-aig-token");
-  assert.equal(fetched[4].headers.Authorization, "Bearer fixture-vaaya-key");
+  assert.deepEqual([fetched[2].model, fetched[3].model, fetched[4].model], [
+    "cohere/command-a-plus", "subquadratic/subq-savant-1.4:free", "qwen/qwen3.8-max:free",
+  ]);
+  assert.equal(fetched[5].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-vaaya/api/llm/v1/chat/completions");
+  assert.equal(fetched[5].headers["cf-aig-authorization"], "Bearer fixture-aig-token");
+  assert.equal(fetched[5].headers.Authorization, "Bearer fixture-vaaya-key");
   assert.deepEqual(workerCalls, [[
     "@cf/openai/gpt-oss-120b",
     input,
