@@ -58,6 +58,9 @@
 +const TabAudioCloudDialog = lazy(() => import("../TabAudioCloudDialog").then((m) => ({ default: m.TabAudioCloudDialog })));
 @@ -78,0 +80 @@
 +  const [isCloudOpen, setIsCloudOpen] = useState(false);
+@@ -308 +310 @@
+-        <img src={`${import.meta.env.BASE_URL}icons/editor-reel.svg`} alt="" />OpenReel
++        <img src="/favicon.svg" alt="" />Tab Audio
 @@ -310,0 +313 @@
 +      <a href="/video" className="px-2 text-xs whitespace-nowrap underline">Back to Tab Audio</a>
 @@ -332,0 +336 @@
@@ -195,7 +198,34 @@
 +});
 --- a/apps/web/src/components/editor/reference-workspace.css
 +++ b/apps/web/src/components/editor/reference-workspace.css
-@@ -4478,2 +4478,11 @@
+@@ -173,6 +173,9 @@
+   background: var(--bg);
+   letter-spacing: normal;
+ }
++.workspace-topbar > :has(> .workspace-brand) {
++  flex-shrink: 0;
++}
+ .workspace-brand {
+   display: flex;
+   align-items: center;
+@@ -1099,13 +1102,15 @@
+ .workspace-compact-menu {
+   display: none;
+ }
+-@media (max-width: 1100px) {
++@media (max-width: 1500px) {
+   .workspace-compact-menu {
+     display: inline-flex;
+   }
+   .workspace-menu {
+     display: none;
+   }
++}
++@media (max-width: 1100px) {
+   .workspace-history {
+     display: none;
+   }
+@@ -4478,2 +4483,11 @@
  .workspace-stock-grid.is-compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
  .workspace-stock-grid.is-compact > button > span { height: 52px; }
 +
@@ -547,14 +577,123 @@
          <ShadcnButton variant="ghost" className="workspace-collab" data-testid="collab-button" data-connection={collabConnection} aria-label={t("Collaborate")} title={t("Edit this project with other people")} onClick={openCollabDialog}>
            {collabConnection === "off" ? t("Collaborate") : collabConnection === "live" ? t("Live") : collabConnection === "offline" ? t("Offline") : t("Joining…")}
          </ShadcnButton>
---- a/apps/web/src/components/editor/Toolbar.tsx
-+++ b/apps/web/src/components/editor/Toolbar.tsx
-@@ -305,7 +305,7 @@
-           state={exportState} disabled={false} compact onOpen={openExportDialog} onCancel={handleCancelExport} onDismissError={resetError} />}
-         menu={<EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)}/>}
-       /> : <><ProjectSwitcher trigger={<ShadcnButton variant="ghost" className="workspace-brand p-0 h-auto" aria-label={t("Project menu")}>
--        <img src={`${import.meta.env.BASE_URL}icons/editor-reel.svg`} alt="" />OpenReel
-+        <img src="/favicon.svg" alt="" />Tab Audio
-       </ShadcnButton>} />
-       <EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)} />
-       <div className="workspace-project">
+--- a/apps/web/src/hooks/useKeyboardShortcuts.ts
++++ b/apps/web/src/hooks/useKeyboardShortcuts.ts
+@@ -96 +96,2 @@
+-import { translateNow } from "@openreel/i18n/translate";
++import { translateNow } from "@openreel/i18n/translate";
++import { referSelectedTrackToAgent } from "../services/tab-audio-agent-ui";
+@@ -531,7 +532,7 @@
+       ["file.saveAs", () => runSave(true)],
+       ["collab.open", () => useCollabStore.getState().openDialog()],
+       ["file.save", () => runSave(false)],
+-      ["file.import", openMediaImport],
++      ["file.import", () => { if (!referSelectedTrackToAgent()) openMediaImport(); }],
+       ["file.export", () => { if (window.openreel?.platform === "desktop") window.dispatchEvent(new CustomEvent("openreel:menu:export")); else useUIStore.getState().openModal("export"); }],
+       ["tools.addText", () => {
+         // T opens the Trim Monitor when an edit point is selected (or closes it); otherwise it adds a title.
+--- a/apps/web/src/components/editor/timeline/TrackHeader.tsx
++++ b/apps/web/src/components/editor/timeline/TrackHeader.tsx
+@@ -20,3 +20,4 @@
+ import { useProjectStore } from "../../../stores/project-store";
++import { useUIStore } from "../../../stores/ui-store";
+ import { toast } from "../../../stores/notification-store";
+ import { useTimelineStore } from "../../../stores/timeline-store";
+@@ -285,9 +286,16 @@
+             ) : (
+-              <span
+-                className="workspace-track-name block truncate cursor-grab active:cursor-grabbing"
++              <button
++                type="button"
++                className="workspace-track-name block w-full truncate text-left cursor-grab active:cursor-grabbing"
++                aria-pressed={active}
++                onClick={(event) => {
++                  event.stopPropagation();
++                  useUIStore.getState().select({ type: "track", id: track.id });
++                  if (event.detail > 0) event.currentTarget.blur();
++                }}
+                 onDoubleClick={startRename}
+               >
+                 {track.name || trackInfo.label}
+-              </span>
++              </button>
+             )}
+             {(outputBus || sendCount > 0) && (
+--- a/apps/web/src/components/editor/chat/ChatPanel.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.tsx
+@@ -26,6 +26,7 @@
+ import { MobileAIResultCard } from "../mobile/MobileAIResultCard";
+ import { useChatStore, CONTINUE_NOTICE_PATTERN } from "../../../stores/chat-store";
+ import { useOnboardingDraft } from "../../onboarding/ai/draft-store";
++import { useAgentReference } from "../../../services/tab-audio-agent-ui";
+ import { useProjectStore } from "../../../stores/project-store";
+ import { useSettingsStore } from "../../../stores/settings-store";
+ import { ChatMessage } from "./ChatMessage";
+@@ -167 +168,7 @@
+-  }, [projectId, setProjectContext]);
++  }, [projectId, setProjectContext]);
++  const agentDraft = useAgentReference((s) => s.draft);
++  useEffect(() => {
++    if (!agentDraft) return;
++    setDraft(agentDraft);
++    useAgentReference.getState().clear();
++  }, [agentDraft]);
+--- a/apps/web/src/components/editor/chat/ChatPanel.test.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.test.tsx
+@@ -9 +9,3 @@
+-import { createEmptyProject } from "../../../stores/project/project-helpers";
++import { createEmptyProject } from "../../../stores/project/project-helpers";
++import { referSelectedTrackToAgent } from "../../../services/tab-audio-agent-ui";
++import { TrackHeader } from "../timeline/TrackHeader";
+@@ -43,3 +45,29 @@
+ describe("ChatPanel empty state", () => {
++  it("keeps a selected track reference when chat first opens", async () => {
++    const project = createEmptyProject("Track reference QA", undefined, true);
++    const track = project.timeline.tracks[0];
++    useProjectStore.getState().loadProject(project);
++    useUIStore.getState().setPanelVisible("agentChat", false);
++    const noop = () => undefined;
++    render(
++      <div onClick={useUIStore.getState().clearSelection}>
++        <TrackHeader track={track} index={0} onDragStart={noop} onDragOver={noop} onDrop={noop} onDragEnd={noop} />
++      </div>
++    );
++    try {
++      const label = screen.getByRole("button", { name: track.name });
++      label.focus();
++      fireEvent.click(label);
++      expect(label).toHaveFocus();
++      fireEvent.click(label, { detail: 1 });
++      expect(label).not.toHaveFocus();
++      expect(referSelectedTrackToAgent()).toBe(true);
++      expect(useUIStore.getState().panels.agentChat.visible).toBe(true);
++      await act(async () => { render(<ChatPanel />); });
++      expect(screen.getByRole("textbox", { name: "AI edit request" })).toHaveValue(`Track "${track.name}" (id: ${track.id}): `);
++    } finally {
++      useUIStore.getState().clearSelection();
++    }
++  });
+   it("shows the catalog-honest starter chips and sends one on click", () => {
+     const send = vi.fn(async () => undefined);
+--- a/apps/web/src/services/keyboard-shortcuts.ts
++++ b/apps/web/src/services/keyboard-shortcuts.ts
+@@ -968,7 +968,7 @@
+   {
+     id: "file.import",
+     name: "Import Media",
+-    description: "Import video, audio or images",
++    description: "Import media, or refer the selected track to the AI assistant",
+     category: "file",
+     defaultKey: "cmd+i",
+     currentKey: "cmd+i",
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -87,6 +87,8 @@
+           if (id.includes("node_modules/zustand")) return "zustand";
+           if (id.includes("node_modules/three")) return "three";
+           if (id.includes("node_modules/@radix-ui")) return "radix";
++          // The agent registry awaits effect tools, so their shared preset helpers must not live in the registry chunk.
++          if (id.endsWith("/packages/core/src/video/effect-presets.ts")) return "effect-presets";
+           // Icons are shared by the welcome screen, the editor and a dozen lazy dialogs, so Rollup
+           // gave each shared icon its own ~400 byte chunk (20+ requests, 8 of them on the welcome
+           // path, each a round trip through the desktop protocol handler). One chunk, one request.
