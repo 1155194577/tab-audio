@@ -208,7 +208,7 @@
  .workspace-brand {
    display: flex;
    align-items: center;
-@@ -1099,13 +1102,15 @@
+@@ -1099,18 +1102,27 @@
  .workspace-compact-menu {
    display: none;
  }
@@ -225,7 +225,28 @@
    .workspace-history {
      display: none;
    }
-@@ -4478,2 +4483,11 @@
+   .workspace-topbar {
+-    height: 48px;
++    height: auto;
+     min-height: 48px;
++    flex-wrap: wrap;
++    padding-block: 4px;
++  }
++  .workspace-actions {
++    max-width: 100%;
++    flex-wrap: wrap;
++    margin-inline-start: auto;
+   }
+   .editor-compact .workspace-preview-controls [data-preview-timecode] input {
+@@ -3237,7 +3249,6 @@
+     width: 100%;
+   }
+   .workspace-topbar {
+-    height: 96px;
+     min-height: 96px;
+     padding: 4px 8px;
+     flex-wrap: wrap;
+@@ -4478,2 +4489,11 @@
  .workspace-stock-grid.is-compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
  .workspace-stock-grid.is-compact > button > span { height: 52px; }
 +
