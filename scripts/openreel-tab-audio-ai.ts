@@ -3,16 +3,6 @@ import { useAIConnectionStore } from "../stores/ai-connection-store";
 const basePath = "/api/video-editor-ai";
 const connection = () => ({ provider: "compatible" as const, baseUrl: location.origin + basePath, model: "Tab Audio AI", apiKey: "", remember: false });
 export const tabAudioEditor = import.meta.env.BASE_URL === "/video/editor/";
-const timelineTools = new Set([
-  "get_editor_state", "list_media", "list_tracks", "list_clips", "get_clip", "list_text_clips",
-  "add_clip", "remove_clip", "move_clip", "trim_clip", "split_clip", "set_clip_speed",
-  "set_clip_volume", "set_clip_fade", "create_text_clip", "update_text_clip",
-  "set_text_timing", "remove_text_clip", "rename_track", "open_export",
-]);
-
-export function tabAudioTools(tools: unknown[]): unknown[] {
-  return tools.filter(tool => timelineTools.has((tool as { function: { name: string } }).function.name));
-}
 
 export function isTabAudioAI(baseUrl: string): boolean {
   return tabAudioEditor && baseUrl === location.origin + basePath;
