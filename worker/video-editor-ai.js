@@ -3,31 +3,9 @@ import {
   editorAIResponseTokens, imageBytes, imageCount, isImagePart,
 } from "../web/video-editor-ai.js";
 import { withoutMediaMentionContext } from "../web/video-editor-mentions.js";
-import { aiGatewayEndpoint, runWorkersAI } from "./ai-gateway.js";
+import { runWorkersAI } from "./ai-gateway.js";
+import { configuredGatewayModels } from "./ai-models.js";
 import { insertEditLogEvent } from "./edit-log.js";
-
-const workersAIModel = { id: "@cf/openai/gpt-oss-120b", contextTokens: 128_000 };
-const nimResponseTokens = 8192;
-const nimModels = [
-  { id: "thinkingmachines/inkling-2-mini", contextTokens: 1_048_576,
-    completionOptions: { max_tokens: nimResponseTokens, reasoning_effort: "low" } },
-  { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", contextTokens: 262_144, vision: true,
-    completionOptions: { max_tokens: nimResponseTokens, chat_template_kwargs: { enable_thinking: false } } },
-];
-const nimEndpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
-const xkiroModels = [
-  { id: "cohere/command-a-plus", contextTokens: 436_000, vision: true },
-  { id: "subquadratic/subq-savant-1.4:free", contextTokens: 4_194_304, vision: true },
-  { id: "qwen/qwen3.8-max:free", contextTokens: 1_000_000, vision: true },
-];
-const xkiroEndpoint = "https://api.xkiro.com/v1/chat/completions";
-const siliconFlowModels = [
-  { id: "Qwen/Qwen3-VL-8B-Thinking", contextTokens: 262_144, vision: true },
-  { id: "THUDM/GLM-4-9B-0414", contextTokens: 32_768 },
-];
-const siliconFlowEndpoint = "https://api.siliconflow.cn/v1/chat/completions";
-const vaayaModel = { id: "vaaya/free", contextTokens: 24_000 };
-const vaayaEndpoint = "https://vaaya.ai/api/llm/v1/chat/completions";
 export const editorAISystem = `You are the Tab Audio video editor assistant. Help with the user's latest request.
 - Reply normally to greetings. If the request is unclear or lacks a specific goal, ask a brief clarifying question. Do not call tools in either case.
 - For a concrete edit, inspect the relevant timeline first if it can resolve the target. Ask only if the target is still ambiguous. Use list_tracks for trackId, list_clips or list_text_clips for clipId, and list_media for mediaId. Copy exact IDs from successful tool results; never guess IDs or use names, settings, or media IDs as clip IDs. Wait for inspection results before sending a call that uses those IDs.
@@ -226,42 +204,13 @@ function openAIBackend({ id, contextTokens, vision = false, completionOptions },
 }
 
 export function editorAIBackends(env, { fetcher = fetch } = {}) {
-  const nimTarget = aiGatewayEndpoint(env, "custom-nvidia-nim/v1/chat/completions", nimEndpoint, {
-    metadata: { surface: "video-editor-ai", provider: "nvidia-nim" },
-  });
-  const backends = env.NVIDIA_API_KEY ? nimModels.map(model => openAIBackend(model, {
-    provider: "nvidia-nim", label: "NVIDIA NIM", endpoint: nimTarget.url, apiKey: env.NVIDIA_API_KEY, headers: nimTarget.headers,
-  }, fetcher)) : [];
-  if (env.XKIRO_API_KEY) {
-    const xkiroTarget = aiGatewayEndpoint(env, "custom-xkiro/v1/chat/completions", xkiroEndpoint, {
-      metadata: { surface: "video-editor-ai", provider: "xkiro" },
-    });
-    backends.push(...xkiroModels.map(model => openAIBackend(model, {
-      provider: "xkiro", label: "xKiro", endpoint: xkiroTarget.url, apiKey: env.XKIRO_API_KEY, headers: xkiroTarget.headers,
-    }, fetcher)));
-  }
-  if (env.SILICONFLOW_API_KEY) {
-    const siliconFlowTarget = aiGatewayEndpoint(env, "custom-siliconflow/v1/chat/completions", siliconFlowEndpoint, {
-      metadata: { surface: "video-editor-ai", provider: "siliconflow" },
-    });
-    backends.push(...siliconFlowModels.map(model => openAIBackend(model, {
-      provider: "siliconflow", label: "SiliconFlow", endpoint: siliconFlowTarget.url,
-      apiKey: env.SILICONFLOW_API_KEY, headers: siliconFlowTarget.headers,
-    }, fetcher)));
-  }
-  if (env.VAAYA_API_KEY) {
-    const vaayaTarget = aiGatewayEndpoint(env, "custom-vaaya/api/llm/v1/chat/completions", vaayaEndpoint, {
-      metadata: { surface: "video-editor-ai", provider: "vaaya" },
-    });
-    backends.push(openAIBackend(vaayaModel, {
-      provider: "vaaya", label: "Vaaya", endpoint: vaayaTarget.url, apiKey: env.VAAYA_API_KEY, headers: vaayaTarget.headers,
-    }, fetcher));
-  }
-  if (env.AI) backends.push({
-    provider: "workers-ai", model: workersAIModel.id, contextTokens: workersAIModel.contextTokens,
-    run: input => runWorkersAI(env, workersAIModel.id, input, { metadata: { surface: "video-editor-ai" } }),
-  });
-  return backends;
+  return configuredGatewayModels(env, { surface: "video-editor-ai" }).map(model =>
+    model.type === "openai"
+      ? openAIBackend(model, model, fetcher)
+      : {
+        provider: model.provider, model: model.id, contextTokens: model.contextTokens,
+        run: input => runWorkersAI(env, model.id, input, { metadata: { surface: "video-editor-ai" } }),
+      });
 }
 
 export function editorAIRequestBudget(backends) {

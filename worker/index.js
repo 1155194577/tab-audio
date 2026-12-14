@@ -17,6 +17,7 @@ import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 import { handleTickets, ticketsPath } from "./tickets.js";
 import { handleEditorShell, shellPath } from "./video-editor-shell.js";
 import { handleQASignIn } from "./qa-sign-in.js";
+import { handleOpenAIV1, openAIPath } from "./openai-v1.js";
 
 export { VideoEditorRoom } from "./video-editor-collab.js";
 
@@ -77,6 +78,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/api/qa/redeem" || path === "/api/qa/logout") return handleQASignIn(request, env, url, readBody);
+    if (path === openAIPath || path.startsWith(openAIPath + "/")) return handleOpenAIV1(request, env, url, readBody);
     if (path === "/qa-login") return env.ASSETS.fetch(new Request(new URL("/index.html", url), request));
     if (path === "/api/score") return scoreAudio(request, env, url);
     if (path === "/api/video-editor-ai/transcribe") return transcribeClip(request, env);
