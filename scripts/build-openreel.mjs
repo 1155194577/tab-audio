@@ -35,6 +35,8 @@ const overlays = [
   ["scripts/openreel-tab-audio-cloud-dialog.tsx", "apps/web/src/components/TabAudioCloudDialog.tsx"],
   ["scripts/openreel-tab-audio-tickets.ts", "apps/web/src/services/tab-audio-tickets.ts"],
   ["scripts/openreel-tab-audio-account.css", "apps/web/src/components/editor/tab-audio-account.css"],
+  ["scripts/openreel-chrome.tsx", "apps/web/src/services/tab-audio-chrome.tsx"],
+  ["scripts/openreel-chat-pip.ts", "apps/web/src/services/tab-audio-chat-pip.ts"],
 ];
 const accountBridge = "web/account.js";
 const accountPanelBridge = "web/openreel-account.jsx";
