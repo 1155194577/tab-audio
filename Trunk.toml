@@ -5,3 +5,8 @@ ignore = ["web/generated", "node_modules"]
 stage = "pre_build"
 command = "npm"
 command_arguments = ["run", "build:web"]
+
+[[hooks]]
+stage = "pre_build"
+command = "node"
+command_arguments = ["scripts/build-openreel.mjs"]

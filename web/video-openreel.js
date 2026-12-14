@@ -1,8 +1,6 @@
 import { decodeVideoAudio, pcmWave } from "./video-api.js";
 import { paintVideoSlide, videoFonts, videoHeight, videoSlideIndex, videoTimeline, videoWidth } from "./video-media.js";
 
-export const openReelUrl = "https://openreel-3pq.pages.dev/#/editor";
-
 export function openReelSlideRanges(timeline, duration) {
   const boundaries = [...new Set([0, duration, ...timeline.flatMap(({ start, end }) => [start, end])
     .filter(time => time > 0 && time < duration)])].sort((a, b) => a - b);

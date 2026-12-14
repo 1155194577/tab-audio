@@ -18,6 +18,18 @@ const words = [
   { id: 3, text: "大家好。", start: 1.4, end: 1.9 },
 ];
 
+test("the built-in video editor route serves the same-origin OpenReel page", async () => {
+  const env = { ASSETS: { fetch(request) {
+    return Response.json({ url: request.url, method: request.method });
+  } } };
+  for (const path of ["/video/editor", "/video/editor/"]) {
+    const response = await worker.fetch(new Request(`https://tab.test${path}`), env);
+    assert.deepEqual(await response.json(), { url: "https://tab.test/video/editor/index.html", method: "GET" });
+  }
+  const response = await worker.fetch(new Request("https://tab.test/video"), env);
+  assert.deepEqual(await response.json(), { url: "https://tab.test/video.html", method: "GET" });
+});
+
 test("a review response belongs to the original project and recording", async () => {
   let selection = { id: "first-batch", index: 0 };
   const pending = Promise.resolve().then(() => isVideoReviewSelected(selection, "first-batch", 0));

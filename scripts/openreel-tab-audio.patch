@@ -1,0 +1,62 @@
+--- a/apps/web/src/main.tsx
++++ b/apps/web/src/main.tsx
+@@ -7 +6,0 @@
+-import { registerServiceWorker } from "./services/service-worker";
+@@ -30 +28,0 @@
+-  void registerServiceWorker();
+@@ -105,0 +104,23 @@
++  const tabAudioProject = /^#\/editor\?tab-audio=([0-9a-f-]{36})$/.exec(window.location.hash);
++  if (tabAudioProject) {
++    const status = document.createElement("p");
++    status.role = "status";
++    status.style.padding = "1rem";
++    status.textContent = "Opening your Tab Audio draft…";
++    root.replaceChildren(status);
++    try {
++      const { openTabAudioProject } = await import("./services/tab-audio");
++      await openTabAudioProject(tabAudioProject[1]);
++    } catch (error) {
++      status.textContent = error instanceof Error ? error.message : "Could not open the draft.";
++      status.setAttribute("role", "alert");
++      const back = document.createElement("a");
++      back.href = "/video";
++      back.textContent = "Back to Tab Audio";
++      back.style.padding = "1rem";
++      back.style.textDecoration = "underline";
++      root.append(back);
++      return;
++    }
++  }
++
+@@ -111 +132 @@
+-  let application: React.ReactNode = <App />;
++  let application: React.ReactNode = <App skipInitialRecovery={!!tabAudioProject} />;
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -77 +77 @@
+-function App() {
++function App({ skipInitialRecovery = false }: { skipInitialRecovery?: boolean }) {
+@@ -88 +88 @@
+-    useProjectRecovery();
++    useProjectRecovery(skipInitialRecovery);
+--- a/apps/web/src/hooks/useProjectRecovery.ts
++++ b/apps/web/src/hooks/useProjectRecovery.ts
+@@ -11 +11 @@
+-export function useProjectRecovery() {
++export function useProjectRecovery(skip = false) {
+@@ -13 +13 @@
+-    isChecking: true,
++    isChecking: !skip,
+@@ -20,0 +21 @@
++    if (skip) return;
+@@ -50 +51 @@
+-  }, []);
++  }, [skip]);
+--- a/apps/web/src/components/editor/Toolbar.tsx
++++ b/apps/web/src/components/editor/Toolbar.tsx
+@@ -310,0 +311 @@
++      <a href="/video" className="px-2 text-xs whitespace-nowrap underline">Back to Tab Audio</a>
+--- a/apps/web/index.html
++++ b/apps/web/index.html
+@@ -11 +10,0 @@
+-    <link rel="manifest" href="/manifest.json" />
