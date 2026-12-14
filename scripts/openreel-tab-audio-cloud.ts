@@ -58,10 +58,24 @@ function mimeType(item: MediaItem, blob: Blob) {
   return blob.type || ({ video: "video/mp4", audio: "audio/mpeg", image: "image/png" } as const)[item.type];
 }
 
+const hex = (buffer: ArrayBuffer) => [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+
+/** SHA-256 over the SHA-256 of each 16 MiB slice, so replaced files of the same size are uploaded again. */
+async function fingerprint(blob: Blob) {
+  const slice = 16 * 1024 * 1024;
+  const digests: Uint8Array[] = [];
+  for (let offset = 0; offset < blob.size; offset += slice) {
+    digests.push(new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.slice(offset, offset + slice).arrayBuffer())));
+  }
+  const joined = new Uint8Array(digests.length * 32);
+  digests.forEach((digest, i) => joined.set(digest, i * 32));
+  return hex(await crypto.subtle.digest("SHA-256", joined));
+}
+
 async function uploadMedia(projectId: string, item: MediaItem, blob: Blob, signal?: AbortSignal) {
   const started = await call<{ objectId: string; status: string; partSize: number; parts: number }>(
     `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(item.id)}`,
-    { method: "POST", json: { name: item.name, type: mimeType(item, blob), size: blob.size }, signal });
+    { method: "POST", json: { name: item.name, type: mimeType(item, blob), size: blob.size, fingerprint: await fingerprint(blob) }, signal });
   if (started.status === "ready") return;
   const parts: { partNumber: number; etag: string }[] = [];
   for (let part = 1; part <= started.parts; part++) {
@@ -71,11 +85,10 @@ async function uploadMedia(projectId: string, item: MediaItem, blob: Blob, signa
   await call(`/objects/${started.objectId}/complete`, { method: "POST", json: { parts }, signal });
 }
 
-/** Upload the project and every local media file it uses. Files already synced at the same size are skipped. */
+/** Upload every local media file the project uses, then the project itself, so a failed upload leaves the last synced copy intact. Unchanged files are skipped. */
 export async function syncProjectToCloud(project: Project, onProgress: (progress: SyncProgress) => void = () => {}, signal?: AbortSignal) {
   await autoSaveManager.forceSave(project);
   const wire = serializeProjectForWire(project) as Project;
-  await call(`/projects/${encodeURIComponent(project.id)}`, { method: "PUT", json: wire, signal });
   const items = project.mediaLibrary.items;
   const skipped: string[] = [];
   for (const [index, item] of items.entries()) {
@@ -87,6 +100,7 @@ export async function syncProjectToCloud(project: Project, onProgress: (progress
     }
     await uploadMedia(project.id, item, blob, signal);
   }
+  await call(`/projects/${encodeURIComponent(project.id)}`, { method: "PUT", json: wire, signal });
   onProgress({ done: items.length, total: items.length });
   return { skipped };
 }
@@ -119,6 +133,7 @@ async function restorePlaceholders(media: CloudMedia[], headers: HeadersInit | u
 /** Open a synced project on this device: load it, then download its media into this browser's workspace. */
 export async function openCloudProject(projectId: string, onProgress: (progress: SyncProgress) => void = () => {}, signal?: AbortSignal) {
   const { project, media } = await call<{ project: Project; media: CloudMedia[] }>(`/projects/${encodeURIComponent(projectId)}`, { signal });
+  await autoSaveManager.forceSave(useProjectStore.getState().project);
   const local: Project = { ...project, mediaLibrary: { items: (project.mediaLibrary?.items ?? []).map(item => ({
     ...item, blob: null, fileHandle: null, thumbnailUrl: null, waveformData: null, isPlaceholder: true,
   })) } };
