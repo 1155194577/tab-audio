@@ -1,3 +1,9 @@
+export function isVideoEditorMobile(device) {
+  return device.userAgentData?.mobile === true ||
+    /Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini|Silk\//i.test(device.userAgent) ||
+    (/Macintosh/i.test(device.userAgent) && device.maxTouchPoints > 1);
+}
+
 function withHandoff(mode, operation) {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open("tab-audio-video-editor", 1);

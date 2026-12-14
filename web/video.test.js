@@ -7,6 +7,7 @@ import worker from "../worker/index.js";
 import { createVideoCues, generateVideoSlides, validVideoCues, validVideoSlides } from "../worker/video-draft.js";
 import { readWav } from "../worker/voice-wav.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxOriginalBytes, orderVideoResumeFiles, pcmWave, prepareVideoChunk } from "./video-api.js";
+import { isVideoEditorMobile } from "./video-editor-handoff.js";
 import { paintVideo, videoPptx, videoSrt, videoTimeline } from "./video-media.js";
 import { createOpenReelPackage, openReelSlideRanges } from "./video-openreel.js";
 import { videoOpenSlide } from "./video-open-slide.js";
@@ -28,6 +29,14 @@ test("the built-in video editor route serves the same-origin OpenReel page", asy
   }
   const response = await worker.fetch(new Request("https://tab.test/video"), env);
   assert.deepEqual(await response.json(), { url: "https://tab.test/video.html", method: "GET" });
+});
+
+test("the built-in editor blocks mobile browsers, including desktop-mode iPads", () => {
+  assert.equal(isVideoEditorMobile({ userAgent: "Android" }), true);
+  assert.equal(isVideoEditorMobile({ userAgent: "Chromium", userAgentData: { mobile: true } }), true);
+  assert.equal(isVideoEditorMobile({ userAgent: "Macintosh", maxTouchPoints: 5 }), true);
+  assert.equal(isVideoEditorMobile({ userAgent: "Macintosh", maxTouchPoints: 0 }), false);
+  assert.equal(isVideoEditorMobile({ userAgent: "Windows", maxTouchPoints: 5 }), false);
 });
 
 test("a review response belongs to the original project and recording", async () => {

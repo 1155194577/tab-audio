@@ -12,12 +12,13 @@ import { editorTheme, linearity } from "./theme.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 import { videoOpenSlide } from "./video-open-slide.js";
-import { stageVideoEditorProject } from "./video-editor-handoff.js";
+import { isVideoEditorMobile, stageVideoEditorProject } from "./video-editor-handoff.js";
 import { exportOpenReelProject } from "./video-openreel.js";
 import { VideoSlideEditor } from "./video-slide-editor.jsx";
 import { normalizeVideoBullets } from "./video-slides.js";
 
 const theme = editorTheme("light");
+const mobileVideoEditor = isVideoEditorMobile(navigator);
 const stage = { waiting: "Not uploaded", rejected: "Upload rejected", queued: "Queued", processing: "Transcribing", failed: "ASR failed", ready: "Drafting slides" };
 const editLog = createEditLog("video");
 const recordingFlow = (id, index) => `${id}:${index}`;
@@ -148,9 +149,10 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
         <Button variant="outlined" disabled={disabled || dirty || !state.approved} onClick={() => onExport("open-slide")}>
           Export Open Slide workspace
         </Button>
-        <Button variant="outlined" disabled={disabled || dirty} onClick={() => onExport("editor")}>Edit video</Button>
+        <Button variant="outlined" disabled={disabled || dirty || mobileVideoEditor} onClick={() => onExport("editor")}>Edit video</Button>
         <Button disabled={disabled || dirty} onClick={() => onExport("oreelpack")}>Download .oreelpack</Button>
       </Stack>
+      {mobileVideoEditor && <Typography variant="body2" color="text.secondary">The built-in video editor needs a desktop browser.</Typography>}
     </Stack></CardContent></Card>
     <Card><CardContent><Stack gap={2}>
       <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
@@ -326,6 +328,7 @@ function Studio() {
   }
 
   async function exportFile(format) {
+    if (format === "editor" && mobileVideoEditor) return;
     const openReel = format === "editor" || format === "oreelpack";
     setBusy(openReel ? "Preparing OpenReel project" : "Exporting approved recording");
     setProgress(0);
