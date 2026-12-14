@@ -203,10 +203,10 @@ index 15ebb04..06a75bd 100644
    replaceDraft(project: Project): void { this.draft = project; this.hasChanges = true; }
    async relinkMedia(mediaId: string, file: File): Promise<void> {
 diff --git a/apps/web/src/services/agent/editing-tools.test.ts b/apps/web/src/services/agent/editing-tools.test.ts
-index 99f3ea9..cd788d2 100644
+index 99f3ea9..e7270d4 100644
 --- a/apps/web/src/services/agent/editing-tools.test.ts
 +++ b/apps/web/src/services/agent/editing-tools.test.ts
-@@ -54,6 +54,62 @@ describe("browser AI media and effect tools", () => {
+@@ -54,6 +54,80 @@ describe("browser AI media and effect tools", () => {
      expect(data(await executeEditingTool("get_capabilities", {}, session)).videoEffectParams).toEqual(VIDEO_EDIT_PARAM_SCHEMAS);
    });
  
@@ -257,6 +257,24 @@ index 99f3ea9..cd788d2 100644
 +    expect(useProjectStore.getState().project.timeline.subtitles).toHaveLength(0);
 +  });
 +
++  it("preserves track visibility for new and reassigned captions", async () => {
++    const session = new EditingSession();
++    session.beginTransaction();
++    const project = session.getProject();
++    session.replaceDraft({ ...project, timeline: { ...project.timeline, subtitles: [
++      { id: "visible", text: "Visible", startTime: 0, endTime: 1 },
++      { id: "hidden", text: "Hidden", startTime: 0, endTime: 1, captionTrackId: "French", hidden: true },
++    ] } });
++    const execute = (name: string, args: Record<string, unknown>) => executeEditingTool(name, args, session);
++    const { subtitleId } = data(await execute("add_subtitle", { text: "New", startTime: 1, endTime: 2, captionTrackId: "French" }));
++    data(await execute("update_subtitle", { subtitleId: "visible", captionTrackId: "French" }));
++    data(await execute("update_subtitle", { subtitleId: "hidden", captionTrackId: "" }));
++    const cues = session.getProject().timeline.subtitles;
++    expect(cues.find(cue => cue.id === subtitleId)?.hidden).toBe(true);
++    expect(cues.find(cue => cue.id === "visible")?.hidden).toBe(true);
++    expect(cues.find(cue => cue.id === "hidden")?.hidden).toBeUndefined();
++  });
++
 +  it("ripple cuts transcript ranges with the existing timeline planner", async () => {
 +    const session = new EditingSession();
 +    session.beginTransaction();
@@ -270,7 +288,7 @@ index 99f3ea9..cd788d2 100644
      const before = createPortableEdit(useProjectStore.getState().getFullProject());
      let step = 0;
 diff --git a/apps/web/src/services/agent/editing-tools.ts b/apps/web/src/services/agent/editing-tools.ts
-index 6870c47..4b343a1 100644
+index 6870c47..5035be6 100644
 --- a/apps/web/src/services/agent/editing-tools.ts
 +++ b/apps/web/src/services/agent/editing-tools.ts
 @@ -4,13 +4,17 @@ import { editObject as obj, editArray as arr, editEnum as en, editId as id, edit
@@ -343,7 +361,7 @@ index 6870c47..4b343a1 100644
  
  function normalizeVideoEffectArgs(name: string, args: Record<string, unknown>, host: EditingHost): Record<string, unknown> {
    if (name !== "add_video_effect" && name !== "update_video_effect") return args;
-@@ -126,6 +146,85 @@ async function applyCreatedElement(host: EditingHost, name: string, type: string
+@@ -126,6 +146,91 @@ async function applyCreatedElement(host: EditingHost, name: string, type: string
      : { ok: false, summary: `${name} failed`, error: { code: result.error?.code ?? "INVALID_EDIT", message: result.error?.message ?? "Invalid edit" } };
  }
  
@@ -379,8 +397,13 @@ index 6870c47..4b343a1 100644
 +  }
 +  const set = (next: Subtitle[], data: Record<string, unknown>) =>
 +    applyCreatedElement(host, name, "subtitle/setAll", { subtitles: next }, data);
++  const destinationHidden = (captionTrackId = "") => {
++    const cues = subtitles.filter(cue => (cue.captionTrackId ?? "") === captionTrackId);
++    return cues.length > 0 && cues.every(cue => cue.hidden) ? true : undefined;
++  };
 +  const append = (added: Subtitle[], data: Record<string, unknown> = {}) => set(
-+    [...subtitles, ...added.map(checkedSubtitle)], { count: added.length, ...data });
++    [...subtitles, ...added.map(cue => checkedSubtitle({ ...cue, hidden: destinationHidden(cue.captionTrackId) }))],
++    { count: added.length, ...data });
 +  if (name === "transcribe_clip") {
 +    if (!(host instanceof EditingSession)) throw new Error("Transcription requires a local editing session.");
 +    const added = await host.transcribeClip(String(args.clipId), args.language as string | undefined);
@@ -422,6 +445,7 @@ index 6870c47..4b343a1 100644
 +  const startTime = (args.startTime as number | undefined) ?? cue.startTime;
 +  const endTime = (args.endTime as number | undefined) ?? cue.endTime;
 +  const updated = checkedSubtitle({ ...cue, text, startTime, endTime, captionTrackId: trackId ?? cue.captionTrackId,
++    hidden: trackId !== undefined && trackId !== (cue.captionTrackId ?? "") ? destinationHidden(trackId) : cue.hidden,
 +    words: text === cue.text && startTime === cue.startTime && endTime === cue.endTime ? cue.words : undefined });
 +  return set(subtitles.map(item => item === cue ? updated : item), { subtitleId: cue.id });
 +}
@@ -429,7 +453,7 @@ index 6870c47..4b343a1 100644
  async function addWorkspaceVideoEffect(args: Record<string, unknown>, host: EditingHost, metadata?: Effect["metadata"], enabled = true): Promise<ToolResult> {
    validateEditJSON(args.params ?? {}, VIDEO_EDIT_PARAM_SCHEMAS[String(args.effectType)]);
    // Pro effects stored with {} resolve to neutral (a no-op): seed the UI defaults, explicit params win.
-@@ -164,6 +263,19 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
+@@ -164,6 +269,19 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
        const result = await host.applyAction({ type: "text/update", id: crypto.randomUUID(), timestamp: Date.now(), params: { clipId: args.clipId, updates: { startTime: args.startTime, duration: args.duration } } });
        return result.success ? { ok: true, summary: "Text timing updated" } : { ok: false, summary: "Text timing rejected", error: { code: "INVALID_EDIT", message: result.error?.message ?? "Invalid text element" } };
      }
@@ -449,7 +473,7 @@ index 6870c47..4b343a1 100644
      if (name === "add_track") {
        const trackId = `track-${crypto.randomUUID()}`;
        return await applyCreatedElement(host, name, "track/add", { ...args, trackId }, { trackId });
-@@ -194,7 +306,7 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
+@@ -194,7 +312,7 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
      if (name === "add_transition") {
        return await addEditingTransition(args, host);
      }
@@ -458,7 +482,7 @@ index 6870c47..4b343a1 100644
      if (name === "list_text_clips") {
        const clips = host.getProject().textClips ?? [];
        const data = args.offset === undefined && args.limit === undefined ? clips :
-@@ -252,7 +364,7 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
+@@ -252,7 +370,7 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
      if (name === "get_clip") {
        const result = await executeTool(name, args, host);
        const clip = host.getProject().timeline.tracks.flatMap(track => track.clips).find(item => item.id === args.clipId);
@@ -467,7 +491,7 @@ index 6870c47..4b343a1 100644
          ...effect, params: toNormalizedVideoEffectParams(effect.type, effect.params),
        })) } } : result;
      }
-@@ -263,4 +375,4 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
+@@ -263,4 +381,4 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
  
  export const EDITING_SYSTEM = `You edit the OpenReel timeline using only the provided tools. Inspect media, tracks and clips before editing.
  Imported media is a source library, not the timeline: a mediaId is not a clipId. When asked to cut, trim or edit imported media that has no timeline clip, use list_media and list_tracks/list_clips, reuse an appropriate unlocked track or create one with add_track, then call add_clip with the mediaId and trackId. On an empty timeline start at 0 unless the user specifies otherwise. add_clip accepts source inPoint/outPoint for a direct trim and returns clipId; use that ID for further trim/split/effects. If a matching clip already exists, edit it without adding a duplicate. Ask only when the intended source or edit is ambiguous. Never use an actionId as an element ID. split_clip returns the resulting clipIds.
@@ -673,7 +697,7 @@ index b0ffdf2..9e7b36b 100644
          trackType: track.type,
          startSec,
 diff --git a/packages/core/src/editing/portable-project.ts b/packages/core/src/editing/portable-project.ts
-index bb15af2..80bb7cc 100644
+index bb15af2..662b29e 100644
 --- a/packages/core/src/editing/portable-project.ts
 +++ b/packages/core/src/editing/portable-project.ts
 @@ -72,7 +72,7 @@ const essentialStateSchema = obj({
@@ -691,7 +715,7 @@ index bb15af2..80bb7cc 100644
  const subtitleStyle = obj({ fontFamily: str, fontSize: num(1, 1000), color: str, backgroundColor: str, position: en(["top", "center", "bottom"]), highlightColor: str, upcomingColor: str });
 -const projectSchema = obj({ id, name: str, settings: settingsSchema, media: arr(mediaSchema), timeline: obj({ tracks: arr(obj({ id, name: str, type: en(["video", "audio", "image", "text", "graphics"]), mode: en(["standard"]), role: en(["general", "captions", "dialogue", "music", "effects", "ambience"]), groupId: id, locked: bool, syncLock: bool, hidden: bool, muted: bool, solo: bool, soloSafe: bool, clips: arr(clipSchema), transitions: arr(transitionSchema) }, ["id", "name", "type", "locked", "hidden", "muted", "solo", "clips", "transitions"]), 100), subtitles: arr(obj({ id, text: str, startTime: time, endTime: time, style: subtitleStyle }, ["id", "text", "startTime", "endTime"])), markers: arr(obj({ id, time, label: str, color: str, duration: time, comment: str, kind: en(["comment", "chapter", "segmentation", "web"]), author: str, status: en(["open", "resolved"]), createdAt: num(0, 1e15), replies: arr(obj({ id, author: str, text: str, createdAt: num(0, 1e15) }, ["id", "author", "text", "createdAt"]), 1000) }, ["id", "time", "label", "color"])), duration: time, backgroundFillMode: en(["color", "blur"]), layoutBackgroundColor: str }, ["tracks", "subtitles", "markers", "duration"]), textClips: arr(obj({ id, trackId: id, text: str, startTime: time, duration: num(0.001, 86400), style: { ...textStyleSchema, required: ["fontFamily", "fontSize", "fontWeight", "fontStyle", "color", "textAlign", "verticalAlign", "lineHeight", "letterSpacing"] }, transform: fullTransformSchema, keyframes: arr(keyframeSchema) }, ["id", "trackId", "text", "startTime", "duration", "style", "transform", "keyframes"])) }, ["id", "name", "settings", "media", "timeline", "textClips"]);
 +const subtitle = obj({ id, text: str, startTime: time, endTime: time, style: subtitleStyle,
-+  captionTrackId: { ...str, maxLength: 200 }, speaker: str,
++  captionTrackId: { ...str, maxLength: 200 }, speaker: str, hidden: bool,
 +  captionSource: obj({ id, name: str }, ["id", "name"]),
 +  cueSettings: obj({ line: num(), snapToLines: bool, lineAlign: en(["start", "center", "end"]),
 +    position: num(0, 100), positionAlign: en(["line-left", "center", "line-right"]),
