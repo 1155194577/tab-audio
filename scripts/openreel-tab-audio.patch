@@ -245,24 +245,34 @@
 +  }
 --- a/apps/web/src/services/agent/editing-session.ts
 +++ b/apps/web/src/services/agent/editing-session.ts
-@@ -35 +35 @@
+@@ -2 +2 @@
+-import { ActionExecutor } from "@openreel/core";
++import { ActionExecutor, timelineMediaIds } from "@openreel/core";
+@@ -12 +12,2 @@
+ import { getMediaBridge, initializeMediaBridge } from "../../bridges/media-bridge";
++import { wireMediaItem } from "../collab/collab-host";
+@@ -35 +36 @@
 -  constructor(private signal?: AbortSignal) {}
 +  constructor(private signal?: AbortSignal, private textOnly = false) {}
-@@ -39 +39 @@
+@@ -39 +40 @@
 -    const allowImages = useSettingsStore.getState().agentFrameImages !== false;
 +    const allowImages = !this.textOnly && useSettingsStore.getState().agentFrameImages !== false;
-@@ -63 +63 @@
+@@ -63 +64 @@
 -  async commitTransaction(_handle: TxnHandle, label: string): Promise<void> {
 +  async commitTransaction(_handle: TxnHandle, label: string, { preserveMedia = false } = {}): Promise<void> {
-@@ -71 +71,4 @@
+@@ -71 +72,8 @@
 -        const result = await store.executeAction({ type: "project/applyEditSnapshot", id: crypto.randomUUID(), timestamp: Date.now(), params: { snapshot: cloneEditSnapshot(editSnapshot(this.draft)) } });
 +        const snapshot = cloneEditSnapshot(editSnapshot(this.draft));
 +        const { mediaLibrary, ...edit } = snapshot;
++        const mediaIds = preserveMedia ? timelineMediaIds(edit) : null;
++        const params = mediaIds
++          ? { snapshot: edit, mediaReferences: mediaLibrary.items.filter(item => mediaIds.has(item.id)).map(wireMediaItem) }
++          : { snapshot };
 +        const result = await store.executeAction({ type: "project/applyEditSnapshot", id: crypto.randomUUID(), timestamp: Date.now(),
-+          params: { snapshot: preserveMedia ? edit : { ...edit, mediaLibrary } } });
++          params });
 --- a/packages/core/src/actions/handlers/edit-snapshot.ts
 +++ b/packages/core/src/actions/handlers/edit-snapshot.ts
-@@ -23,2 +23,6 @@
+@@ -23,2 +23,11 @@
 -    const snapshot = action.params.snapshot as EditSnapshot;
 -    const copied = { ...JSON.parse(JSON.stringify({ ...snapshot, mediaLibrary: undefined })), mediaLibrary: { items: snapshot.mediaLibrary.items.map((item) => ({ ...item })) } };
 +    const snapshot = action.params.snapshot as Omit<EditSnapshot, "mediaLibrary"> & Partial<Pick<EditSnapshot, "mediaLibrary">>;
@@ -270,8 +280,13 @@
 +    const copied = JSON.parse(JSON.stringify(edit));
 +    if (mediaLibrary !== undefined) {
 +      copied.mediaLibrary = { items: mediaLibrary.items.map((item) => ({ ...item })) };
++    } else if (Array.isArray(action.params.mediaReferences)) {
++      const references = action.params.mediaReferences as EditSnapshot["mediaLibrary"]["items"];
++      const existing = new Set(project.mediaLibrary.items.map(item => item.id));
++      const missing = references.filter(item => !existing.has(item.id));
++      if (missing.length) copied.mediaLibrary = { items: [...project.mediaLibrary.items, ...missing.map(item => ({ ...item }))] };
 +    }
-@@ -40 +44,4 @@
+@@ -40 +49,4 @@
 -  invert(action, before) { return createInverseAction(action, "project/applyEditSnapshot", { snapshot: editSnapshot(before) }); },
 +  invert(action, before) {
 +    const { mediaLibrary, ...edit } = editSnapshot(before);
@@ -279,26 +294,30 @@
 +  },
 --- a/packages/core/src/actions/handlers/edit-snapshot.test.ts
 +++ b/packages/core/src/actions/handlers/edit-snapshot.test.ts
-@@ -46,4 +46,23 @@
+@@ -46,4 +46,27 @@
  describe("complete edit-snapshot restoration", () => {
-+  it("preserves the receiving project's media in an edit and its undo", async () => {
++  it("preserves local files and adds relinkable references for newly shared media", async () => {
 +    const executor = new ActionExecutor();
-+    const target = project();
-+    const localMedia = target.mediaLibrary;
++    const blob = new Blob(["local"]);
++    const metadata = { duration: 1, width: 0, height: 0, frameRate: 0, codec: "", sampleRate: 16000, channels: 1, fileSize: 5 };
++    const existing = { id: "existing", name: "local.wav", blob: null, fileHandle: null, metadata, thumbnailUrl: null, waveformData: null, isPlaceholder: true, type: "audio" as const };
++    const newlyShared = { ...existing, id: "new", name: "imported.wav", sourceFile: { name: "imported.wav", size: 5, lastModified: 1 } };
++    const target: Project = { ...project(), mediaLibrary: { items: [{ ...existing, blob, isPlaceholder: false }] } };
 +    const { mediaLibrary, ...edit } = editSnapshot({ ...target, name: "Agent edit" });
 +    expect(Object.hasOwn(edit, "mediaLibrary")).toBe(false);
 +    const result = await executor.execute({
 +      type: "project/applyEditSnapshot",
 +      id: crypto.randomUUID(),
 +      timestamp: Date.now(),
-+      params: { snapshot: JSON.parse(JSON.stringify(edit)) },
++      params: JSON.parse(JSON.stringify({ snapshot: edit, mediaReferences: [existing, newlyShared] })),
 +    }, target);
 +    expect(result.success).toBe(true);
 +    expect(target.name).toBe("Agent edit");
-+    expect(target.mediaLibrary).toBe(localMedia);
++    expect(target.mediaLibrary.items[0].blob).toBe(blob);
++    expect(target.mediaLibrary.items[1]).toEqual(newlyShared);
 +    expect((await executor.undo(target)).success).toBe(true);
 +    expect(target.name).toBe("Original");
-+    expect(target.mediaLibrary).toBe(localMedia);
++    expect(target.mediaLibrary.items[0].blob).toBe(blob);
 +  });
    it("removes an undone compound instance so it cannot extend playback or survive save", async () => {
      const executor = new ActionExecutor(),
