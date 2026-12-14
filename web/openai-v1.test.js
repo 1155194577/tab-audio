@@ -24,18 +24,33 @@ async function sha256Hex(value) {
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function mockDb(key = validKey) {
+async function mockDb(key = validKey, { used = 0, limit = 50, plan = "Free" } = {}) {
   const validDigest = await sha256Hex(key);
+  let currentUsed = used;
+  const createdAt = new Date().toISOString();
   return {
+    get used() { return currentUsed; },
     prepare(sql) {
       return {
         bind(...args) {
           return {
             async first() {
               if (sql.includes("FROM mcp_keys JOIN accounts") && args[0] === validDigest) {
-                return { subject: "user-123", plan: "free", used: 0 };
+                return { subject: "user-123", created_at: createdAt, plan, used: currentUsed, cycle: 0 };
+              }
+              if (sql.includes("UPDATE accounts SET used = CASE")) {
+                const count = args[4];
+                if (currentUsed + count > limit) return null;
+                currentUsed += count;
+                return { subject: "user-123", created_at: createdAt, plan, used: currentUsed, cycle: args[0] };
               }
               return null;
+            },
+            async run() {
+              if (sql.includes("UPDATE accounts SET used = MAX(0, used - ?)")) {
+                currentUsed = Math.max(0, currentUsed - args[0]);
+              }
+              return { success: true };
             },
           };
         },

@@ -1,6 +1,7 @@
 import { runWorkersAI } from "./ai-gateway.js";
 import { configuredGatewayModels } from "./ai-models.js";
 import { authenticateMcp } from "./mcp-keys.js";
+import { increment, refund } from "./usage.js";
 
 export const openAIPath = "/v1";
 const maxRequestBytes = 8 * 1024 * 1024;
@@ -553,6 +554,19 @@ export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fe
       candidates = [match];
     }
 
+    let charged;
+    try {
+      charged = await increment(env.DB, account, new Date());
+    } catch {
+      return openAIError("Account service unavailable", 503);
+    }
+    if (!charged) {
+      return openAIError("Monthly Tab Audio AI allowance reached", 429, {
+        type: "rate_limit_error",
+        code: "rate_limit_exceeded",
+      });
+    }
+
     let lastFailure = { status: 502, message: "Upstream model request failed" };
     for (let index = 0; index < candidates.length; index++) {
       const candidate = candidates[index];
@@ -563,6 +577,7 @@ export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fe
       lastFailure = result;
       if (!result.retryable || index + 1 === candidates.length) break;
     }
+    try { await refund(env.DB, charged, 1); } catch { /* Best-effort refund on upstream failure. */ }
     return openAIError(lastFailure.message, lastFailure.status);
   }
 
