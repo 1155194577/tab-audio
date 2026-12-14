@@ -157,15 +157,15 @@ let shellLock = null;
 // Every tab saves to one IndexedDB snapshot, so only one tab may run the shell.
 function holdShellLock(scope) {
   const locks = scope.navigator?.locks;
-  if (!locks) return Promise.resolve();
+  if (!locks) return Promise.resolve(() => {});
   shellLock ??= new Promise((resolve, reject) => {
     locks.request("tab-audio-shell", { ifAvailable: true }, lock => {
-      resolve(Boolean(lock));
-      return lock ? new Promise(() => {}) : undefined;
+      if (!lock) return resolve(null);
+      return new Promise(release => resolve(release));
     }).catch(reject);
   });
-  return shellLock.then(held => {
-    if (held) return;
+  return shellLock.then(release => {
+    if (release) return release;
     shellLock = null;
     throw new Error("The shell is already open in another Tab Audio editor tab. Close that tab or use the shell there.");
   });
@@ -175,9 +175,16 @@ export function bootShell({ load = () => import("@webcontainer/api"), storage = 
   shell ??= (async () => {
     const error = shellSupportError(scope);
     if (error) throw new Error(error);
-    await holdShellLock(scope);
-    const { WebContainer } = await load();
-    const container = await WebContainer.boot({ coep: "credentialless", workdirName: shellWorkdir });
+    const release = await holdShellLock(scope);
+    let container;
+    try {
+      const { WebContainer } = await load();
+      container = await WebContainer.boot({ coep: "credentialless", workdirName: shellWorkdir });
+    } catch (bootError) {
+      shellLock = null;
+      release();
+      throw bootError;
+    }
     const servers = new Map();
     container.on("server-ready", (port, url) => servers.set(port, url));
     container.on("port", (port, type) => { if (type === "close") servers.delete(port); });

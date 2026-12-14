@@ -65,13 +65,18 @@ test("only one tab runs the shell, because tabs share one saved workspace", asyn
   const held = new Set();
   const locks = { request: async (name, options, callback) => {
     const lock = held.has(name) ? null : (held.add(name), { name });
-    return callback(lock);
+    try { return await callback(lock); } finally { if (lock) held.delete(name); }
   } };
   const scope = { isSecureContext: true, crossOriginIsolated: true, navigator: { locks } };
   const WebContainer = { boot: async () => fakeContainer() };
   await bootShell({ scope, load: async () => ({ WebContainer }), storage: { load: async () => undefined } });
   resetShellForTests();
   await assert.rejects(bootShell({ scope, load: async () => assert.fail("loaded"), storage: { load: async () => undefined } }), /another Tab Audio editor tab/);
+  held.clear();
+  resetShellForTests();
+  await assert.rejects(bootShell({ scope, load: async () => { throw new Error("offline"); }, storage: { load: async () => undefined } }), /offline/);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(held.size, 0, "a failed boot releases the lock for other tabs");
   resetShellForTests();
 });
 
