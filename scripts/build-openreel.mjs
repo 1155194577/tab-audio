@@ -25,7 +25,7 @@ const overlays = [
   ["scripts/openreel-tab-audio-collab.ts", "apps/web/src/services/tab-audio-collab.ts"],
   ["web/video-agent.js", "apps/web/src/services/video-agent.js"],
   ["scripts/openreel-tab-audio-agent.ts", "apps/web/src/services/tab-audio-agent.ts"],
-  ["scripts/openreel-tab-audio-agent-button.tsx", "apps/web/src/ConnectAgentButton.tsx"],
+  ["scripts/openreel-tab-audio-agent-button.tsx", "apps/web/src/components/ConnectAgentButton.tsx"],
 ];
 const accountBridge = "web/account.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch"].map(file => join(import.meta.dirname, file));

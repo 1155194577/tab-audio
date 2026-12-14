@@ -449,7 +449,7 @@
  import { HistoryPanel } from "./inspector/HistoryPanel";
  import { ProjectSwitcher } from "./ProjectSwitcher";
  import { CollaboratorAvatars } from "./CollaboratorAvatars";
-+import { ConnectAgentButton } from "../../ConnectAgentButton";
++import { ConnectAgentButton } from "../ConnectAgentButton";
  import { connectionOf, useCollabStore } from "../../services/collab/collab-store";
  import { useSettingsStore } from "../../stores/settings-store";
  import { toast } from "../../stores/notification-store";
