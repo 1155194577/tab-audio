@@ -3,6 +3,7 @@
   "account_id": "9174824ca8823e7be0176079b0ea4221",
   "compatibility_date": "2025-06-01",
   "workers_dev": true,
+  "vars": { "SHELL_SANDBOX_URL": "https://sandbox.47-237-92-84.sslip.io" },
   "observability": { "enabled": true },
   "main": "worker/index.js",
   "assets": {
@@ -30,7 +31,8 @@
     { "name": "EDIT_LOG_LIMIT", "namespace_id": "1204", "simple": { "limit": 600, "period": 60 } },
     { "name": "VIDEO_LIMIT", "namespace_id": "1203", "simple": { "limit": 60, "period": 60 } },
     { "name": "VIDEO_COLLAB_LIMIT", "namespace_id": "1205", "simple": { "limit": 20, "period": 60 } },
-    { "name": "TICKET_CREATE_LIMIT", "namespace_id": "1206", "simple": { "limit": 10, "period": 60 } }
+    { "name": "TICKET_CREATE_LIMIT", "namespace_id": "1206", "simple": { "limit": 10, "period": 60 } },
+    { "name": "SHELL_LIMIT", "namespace_id": "1207", "simple": { "limit": 60, "period": 60 } }
   ],
   "queues": {
     "producers": [{ "binding": "VOICE_JOBS", "queue": "tab-audio-voice-jobs" }],
@@ -53,7 +55,8 @@
       { "name": "EDIT_LOG_LIMIT", "namespace_id": "2204", "simple": { "limit": 600, "period": 60 } },
       { "name": "VIDEO_LIMIT", "namespace_id": "2203", "simple": { "limit": 60, "period": 60 } },
       { "name": "VIDEO_COLLAB_LIMIT", "namespace_id": "2205", "simple": { "limit": 20, "period": 60 } },
-      { "name": "TICKET_CREATE_LIMIT", "namespace_id": "2206", "simple": { "limit": 10, "period": 60 } }
+      { "name": "TICKET_CREATE_LIMIT", "namespace_id": "2206", "simple": { "limit": 10, "period": 60 } },
+      { "name": "SHELL_LIMIT", "namespace_id": "2207", "simple": { "limit": 60, "period": 60 } }
     ],
     "queues": {
       "producers": [{ "binding": "VOICE_JOBS", "queue": "tab-audio-voice-jobs-preview" }]

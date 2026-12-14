@@ -68,7 +68,7 @@
  };
  export function editingToolDefs(provider: "openai" | "anthropic"): unknown[] {
    return Object.entries(EDIT_TOOL_SCHEMAS).map(([name, schema]) => {
-@@ -123,7 +132,34 @@
+@@ -123,7 +132,35 @@
    });
  }
  export const editingToolReadOnly = (name: string): boolean => ["inspect_preview", "inspect_media", "list_text_clips", "list_subtitles", "get_transition_options"].includes(name) || getTool(name)?.readOnly === true;
@@ -80,18 +80,19 @@
 +  const signal = session?.abortSignal;
 +  try {
 +    const shell = await import("../video-editor-shell.js");
-+    if (name === "run_shell") return await shell.runShell(args, { signal });
++    const { accountFetch: server } = await import("../tab-audio-account.js");
++    if (name === "run_shell") return await shell.runShell(args, { signal, server });
 +    if (name === "copy_media_to_shell") {
 +      const media = host.getProject().mediaLibrary.items.find((item) => item.id === args.mediaId);
 +      if (!media) throw new Error("Media ID was not found; use list_media first.");
 +      const { mediaBlobOf } = await import("../source-transcripts/transcribe");
 +      const blob = await mediaBlobOf(media);
 +      if (!blob) throw new Error("Reconnect the source media before copying it.");
-+      const copied = await shell.copyIntoShell(blob, (args.path as string | undefined) || `media/${shell.safeFileName(media.name)}`);
++      const copied = await shell.copyIntoShell(blob, (args.path as string | undefined) || `media/${shell.safeFileName(media.name)}`, { server });
 +      return { ok: true, summary: `Copied ${media.name} to ${copied.path}`, data: copied };
 +    }
 +    if (!session) throw new Error("Shell files can only be imported in the editor.");
-+    const file = await shell.readShellFile(args.path as string, args.name as string | undefined);
++    const file = await shell.readShellFile(args.path as string, args.name as string | undefined, { server });
 +    const media = await session.importMediaFile(file);
 +    return { ok: true, summary: `Imported ${media.name} into the media library`, data: { mediaId: media.id, name: media.name, type: media.type, duration: media.metadata.duration } };
 +  } catch (error) {
@@ -104,7 +105,7 @@
  
  function normalizeVideoEffectArgs(name: string, args: Record<string, unknown>, host: EditingHost): Record<string, unknown> {
    if (name !== "add_video_effect" && name !== "update_video_effect") return args;
-@@ -261,6 +297,7 @@
+@@ -261,6 +298,7 @@
      args = normalizeVideoEffectArgs(name, args, host);
      if (name === "apply_edit_preset") args = { ...args, preset: normalizeEditPreset(args.preset) };
      validateEditJSON(args, schema);

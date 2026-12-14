@@ -1,0 +1,8 @@
+sandbox.47-237-92-84.sslip.io {
+	request_body {
+		max_size 110MB
+	}
+	reverse_proxy 127.0.0.1:8088 {
+		flush_interval -1
+	}
+}
