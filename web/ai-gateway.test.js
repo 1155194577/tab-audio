@@ -89,6 +89,7 @@ test("editorAIBackends routes NIM, xKiro, Vaaya, and Workers AI through AI Gatew
   assert.deepEqual([fetched[2].model, fetched[3].model, fetched[4].model], [
     "cohere/command-a-plus", "subquadratic/subq-savant-1.4:free", "qwen/qwen3.8-max:free",
   ]);
+  assert.deepEqual(backends.filter(b => b.provider === "xkiro").map(b => b.vision), [true, true, true]);
   assert.equal(fetched[5].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-vaaya/api/llm/v1/chat/completions");
   assert.equal(fetched[5].headers["cf-aig-authorization"], "Bearer fixture-aig-token");
   assert.equal(fetched[5].headers.Authorization, "Bearer fixture-vaaya-key");
