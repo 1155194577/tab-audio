@@ -569,7 +569,7 @@
 +import { useUIStore } from "../../../stores/ui-store";
  import { toast } from "../../../stores/notification-store";
  import { useTimelineStore } from "../../../stores/timeline-store";
-@@ -285,9 +286,15 @@
+@@ -285,9 +286,16 @@
              ) : (
 -              <span
 -                className="workspace-track-name block truncate cursor-grab active:cursor-grabbing"
@@ -580,6 +580,7 @@
 +                onClick={(event) => {
 +                  event.stopPropagation();
 +                  useUIStore.getState().select({ type: "track", id: track.id });
++                  if (event.detail > 0) event.currentTarget.blur();
 +                }}
                  onDoubleClick={startRename}
                >
@@ -614,7 +615,7 @@
 +import { createEmptyProject } from "../../../stores/project/project-helpers";
 +import { referSelectedTrackToAgent } from "../../../services/tab-audio-agent-ui";
 +import { TrackHeader } from "../timeline/TrackHeader";
-@@ -43,3 +45,24 @@
+@@ -43,3 +45,29 @@
  describe("ChatPanel empty state", () => {
 +  it("keeps a selected track reference when chat first opens", async () => {
 +    const project = createEmptyProject("Track reference QA", undefined, true);
@@ -627,8 +628,13 @@
 +        <TrackHeader track={track} index={0} onDragStart={noop} onDragOver={noop} onDrop={noop} onDragEnd={noop} />
 +      </div>
 +    );
-+    fireEvent.click(screen.getByRole("button", { name: track.name }));
 +    try {
++      const label = screen.getByRole("button", { name: track.name });
++      label.focus();
++      fireEvent.click(label);
++      expect(label).toHaveFocus();
++      fireEvent.click(label, { detail: 1 });
++      expect(label).not.toHaveFocus();
 +      expect(referSelectedTrackToAgent()).toBe(true);
 +      expect(useUIStore.getState().panels.agentChat.visible).toBe(true);
 +      await act(async () => { render(<ChatPanel />); });
