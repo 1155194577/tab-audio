@@ -10,7 +10,7 @@ const signIn = "Sign in to Tab Audio at /app to sync projects and media to the c
 
 export interface CloudStorage { plan: "Free" | "Pro"; used: number; limit: number; percent: number; raw_video_days: number | null; part_size: number }
 export interface CloudMedia { objectId: string; mediaId: string; name: string; type: string; size: number; kind: string; expiresAt: number | null }
-export interface CloudProject { projectId: string; name: string; modifiedAt: number; size: number; media: number }
+export interface CloudProject { projectId: string; name: string; modifiedAt: number; size: number; media: number; incomplete: boolean }
 export interface SyncProgress { done: number; total: number; name?: string }
 export class CloudSignInError extends Error {}
 
@@ -105,20 +105,20 @@ export async function syncProjectToCloud(project: Project, onProgress: (progress
   return { skipped };
 }
 
-async function download(media: CloudMedia, headers?: HeadersInit, signal?: AbortSignal): Promise<File> {
+async function download(media: CloudMedia, name: string, headers?: HeadersInit, signal?: AbortSignal): Promise<File> {
   const response = await request(`/objects/${media.objectId}`, { headers, signal });
-  if (!response.ok) throw new Error(`Could not download ${media.name}.`);
-  return new File([await response.blob()], media.name, { type: media.type });
+  if (!response.ok) throw new Error(`Could not download ${name}.`);
+  return new File([await response.blob()], name, { type: media.type });
 }
 
 async function restorePlaceholders(media: CloudMedia[], headers: HeadersInit | undefined, onProgress: (progress: SyncProgress) => void, signal?: AbortSignal) {
-  const placeholders = new Set(useProjectStore.getState().project.mediaLibrary.items.filter(item => item.isPlaceholder).map(item => item.id));
+  const placeholders = new Map(useProjectStore.getState().project.mediaLibrary.items.filter(item => item.isPlaceholder).map(item => [item.id, item.name]));
   const wanted = media.filter(item => placeholders.has(item.mediaId));
   const failed: string[] = [];
   for (const [index, item] of wanted.entries()) {
     onProgress({ done: index, total: wanted.length, name: item.name });
     try {
-      const file = await download(item, headers, signal);
+      const file = await download(item, placeholders.get(item.mediaId) || item.name, headers, signal);
       const result = await useProjectStore.getState().replaceMediaAsset(item.mediaId, file, undefined, { restorePlaceholder: true });
       if (!result.success) failed.push(item.name);
     } catch (error) {
