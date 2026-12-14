@@ -58,6 +58,9 @@
 +const TabAudioCloudDialog = lazy(() => import("../TabAudioCloudDialog").then((m) => ({ default: m.TabAudioCloudDialog })));
 @@ -78,0 +80 @@
 +  const [isCloudOpen, setIsCloudOpen] = useState(false);
+@@ -308 +310 @@
+-        <img src={`${import.meta.env.BASE_URL}icons/editor-reel.svg`} alt="" />OpenReel
++        <img src="/favicon.svg" alt="" />Tab Audio
 @@ -310,0 +313 @@
 +      <a href="/video" className="px-2 text-xs whitespace-nowrap underline">Back to Tab Audio</a>
 @@ -332,0 +336 @@
@@ -195,7 +198,55 @@
 +});
 --- a/apps/web/src/components/editor/reference-workspace.css
 +++ b/apps/web/src/components/editor/reference-workspace.css
-@@ -4478,2 +4478,11 @@
+@@ -173,6 +173,9 @@
+   background: var(--bg);
+   letter-spacing: normal;
+ }
++.workspace-topbar > :has(> .workspace-brand) {
++  flex-shrink: 0;
++}
+ .workspace-brand {
+   display: flex;
+   align-items: center;
+@@ -1099,18 +1102,27 @@
+ .workspace-compact-menu {
+   display: none;
+ }
+-@media (max-width: 1100px) {
++@media (max-width: 1500px) {
+   .workspace-compact-menu {
+     display: inline-flex;
+   }
+   .workspace-menu {
+     display: none;
+   }
++}
++@media (max-width: 1100px) {
+   .workspace-history {
+     display: none;
+   }
+   .workspace-topbar {
+-    height: 48px;
++    height: auto;
+     min-height: 48px;
++    flex-wrap: wrap;
++    padding-block: 4px;
++  }
++  .workspace-actions {
++    max-width: 100%;
++    flex-wrap: wrap;
++    margin-inline-start: auto;
+   }
+   .editor-compact .workspace-preview-controls [data-preview-timecode] input {
+@@ -3237,7 +3249,6 @@
+     width: 100%;
+   }
+   .workspace-topbar {
+-    height: 96px;
+     min-height: 96px;
+     padding: 4px 8px;
+     flex-wrap: wrap;
+@@ -4478,2 +4489,11 @@
  .workspace-stock-grid.is-compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
  .workspace-stock-grid.is-compact > button > span { height: 52px; }
 +
