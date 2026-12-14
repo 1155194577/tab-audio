@@ -5,7 +5,7 @@
 
 Each signed-in user gets a Docker container (`tabshell-<hash of Authgear sub>`) from `tab-audio-shell`
 (Node 22, FFmpeg, Python 3, Open Slide starter) running as uid 1000 with no capabilities, 512 MiB memory,
-1 CPU, 256 PIDs and a 2 GiB workspace under `/srv/tab-shell/users`. `firewall.sh` blocks the host, private
+1 CPU, 256 PIDs and its own 2 GiB ext4 image (`/srv/tab-shell/images`) loop-mounted at `/srv/tab-shell/users/<user>`. `firewall.sh` blocks the host, private
 networks and the cloud metadata service. Idle containers stop after 20 minutes; at most 3 run at once.
 
 Deploy on the host (root): copy this directory, write the starter with

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Per-user Docker shells for the Tab Audio /video/editor AI. Only the Worker may call it."""
-import hmac, json, os, re, subprocess, threading, time
+import hmac, json, os, re, shlex, shutil, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 TOKEN = os.environ["SANDBOX_TOKEN"].encode()
 ROOT = Path(os.environ.get("SANDBOX_ROOT", "/srv/tab-shell/users"))
+IMAGES = ROOT.parent / "images"
+HOST_RESERVE = 4 * 1024 * 1024 * 1024
 IMAGE = os.environ.get("SANDBOX_IMAGE", "tab-audio-shell")
 HOME = "/home/node/project"
 OUTPUT_LIMIT = 12 * 1024
@@ -35,9 +37,26 @@ def running():
     return [n.removeprefix("tabshell-") for n in out]
 
 
-def disk_used(path):
-    out = subprocess.run(["du", "-sb", str(path)], capture_output=True, text=True).stdout.split()
-    return int(out[0]) if out else 0
+class Unavailable(Exception):
+    pass
+
+
+def mount_workspace(user):
+    """Each workspace is its own 2 GiB ext4 image, so one user cannot fill the host disk."""
+    home, image = ROOT / user, IMAGES / f"{user}.img"
+    if os.path.ismount(home):
+        return False
+    fresh = not image.exists()
+    if fresh:
+        if shutil.disk_usage(IMAGES).free < HOST_RESERVE + DISK_LIMIT:
+            raise Unavailable("The shell server is out of disk space.")
+        subprocess.run(["truncate", "-s", str(DISK_LIMIT), str(image)], check=True)
+        subprocess.run(["mkfs.ext4", "-q", "-m", "0", "-E", "root_owner=1000:1000", str(image)], check=True)
+    home.mkdir(mode=0o700, exist_ok=True)
+    subprocess.run(["mount", "-o", "loop,nosuid,nodev", str(image), str(home)], check=True)
+    if fresh:
+        (home / "lost+found").rmdir()
+    return fresh
 
 
 def ensure(user):
@@ -45,10 +64,9 @@ def ensure(user):
     with lock:
         last_used[user] = time.time()
         home = ROOT / user
-        if not home.exists():
-            home.mkdir(mode=0o700)
-            os.chown(home, 1000, 1000)
-            docker("run", "--rm", "--network", "none", "-v", f"{home}:/out", IMAGE, "cp", "-a", "/opt/starter/.", "/out/", check=True)
+        if mount_workspace(user):
+            docker("run", "--rm", "--network", "none", "--user", "1000:1000", "-v", f"{home}:/out", IMAGE,
+                   "cp", "-a", "/opt/starter/.", "/out/", check=True)
         state = docker("inspect", "-f", "{{.State.Running}}", name(user))
         if state.returncode == 0 and state.stdout.strip() == "true":
             return
@@ -78,7 +96,7 @@ def reaper():
 def relative(path, fallback=""):
     """Validates a workspace-relative path like the browser shell does."""
     raw = (path if isinstance(path, str) else fallback).strip().replace("\\", "/")
-    raw = re.sub(r"^(\./|/home/(node|project)/project/?|/?project/?)", "", raw)
+    raw = re.sub(r"^/home/(node/)?project(/|$)", "", raw)
     parts = [p for p in raw.split("/") if p not in ("", ".")]
     if raw.startswith("/") or ".." in parts or len(raw) > 500:
         raise ValueError("Use a path inside the shell workspace.")
@@ -114,13 +132,11 @@ def run(user, body, beat):
         timeout = 60
     cwd = relative(body.get("cwd"), "")
     background = body.get("background") is True
-    if disk_used(ROOT / user) > DISK_LIMIT:
-        raise ValueError("The shell workspace is over its 2 GiB limit. Delete files before running more commands.")
     ensure(user)
     workdir = f"{HOME}/{cwd}".rstrip("/")
     if background:
         script = ("mkdir -p .shell; [ -f .shell/background.pid ] && kill -- -$(cat .shell/background.pid) 2>/dev/null; "
-                  f"setsid bash -lc {json.dumps(command)} > .shell/background.log 2>&1 < /dev/null & echo $! > .shell/background.pid")
+                  f"setsid bash -lc {shlex.quote(command)} > .shell/background.log 2>&1 < /dev/null & echo $! > .shell/background.pid")
         docker("exec", "-w", HOME, name(user), "bash", "-c", script, check=True)
         time.sleep(3)
         log = docker("exec", "-w", HOME, name(user), "tail", "-c", str(OUTPUT_LIMIT), ".shell/background.log").stdout
@@ -133,9 +149,15 @@ def run(user, body, beat):
     output = Output()
     reader = threading.Thread(target=lambda: [output.add(chunk.decode(errors="replace")) for chunk in iter(lambda: proc.stdout.read1(4096), b"")])
     reader.start()
-    while reader.is_alive() and time.time() - started < timeout + 10:
-        reader.join(10)
-        beat()
+    try:
+        while reader.is_alive() and time.time() - started < timeout + 10:
+            reader.join(2)
+            beat()
+    except OSError:
+        # The editor cancelled or disconnected; restarting kills the command inside the container.
+        proc.kill()
+        docker("restart", "-t", "1", name(user))
+        raise
     if reader.is_alive():
         proc.kill()
         docker("restart", "-t", "1", name(user))
@@ -193,6 +215,8 @@ class Handler(BaseHTTPRequestHandler):
             ensure(user)
         except ValueError as error:
             return self.reply(400, {"error": str(error)})
+        except (Unavailable, subprocess.CalledProcessError):
+            return self.reply(503, {"error": "The server shell could not start.", "unavailable": True})
         stat = docker("exec", "-w", HOME, name(user), "stat", "-L", "-c", "%F %s", "--", path)
         kind, _, size = stat.stdout.strip().rpartition(" ")
         if stat.returncode or kind != "regular file":
@@ -222,11 +246,11 @@ class Handler(BaseHTTPRequestHandler):
             path = relative(self.query_path())
             if not path:
                 raise ValueError("Give a file path.")
-            if disk_used(ROOT / user) + size > DISK_LIMIT:
-                raise ValueError("The shell workspace is over its 2 GiB limit.")
             ensure(user)
         except ValueError as error:
             return self.reply(400, {"error": str(error)})
+        except (Unavailable, subprocess.CalledProcessError):
+            return self.reply(503, {"error": "The server shell could not start.", "unavailable": True})
         proc = subprocess.Popen(["docker", "exec", "-i", "-w", HOME, name(user), "sh", "-c",
                                  'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", path],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -242,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
         if proc.wait() or left:
-            return self.reply(400, {"error": f"Could not write {path} in the shell workspace."})
+            return self.reply(400, {"error": f"Could not write {path} in the shell workspace (it holds up to 2 GiB)."})
         self.reply(200, {"path": f"{HOME}/{path}", "bytes": size})
 
     def do_POST(self):
@@ -269,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = run(user, body, lambda: write(b" "))
             except ValueError as error:
                 result = {"error": str(error)}
-            except subprocess.CalledProcessError:
+            except (Unavailable, subprocess.CalledProcessError):
                 result = {"error": "The server shell could not start.", "unavailable": True}
             write(json.dumps(result).encode())
             self.wfile.write(b"0\r\n\r\n")
@@ -281,5 +305,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ROOT.mkdir(parents=True, exist_ok=True)
+    IMAGES.mkdir(mode=0o700, exist_ok=True)
     threading.Thread(target=reaper, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", 8088), Handler).serve_forever()
