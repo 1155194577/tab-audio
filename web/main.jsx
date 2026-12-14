@@ -28,6 +28,7 @@ import { editorShortcut } from "./shortcuts.js";
 import { SplitDivider } from "./split-divider.jsx";
 import { defaultSplit, readSplit, splitStorageKey } from "./split-resize.js";
 import { editorTheme, linearity } from "./theme.js";
+import { TicketButton } from "./tickets.jsx";
 import { affectsWord, alignTranscript, playheadEditorOffset, suggestionEdits, transcriptChanged, transcriptParts, transcriptText } from "./transcript-edit.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -482,7 +483,8 @@ function App({ engine, initial, initialTransport, startupError }) {
       <CssBaseline />
       <AppBar position="static" color="transparent" elevation={0}
         sx={{ bgcolor: "background.default", borderBottom: 1, borderColor: "divider", backgroundImage: "none" }}>
-        <Toolbar disableGutters sx={{ width: "100%", maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 }, gap: 1.5, minHeight: 64 }}>
+        <Toolbar disableGutters sx={{ width: "100%", maxWidth: 1280, mx: "auto", px: { xs: 2, sm: 3 },
+          gap: { xs: 0.5, sm: 1.5 }, flexWrap: { xs: "wrap", sm: "nowrap" }, minHeight: 64 }}>
           <Box sx={{
             width: 34, height: 34, borderRadius: "50%", display: "grid", placeItems: "center",
             border: 1, borderColor: "divider", color: "text.primary", bgcolor: "transparent",
@@ -514,6 +516,7 @@ function App({ engine, initial, initialTransport, startupError }) {
               <ListItemIcon><TableChartOutlinedIcon fontSize="small" /></ListItemIcon>Export edit dataset
             </MenuItem>
           </Menu>
+          {!desktop && <TicketButton page="/app" compact />}
           {!desktop && <AccountPanel account={account} open={accountOpen} setOpen={setAccountOpen} />}
         </Toolbar>
       </AppBar>

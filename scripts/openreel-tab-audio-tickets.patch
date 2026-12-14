@@ -1,0 +1,28 @@
+--- a/apps/web/src/components/editor/EditorMenuBar.tsx
++++ b/apps/web/src/components/editor/EditorMenuBar.tsx
+@@ -44 +44,2 @@
+-import { DOCS_URL, ISSUES_URL } from "./about-links";
++import { DOCS_URL } from "./about-links";
++import { openTabAudioTickets } from "../../services/tab-audio-tickets";
+@@ -405 +406 @@
+-      { label: t("Report an issue"), action: () => { window.open(ISSUES_URL, "_blank", "noopener,noreferrer"); } },
++      { label: t("Report an issue"), action: openTabAudioTickets },
+--- a/apps/web/src/components/editor/AboutDialog.tsx
++++ b/apps/web/src/components/editor/AboutDialog.tsx
+@@ -6 +6,2 @@
+-import { DOCS_URL, ISSUES_URL } from "./about-links";
++import { DOCS_URL } from "./about-links";
++import { openTabAudioTickets } from "../../services/tab-audio-tickets";
+@@ -9 +9,0 @@
+-export { DOCS_URL, ISSUES_URL };
+@@ -62 +62,3 @@
+-          {link(ISSUES_URL, "Report an issue")}
++          <Button variant="outline" size="sm" onClick={() => { onOpenChange(false); openTabAudioTickets(); }}>
++            {t("Report an issue")}
++          </Button>
+--- a/apps/web/src/components/editor/about-links.ts
++++ b/apps/web/src/components/editor/about-links.ts
+@@ -1,2 +1 @@
+-export const DOCS_URL = "https://github.com/Augani/openreel-video#readme";
+-export const ISSUES_URL = "https://github.com/Augani/openreel-video/issues";
++export const DOCS_URL = "https://github.com/1155194577/tab-audio/tree/main/docs";

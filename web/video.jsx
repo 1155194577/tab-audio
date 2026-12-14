@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import { createEditLog, fileMetadata, flowId } from "./edit-log.js";
 import { EditLogExport } from "./edit-log-export.jsx";
 import { editorTheme, linearity } from "./theme.js";
+import { TicketButton } from "./tickets.jsx";
 import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 import { videoOpenSlide } from "./video-open-slide.js";
@@ -387,7 +388,10 @@ function Studio() {
 
   return <Container maxWidth="lg" sx={{ py: { xs: 3, md: 5 } }}>
     <Stack gap={2.5}>
-      <Button href="/" startIcon={<ArrowBackRounded />} sx={{ alignSelf: "start" }}>Tab Audio</Button>
+      <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+        <Button href="/" startIcon={<ArrowBackRounded />}>Tab Audio</Button>
+        <TicketButton page="/video" />
+      </Stack>
       <Box>
         <Typography variant="overline" sx={{ color: linearity.orangeInk }}>Batch video studio</Typography>
         <Typography component="h1" variant="h1">Audio to Video</Typography>
