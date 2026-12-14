@@ -21,6 +21,8 @@ To edit by chatting, sign in at [Tab Audio](/app), then choose **AI assist → C
 
 Tab Audio saves hosted assistant requests and replies in your account's D1 edit log, including prompt text, tool calls and their results, token usage when available, and request status and latency. Long fields are truncated; media and authentication tokens are not logged. While signed in at [Tab Audio](/app), use **Download input & edit log (JSONL)** to export your account's history. Video assistant entries have `data.source` set to `video-editor-ai`.
 
+To edit together, sign in to [Tab Audio](/app) and choose **File → Collaborate… → Start session** in the video editor. Share the **Editor** link to allow edits or the **Viewer** link for read-only access. Anyone with the link who signs in to Tab Audio can join, so only share it with people you trust. The room stores the shared project state and relays timeline edits through Tab Audio's Worker. Original media files are not transferred by the room; collaborators may need to relink their own copies.
+
 ## Download an Open Slide workspace
 
 To keep working on an approved deck in [Open Slide](https://open-slide.dev/), select **Export Open Slide workspace** in the recording's review. Unzip the download, then run these commands from the extracted folder using Node.js 20.19+ (20.x) or 22.12+:
