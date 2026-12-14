@@ -40,11 +40,15 @@ function lines(ctx, text, width, limit) {
   return result.slice(0, limit);
 }
 
-export function paintVideo(canvas, timeline, cues, t) {
+export function videoSlideIndex(timeline, t) {
   const active = timeline.findIndex(({ start, end }) => start <= t && t < end);
   const previous = timeline.findLastIndex(({ start }) => start <= t);
-  const current = active >= 0 ? active : previous < 0 ? 0 : previous === timeline.length - 1 ||
+  return active >= 0 ? active : previous < 0 ? 0 : previous === timeline.length - 1 ||
     timeline[previous + 1].start - timeline[previous].end < 0.8 ? previous : -1;
+}
+
+export function paintVideo(canvas, timeline, cues, t) {
+  const current = videoSlideIndex(timeline, t);
   const slide = timeline[current];
   const cue = cues.find(({ start, end }) => start <= t && t < end);
   paintVideoSlide(canvas, slide, current, timeline.length, cue);

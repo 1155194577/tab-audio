@@ -9,6 +9,12 @@ Open [Audio to Video](/video) on the Tab Audio Worker. No account is required. E
 
 The Worker stores the batch and up to 20 revisions per file in private R2; reopening the page in the same browser resumes the current batch for seven days. Clearing browser storage removes the workspace token needed to access it. Starting a new batch replaces the current batch in the workspace UI. The IP rate limit and a 50-file monthly workspace allowance apply to anonymous uploads. Configure the existing `voice/` seven-day R2 lifecycle rule as described in the README.
 
+## Edit the video in OpenReel
+
+In a recording's review, save any pending changes and select **Edit video in OpenReel**. Tab Audio downloads an `.oreelpack` file. Select **Open OpenReel**, then **Backup → Choose backup to open**. Pick the downloaded file and open it as a copy. The timeline has separate slide image clips, narration, and editable caption text clips. To change the text inside a slide, edit the slide in Tab Audio and download a new project.
+
+Use OpenReel's **Export** to download the edited video or **Backup** to keep an editable copy. Changes in OpenReel do not sync back to Tab Audio. The project file contains the media, so no Tab Audio account or workspace link is passed to the [OpenReel browser editor](https://github.com/Augani/openreel-video) (MIT).
+
 ## Download an Open Slide workspace
 
 To keep working on an approved deck in [Open Slide](https://open-slide.dev/), select **Export Open Slide workspace** in the recording's review. Unzip the download, then run these commands from the extracted folder using Node.js 20.19+ (20.x) or 22.12+:

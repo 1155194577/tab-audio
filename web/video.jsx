@@ -1,7 +1,7 @@
 import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
 import FileUploadOutlined from "@mui/icons-material/FileUploadOutlined";
 import {
-  Alert, Box, Button, Card, CardContent, Chip, Container, CssBaseline, Divider, FormControlLabel,
+  Alert, Box, Button, Card, CardContent, Chip, Container, CssBaseline, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel,
   LinearProgress, MenuItem, Stack, Switch, TextField, ThemeProvider, Typography,
 } from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -12,6 +12,7 @@ import { editorTheme, linearity } from "./theme.js";
 import { hasVideoUploadSize, isVideoReviewSelected, maxVideoFiles, orderVideoResumeFiles, projectKey, uploadVideoChunk, videoRequest, videoUploadChunk } from "./video-api.js";
 import { exportVideoFiles, exportVideoMp4, paintVideo, videoFonts, videoHeight, videoPptx, videoSrt, videoTimeline, videoWidth, videoZip } from "./video-media.js";
 import { videoOpenSlide } from "./video-open-slide.js";
+import { exportOpenReelProject, openReelUrl } from "./video-openreel.js";
 import { VideoSlideEditor } from "./video-slide-editor.jsx";
 import { normalizeVideoBullets } from "./video-slides.js";
 
@@ -146,6 +147,7 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
         <Button variant="outlined" disabled={disabled || dirty || !state.approved} onClick={() => onExport("open-slide")}>
           Export Open Slide workspace
         </Button>
+        <Button variant="outlined" disabled={disabled || dirty} onClick={() => onExport("openreel")}>Edit video in OpenReel</Button>
       </Stack>
     </Stack></CardContent></Card>
     <Card><CardContent><Stack gap={2}>
@@ -201,6 +203,7 @@ function Review({ id, index, file, state, onState, locked, setDirty, onExport })
 
 function Studio() {
   const [id, setId] = useState(() => localStorage.getItem(projectKey));
+  const [openReelFile, setOpenReelFile] = useState("");
   const [project, setProject] = useState(null);
   const [index, setIndex] = useState(0);
   const selection = useRef({ id, index });
@@ -322,21 +325,26 @@ function Studio() {
   }
 
   async function exportFile(format) {
-    setBusy("Exporting approved recording");
+    const openReel = format === "openreel";
+    setBusy(openReel ? "Preparing OpenReel project" : "Exporting approved recording");
     setProgress(0);
     setError("");
     try {
       const review = await videoRequest(rowPath(id, index, "draft"));
-      if (!review.approved) throw new Error("Approve this recording before exporting.");
+      if (!openReel && !review.approved) throw new Error("Approve this recording before exporting.");
+      const name = stem(selected.name);
       let data;
       if (format === "pptx") data = await videoPptx(review.current.slides);
       else if (format === "srt") data = videoSrt(review.current.cues);
       else if (format === "open-slide") data = videoOpenSlide(review, selected.duration);
       else {
         const original = await videoRequest(rowPath(id, index, "original"), { binary: true });
-        data = await exportVideoMp4(review, original, setProgress);
+        data = openReel ? await exportOpenReelProject(review, original, name, setProgress) :
+          await exportVideoMp4(review, original, setProgress);
       }
-      download(data, `${stem(selected.name)}${format === "open-slide" ? "-open-slide.zip" : `.${format}`}`);
+      const filename = `${name}${format === "open-slide" ? "-open-slide.zip" : openReel ? ".oreelpack" : `.${format}`}`;
+      download(data, filename);
+      if (openReel) setOpenReelFile(filename);
     } catch (error) { setError(error.message); }
     finally { setBusy(""); }
   }
@@ -372,6 +380,17 @@ function Studio() {
   </Button>;
 
   return <Container maxWidth="lg" sx={{ py: { xs: 3, md: 5 } }}>
+    <Dialog open={!!openReelFile} onClose={() => setOpenReelFile("")} aria-labelledby="openreel-title">
+      <DialogTitle id="openreel-title">Edit video in OpenReel</DialogTitle>
+      <DialogContent>
+        <Typography sx={{ overflowWrap: "anywhere" }}>In OpenReel, choose <strong>Backup → Choose backup to open</strong>, select <strong>{openReelFile}</strong> from your downloads, then open it as a copy.</Typography>
+        <Typography color="text.secondary" sx={{ mt: 1 }}>Edit the slide clips, narration, and captions, then export from OpenReel. Changes do not sync back to Tab Audio.</Typography>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setOpenReelFile("")}>Close</Button>
+        <Button variant="contained" href={openReelUrl} target="_blank" rel="noopener noreferrer">Open OpenReel</Button>
+      </DialogActions>
+    </Dialog>
     <Stack gap={2.5}>
       <Button href="/" startIcon={<ArrowBackRounded />} sx={{ alignSelf: "start" }}>Tab Audio</Button>
       <Box>
