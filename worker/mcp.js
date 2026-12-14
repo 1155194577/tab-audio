@@ -1,3 +1,4 @@
+import { withAIGateway } from "./ai-gateway.js";
 import { authenticateMcp } from "./mcp-keys.js";
 import { campusTools } from "./campus-agents.js";
 import { runCampusTool } from "./campus-ai.js";
@@ -219,7 +220,8 @@ async function dispatch(message, env, account, url) {
           });
         }
         validate(definition.inputSchema, args, "arguments");
-        const result = campusTools.includes(definition) ? await runCampusTool(definition.name, args, url.origin, env.AI) :
+        const result = campusTools.includes(definition)
+          ? await runCampusTool(definition.name, args, url.origin, withAIGateway(env, { metadata: { surface: "campus-mcp" } })) :
           await callVoiceTool(env, account, url.origin, definition.name, args);
         return success(id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result });
       } catch (error) {

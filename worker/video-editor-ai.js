@@ -1,5 +1,6 @@
 import { editorAIContextBudget, editorAIRequestLimit, editorAIResponseTokens } from "../web/video-editor-ai.js";
 import { withoutMediaMentionContext } from "../web/video-editor-mentions.js";
+import { aiGatewayEndpoint, runWorkersAI } from "./ai-gateway.js";
 import { insertEditLogEvent } from "./edit-log.js";
 
 const workersAIModel = { id: "@cf/openai/gpt-oss-120b", contextTokens: 128_000 };
@@ -142,7 +143,7 @@ function openAIFailureDetail(error) {
   return "network or response error";
 }
 
-function openAIBackend({ id, contextTokens, completionOptions }, { provider, label, endpoint, apiKey }, fetcher) {
+function openAIBackend({ id, contextTokens, completionOptions }, { provider, label, endpoint, apiKey, headers = {} }, fetcher) {
   return {
     provider, model: id, contextTokens,
     async run({ tools, ...input }) {
@@ -150,7 +151,7 @@ function openAIBackend({ id, contextTokens, completionOptions }, { provider, lab
       try {
         const response = await fetcher(endpoint, {
           method: "POST",
-          headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", ...headers },
           redirect: "manual", signal,
           body: JSON.stringify({ ...input, ...completionOptions, model: id, ...(tools?.length ? {
             tools: tools.map(fn => ({ type: "function", function: fn })),
@@ -174,15 +175,23 @@ function openAIBackend({ id, contextTokens, completionOptions }, { provider, lab
 }
 
 export function editorAIBackends(env, { fetcher = fetch } = {}) {
+  const nimTarget = aiGatewayEndpoint(env, "custom-nvidia-nim/v1/chat/completions", nimEndpoint, {
+    metadata: { surface: "video-editor-ai", provider: "nvidia-nim" },
+  });
   const backends = env.NVIDIA_API_KEY ? nimModels.map(model => openAIBackend(model, {
-    provider: "nvidia-nim", label: "NVIDIA NIM", endpoint: nimEndpoint, apiKey: env.NVIDIA_API_KEY,
+    provider: "nvidia-nim", label: "NVIDIA NIM", endpoint: nimTarget.url, apiKey: env.NVIDIA_API_KEY, headers: nimTarget.headers,
   }, fetcher)) : [];
-  if (env.VAAYA_API_KEY) backends.push(openAIBackend(vaayaModel, {
-    provider: "vaaya", label: "Vaaya", endpoint: vaayaEndpoint, apiKey: env.VAAYA_API_KEY,
-  }, fetcher));
+  if (env.VAAYA_API_KEY) {
+    const vaayaTarget = aiGatewayEndpoint(env, "custom-vaaya/api/llm/v1/chat/completions", vaayaEndpoint, {
+      metadata: { surface: "video-editor-ai", provider: "vaaya" },
+    });
+    backends.push(openAIBackend(vaayaModel, {
+      provider: "vaaya", label: "Vaaya", endpoint: vaayaTarget.url, apiKey: env.VAAYA_API_KEY, headers: vaayaTarget.headers,
+    }, fetcher));
+  }
   if (env.AI) backends.push({
     provider: "workers-ai", model: workersAIModel.id, contextTokens: workersAIModel.contextTokens,
-    run: input => env.AI.run(workersAIModel.id, input),
+    run: input => runWorkersAI(env, workersAIModel.id, input, { metadata: { surface: "video-editor-ai" } }),
   });
   return backends;
 }

@@ -3,7 +3,11 @@
   "account_id": "9174824ca8823e7be0176079b0ea4221",
   "compatibility_date": "2025-06-01",
   "workers_dev": true,
-  "vars": { "SHELL_SANDBOX_URL": "https://sandbox.47-237-92-84.sslip.io" },
+  "vars": {
+    "SHELL_SANDBOX_URL": "https://sandbox.47-237-92-84.sslip.io",
+    "AI_GATEWAY_ID": "tab-audio",
+    "AI_GATEWAY_ACCOUNT_ID": "9174824ca8823e7be0176079b0ea4221"
+  },
   "observability": { "enabled": true },
   "main": "worker/index.js",
   "assets": {

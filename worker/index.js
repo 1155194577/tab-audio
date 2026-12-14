@@ -1,3 +1,4 @@
+import { runWorkersAI, withAIGateway } from "./ai-gateway.js";
 import { authenticate } from "./auth.js";
 import { campusAgentCard, campusMessage } from "./campus-a2a.js";
 import { campusSpeechProvider, validCampusSpeech } from "./campus-tts.js";
@@ -140,7 +141,7 @@ export default {
       if (env.CAMPUS_PLAN_LIMIT && !(await env.CAMPUS_PLAN_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "unknown" })).success) {
         return fail("Campus request limit reached. Try again in a minute.", 429, { "Retry-After": "60" });
       }
-      return json(await campusMessage(message, url.origin, env.AI));
+      return json(await campusMessage(message, url.origin, withAIGateway(env, { metadata: { surface: "campus" } })));
     }
     if (path === "/") {
       const editorParams = ["billing", "code", "state", "error", "error_description", "iss"];
@@ -201,7 +202,7 @@ export default {
         const allowance = usage(updated);
         if (path === "/api/usage/increment") return json(allowance);
         try {
-          return json({ edits: await planEdits(env.AI, input), usage: allowance });
+          return json({ edits: await planEdits(withAIGateway(env, { metadata: { surface: "planner" } }), input), usage: allowance });
         } catch {
           return json({ error: "AI planner could not return a valid plan", usage: allowance }, 502);
         }
@@ -245,7 +246,9 @@ async function transcribeClip(request, env) {
     return fail("Account service unavailable", 503);
   }
   try {
-    const result = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: { body: wav, contentType: "audio/wav" } });
+    const result = await runWorkersAI(env, "@cf/openai/whisper-large-v3-turbo",
+      { audio: { body: wav, contentType: "audio/wav" } },
+      { skipCache: true, metadata: { surface: "editor-transcribe" } });
     if (typeof result?.text !== "string") throw new Error("Unexpected transcription response");
     return json({ text: result.text, words: (result.segments ?? []).flatMap(segment => segment.words ?? [])
       .map(({ word, start, end }) => ({ text: word, start, end })) });
