@@ -24,7 +24,7 @@ export function mediaMentionLabels(files) {
 }
 
 export function insertMediaMention(text, { start, end }, token) {
-  const space = /\s/u.test(text[end] ?? "") ? "" : " ";
+  const space = text[end] === " " ? "" : " ";
   return { text: text.slice(0, start) + token + space + text.slice(end), caret: start + token.length + 1 };
 }
 

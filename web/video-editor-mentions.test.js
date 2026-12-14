@@ -21,6 +21,14 @@ test("replaces the partial mention at the caret without changing surrounding tex
   assert.equal(activeMediaMention("person@example", 14), null);
 });
 
+test("keeps the caret on the mention's line before an existing line break", () => {
+  const text = "Use @cl\nKeep this line";
+  const range = activeMediaMention(text, 7);
+  const inserted = insertMediaMention(text, range, "@clip.mp4");
+  assert.equal(inserted.text, "Use @clip.mp4 \nKeep this line");
+  assert.equal(inserted.text.slice(0, inserted.caret), "Use @clip.mp4 ");
+});
+
 test("resolves exact filenames and selected duplicate IDs only from this workspace", () => {
   const labels = mediaMentionLabels([clip, audio, copy]);
   assert.equal(labels[0].token, "@clip.mp4");
