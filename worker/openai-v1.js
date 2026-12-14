@@ -136,7 +136,10 @@ KEY="\${TAB_AUDIO_API_KEY:-}"
 for arg in "$@"; do
   case "$arg" in
     --env) USE_ENV=1 ;;
-    ta_*) KEY="$arg" ;;
+    ta_*)
+      echo "Error: do not pass the API key as a command-line argument (it is visible in process lists). Use TAB_AUDIO_API_KEY=... or enter it at the prompt." >&2
+      exit 1
+      ;;
     -h|--help)
       echo "Usage: TAB_AUDIO_API_KEY=ta_... sh -c \\"\\$(curl -fsSL $ORIGIN/v1/opencode-setup.sh)\\""
       echo "  --env   Store {env:TAB_AUDIO_API_KEY} instead of embedding the key in opencode.json"
@@ -156,7 +159,7 @@ fi
 case "$KEY" in
   ta_[0-9a-fA-F]*) ;;
   *)
-    echo "Error: provide a valid Tab Audio API key via TAB_AUDIO_API_KEY or as an argument." >&2
+    echo "Error: provide a valid Tab Audio API key via TAB_AUDIO_API_KEY or the interactive prompt." >&2
     exit 1
     ;;
 esac
@@ -177,12 +180,37 @@ mkdir -p "$CONFIG_DIR"
 merge_with_node() {
   TAB_AUDIO_KEY="$KEY" TAB_AUDIO_USE_ENV="$USE_ENV" node - "$TMP_JSON" "$CONFIG_FILE" <<'NODE'
 const fs = require("node:fs");
+function parseJsonc(text) {
+  let out = "", inStr = false, esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i], next = text[i + 1];
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === "\\\\") esc = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') {
+      inStr = true;
+      out += ch;
+    } else if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\\n") i++;
+      if (i < text.length) out += "\\n";
+    } else if (ch === "/" && next === "*") {
+      i += 2;
+      while (i + 1 < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+    } else {
+      out += ch;
+    }
+  }
+  return JSON.parse(out.replace(/,(\\s*[}\\]])/g, "$1"));
+}
 const [fetchedPath, configPath] = process.argv.slice(2);
 const fetched = JSON.parse(fs.readFileSync(fetchedPath, "utf8"));
 let current = {};
 if (fs.existsSync(configPath)) {
   const raw = fs.readFileSync(configPath, "utf8").trim();
-  if (raw) current = JSON.parse(raw);
+  if (raw) current = parseJsonc(raw);
 }
 if (!current.$schema) current.$schema = fetched.$schema;
 if (!current.provider || typeof current.provider !== "object") current.provider = {};
@@ -190,20 +218,64 @@ const provider = fetched.provider["tab-audio"];
 if (process.env.TAB_AUDIO_USE_ENV !== "1") {
   provider.options.apiKey = process.env.TAB_AUDIO_KEY;
 }
-current.provider["tab-audio"] = provider;
+const existing = current.provider["tab-audio"] && typeof current.provider["tab-audio"] === "object"
+  ? current.provider["tab-audio"] : {};
+const existingModels = existing.models && typeof existing.models === "object" ? existing.models : {};
+const mergedModels = { ...existingModels };
+for (const [id, model] of Object.entries(provider.models || {})) {
+  mergedModels[id] = existingModels[id] && typeof existingModels[id] === "object"
+    ? { ...model, ...existingModels[id], limit: { ...model.limit, ...(existingModels[id].limit || {}) } }
+    : model;
+}
+current.provider["tab-audio"] = {
+  ...existing,
+  ...provider,
+  options: { ...(existing.options && typeof existing.options === "object" ? existing.options : {}), ...provider.options },
+  models: mergedModels,
+};
 if (!current.model && fetched.model) current.model = fetched.model;
 const tmpOut = configPath + ".tmp." + process.pid;
 fs.writeFileSync(tmpOut, JSON.stringify(current, null, 2) + "\\n", { mode: 0o600 });
 fs.chmodSync(tmpOut, 0o600);
 fs.renameSync(tmpOut, configPath);
-const count = Object.keys(provider.models || {}).length;
+const count = Object.keys(mergedModels).length;
 console.log("Updated " + configPath + " with " + count + " Tab Audio AI Gateway models.");
 NODE
 }
 
 merge_with_python() {
   TAB_AUDIO_KEY="$KEY" TAB_AUDIO_USE_ENV="$USE_ENV" python3 - "$TMP_JSON" "$CONFIG_FILE" <<'PY'
-import json, os, sys
+import json, os, re, sys
+def parse_jsonc(text):
+    out, in_str, esc, i, n = [], False, False, 0, len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+            out.append(ch)
+        elif ch == "/" and nxt == "/":
+            while i < n and text[i] != "\\n":
+                i += 1
+            if i < n:
+                out.append("\\n")
+        elif ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 1
+        else:
+            out.append(ch)
+        i += 1
+    return json.loads(re.sub(r",(\\s*[}\\]])", r"\\1", "".join(out)))
 fetched_path, config_path = sys.argv[1], sys.argv[2]
 with open(fetched_path, "r", encoding="utf-8") as f:
     fetched = json.load(f)
@@ -212,14 +284,33 @@ if os.path.exists(config_path):
     with open(config_path, "r", encoding="utf-8") as f:
         raw = f.read().strip()
         if raw:
-            current = json.loads(raw)
+            current = parse_jsonc(raw)
 current.setdefault("$schema", fetched["$schema"])
 if not isinstance(current.get("provider"), dict):
     current["provider"] = {}
 provider = fetched["provider"]["tab-audio"]
 if os.environ.get("TAB_AUDIO_USE_ENV") != "1":
     provider["options"]["apiKey"] = os.environ["TAB_AUDIO_KEY"]
-current["provider"]["tab-audio"] = provider
+existing = current["provider"].get("tab-audio")
+if not isinstance(existing, dict):
+    existing = {}
+existing_models = existing.get("models") if isinstance(existing.get("models"), dict) else {}
+merged_models = dict(existing_models)
+for model_id, model in (provider.get("models") or {}).items():
+    if isinstance(existing_models.get(model_id), dict):
+        merged = {**model, **existing_models[model_id]}
+        if isinstance(model.get("limit"), dict) or isinstance(existing_models[model_id].get("limit"), dict):
+            merged["limit"] = {**(model.get("limit") or {}), **(existing_models[model_id].get("limit") or {})}
+        merged_models[model_id] = merged
+    else:
+        merged_models[model_id] = model
+existing_options = existing.get("options") if isinstance(existing.get("options"), dict) else {}
+current["provider"]["tab-audio"] = {
+    **existing,
+    **provider,
+    "options": {**existing_options, **provider["options"]},
+    "models": merged_models,
+}
 if not current.get("model") and fetched.get("model"):
     current["model"] = fetched["model"]
 tmp_out = f"{config_path}.tmp.{os.getpid()}"
@@ -228,7 +319,7 @@ with os.fdopen(fd, "w", encoding="utf-8") as f:
     json.dump(current, f, indent=2)
     f.write("\\n")
 os.replace(tmp_out, config_path)
-print(f"Updated {config_path} with {len(provider.get('models', {}))} Tab Audio AI Gateway models.")
+print(f"Updated {config_path} with {len(merged_models)} Tab Audio AI Gateway models.")
 PY
 }
 
