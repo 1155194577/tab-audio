@@ -7,6 +7,7 @@ import { checkout, updateSubscription, verifySignature } from "../worker/billing
 import { clientID, issuer } from "../worker/auth.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
+import { editorAISystem } from "../worker/video-editor-ai.js";
 import { editorAIRequestLimit } from "./video-editor-ai.js";
 
 test("Jev scoring reports missing configuration and does not proxy unauthenticated audio", async () => {
@@ -224,7 +225,7 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.deepEqual(scoreUsage, [[50, "Rate this clip"]]);
   assert.equal(account.used, 48);
 
-  const editorModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+  const editorModel = "@cf/openai/gpt-oss-120b";
   const probe = { name: "report_ready", description: "Confirm readiness", parameters: { type: "object" } };
   const messages = [{ role: "user", content: "Check the timeline" }];
   const editorInput = { model: "ignored", messages, tools: [{ type: "function", function: probe }], stream: true, max_completion_tokens: 99999 };
@@ -272,9 +273,10 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.equal(followUpReply.status, 200);
   assert.deepEqual((await followUpReply.json()).choices[0].message, { role: "assistant", content: "Ready" });
   assert.equal((await editorRequest()).status, 429);
+  const system = { role: "system", content: editorAISystem };
   assert.deepEqual(editorCalls, [
-    [49, editorModel, { messages, tools: [probe], max_tokens: 2048 }],
-    [50, editorModel, { messages: [messages[0], { ...choice.message, content: "" }, followUp[2]], tools: [probe], max_tokens: 2048 }],
+    [49, editorModel, { messages: [system, ...messages], tools: [probe], max_tokens: 2048 }],
+    [50, editorModel, { messages: [system, messages[0], { ...choice.message, content: "" }, followUp[2]], tools: [probe], max_tokens: 2048 }],
   ]);
   assert.equal(writes.length, 5);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM edit_log").get().count, 0);
