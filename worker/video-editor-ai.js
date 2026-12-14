@@ -21,7 +21,7 @@ function capLogField(value) {
   return new TextDecoder().decode(bytes.subarray(0, logFieldLimit - marker.length), { stream: true }) + marker;
 }
 
-export async function logEditorTurn(db, subject, { started, status, error, input, reply, latencyMs }) {
+export async function logEditorTurn(db, subject, { started, status, error, upstreamError, input, reply, latencyMs }) {
   const messages = input?.messages ?? [];
   const lastUser = messages.findLastIndex(message => message.role === "user");
   const toolResults = messages.slice(lastUser + 1).filter(message => message.role === "tool");
@@ -31,6 +31,7 @@ export async function logEditorTurn(db, subject, { started, status, error, input
     id, surface: "video", kind: status === 200 ? "output" : "rejection", flowId: id, at: new Date(started).toISOString(),
     data: {
       source: "video-editor-ai", model, status, error: error ?? null, latencyMs,
+      ...(upstreamError === undefined ? {} : { upstreamError: capLogField(upstreamError) }),
       prompt: capLogField(messages[lastUser]?.content ?? null),
       toolResults: capLogField(toolResults),
       reply: capLogField(answer?.content ?? null),

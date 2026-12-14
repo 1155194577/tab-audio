@@ -236,10 +236,16 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   const writes = [];
   const ctx = { waitUntil: task => writes.push(task) };
   const writeGate = Promise.withResolvers();
-  const editorDB = { prepare: sql => sql.includes("edit_log") ? { bind: (...params) => ({
-    run: async () => { await writeGate.promise; sqlite.prepare(sql).run(...params); },
-    all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
-  }) } : env.DB.prepare(sql) };
+  const editorDB = { prepare: sql => {
+    if (sql.startsWith("UPDATE accounts SET used = MAX")) return { bind: (...params) => ({ run: async () => {
+      assert.deepEqual(params, [1, account.subject, account.cycle]);
+      account.used -= params[0];
+    } }) };
+    return sql.includes("edit_log") ? { bind: (...params) => ({
+      run: async () => { await writeGate.promise; sqlite.prepare(sql).run(...params); },
+      all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
+    }) } : env.DB.prepare(sql);
+  } };
   const token = `${jwt}.${Buffer.from(signature).toString("base64url")}`;
   const editorAuth = { Authorization: "Bearer access-token", "X-Authgear-ID-Token": token };
   const modelUsage = { prompt_tokens: 30, completion_tokens: 3, total_tokens: 33 };
@@ -302,15 +308,30 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.deepEqual(await exportLog({ Authorization: `Bearer tv_${"a".repeat(64)}` }), []);
 
   account.used = 48;
-  const modelFailure = { run: async () => { throw new Error("private upstream details"); } };
+  const privateDetails = "private upstream details: " + "🎞".repeat(3000);
+  const modelFailure = { run: async () => { throw new Error(privateDetails); } };
   const longPrompt = "🎞".repeat(3000);
-  assert.equal((await editorRequest({ ...editorInput, messages: [{ role: "user", content: longPrompt }] },
-    0, editorAuth, editorDB, modelFailure)).status, 502);
+  const upstreamFailure = await editorRequest({ ...editorInput, messages: [{ role: "user", content: longPrompt }] },
+    0, editorAuth, editorDB, modelFailure);
+  assert.equal(upstreamFailure.status, 502);
+  assert.deepEqual(await upstreamFailure.json(), { error: "Tab Audio AI could not complete this turn" });
   await writes.at(-1);
   const { data } = (await exportLog(editorAuth)).at(-1);
   assert.equal(data.error, "Tab Audio AI could not complete this turn");
   assert.match(data.prompt, / \[truncated\]$/);
   assert.ok(Buffer.byteLength(data.prompt) <= 8 * 1024 && !data.prompt.includes("\ufffd"));
+  assert.match(data.upstreamError, /^private upstream details: .* \[truncated\]$/u);
+  assert.ok(Buffer.byteLength(data.upstreamError) <= 8 * 1024 && !data.upstreamError.includes("\ufffd"));
+  assert.equal(account.used, 49);
+
+  const dailyError = "4006: you have used up your daily free allocation of 10,000 neurons";
+  const dailyLimit = await editorRequest(editorInput, 0, editorAuth, editorDB,
+    { run: async () => { throw new Error(dailyError); } });
+  assert.equal(dailyLimit.status, 503);
+  assert.deepEqual(await dailyLimit.json(), { error: "Tab Audio AI has reached its daily service limit. Try again after 00:00 UTC.", code: "daily_ai_capacity" });
+  assert.equal(account.used, 49);
+  await writes.at(-1);
+  assert.equal((await exportLog(editorAuth)).at(-1).data.upstreamError, dailyError);
 
   const brokenLog = { prepare: sql => {
     if (sql.includes("edit_log")) throw new Error("D1 unavailable");
