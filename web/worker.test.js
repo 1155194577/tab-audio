@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { checkout, updateSubscription, verifySignature } from "../worker/billing.js";
+import { billingReturnURL, checkout, updateSubscription, verifySignature } from "../worker/billing.js";
 import { clientID, issuer } from "../worker/auth.js";
 import worker from "../worker/index.js";
 import { describeUsage, usageCycle } from "../worker/usage.js";
@@ -429,4 +429,28 @@ test("checkout sends a customer with a live subscription to the billing portal",
   });
   assert.deepEqual(await checkout({}, { plan: "Free", stripe_customer: "cus_current" }, {}, "https://app.test/"),
     { portalURL: "https://billing.stripe.com/example" });
+});
+
+test("billing uses only same-origin editor destinations for Stripe returns", async t => {
+  const endpoint = "https://app.test/api/billing/checkout";
+  const audio = billingReturnURL(new URL(endpoint));
+  const video = billingReturnURL(new URL(endpoint + "?returnTo=video-editor"));
+  assert.equal(audio, "https://app.test/app");
+  assert.equal(video, "https://app.test/video/editor/#/editor");
+  assert.equal(billingReturnURL(new URL(endpoint + "?returnTo=https://elsewhere.test")), audio);
+
+  const sessions = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.startsWith("https://api.stripe.com/v1/subscriptions?")) return Response.json({ data: [] });
+    assert.equal(url, "https://api.stripe.com/v1/checkout/sessions");
+    sessions.push(options);
+    return Response.json({ url: "https://checkout.stripe.com/example" });
+  });
+  for (const url of [audio, video]) {
+    await checkout({ STRIPE_PRICE_ID: "price_test" }, { stripe_customer: "cus_test" }, {}, url);
+  }
+  assert.equal(sessions[0].body.get("success_url"), "https://app.test/app?billing=success");
+  assert.equal(sessions[1].body.get("success_url"), "https://app.test/video/editor/?billing=success#/editor");
+  assert.equal(sessions[1].body.get("cancel_url"), video);
+  assert.notEqual(sessions[0].headers["Idempotency-Key"], sessions[1].headers["Idempotency-Key"]);
 });

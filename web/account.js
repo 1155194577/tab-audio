@@ -184,7 +184,8 @@ export function useAccount(confirmNavigation, enabled = true) {
     setBusy(true);
     setError(null);
     try {
-      const result = await api(`/api/billing/${action}`, "POST");
+      const returnTo = editorSignInReturn(window.location.href, redirectURI) ? "?returnTo=video-editor" : "";
+      const result = await api(`/api/billing/${action}${returnTo}`, "POST");
       if (result.ok || (action === "checkout" && result.status === 409 && result.body.url)) {
         window.location.assign(result.body.url);
       }

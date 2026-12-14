@@ -1,7 +1,7 @@
 import { authenticate } from "./auth.js";
 import { campusAgentCard, campusMessage } from "./campus-a2a.js";
 import { campusSpeechProvider, validCampusSpeech } from "./campus-tts.js";
-import { billingEnabled, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
+import { billingEnabled, billingReturnURL, checkout, portal, updateSubscription, verifySignature } from "./billing.js";
 import { planEdits, plannerInput } from "./planner.js";
 import { describeUsage, ensureAccount, getAccount, increment, refund } from "./usage.js";
 import { manageKey } from "./mcp-keys.js";
@@ -197,7 +197,7 @@ export default {
         }
       }
 
-      const returnURL = `${url.origin}/app`;
+      const returnURL = billingReturnURL(url);
       if (path === "/api/billing/checkout") {
         const { checkoutURL, portalURL } = await checkout(env, account, user, returnURL);
         if (portalURL) return json({ error: "Manage your subscription in the billing portal", url: portalURL }, 409);

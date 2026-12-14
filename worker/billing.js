@@ -3,6 +3,11 @@ const encoder = new TextEncoder();
 
 export const billingEnabled = (env) => Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_PRICE_ID && env.STRIPE_WEBHOOK_SECRET);
 
+export const billingReturnURL = url => new URL(
+  url.searchParams.get("returnTo") === "video-editor" ? "/video/editor/#/editor" : "/app",
+  url.origin,
+).href;
+
 async function stripe(env, path, params, idempotencyKey) {
   const headers = { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}` };
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
@@ -28,14 +33,16 @@ export async function checkout(env, account, user, returnURL) {
   if (subscriptions.some(sub => ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"].includes(sub.status))) {
     return { portalURL: (await portal(env, customer, returnURL)).url };
   }
+  const successURL = new URL(returnURL);
+  successURL.searchParams.set("billing", "success");
   const session = await stripe(env, "/checkout/sessions", {
     mode: "subscription",
     customer,
     "line_items[0][price]": env.STRIPE_PRICE_ID,
     "line_items[0][quantity]": "1",
-    success_url: `${returnURL}?billing=success`,
+    success_url: successURL.href,
     cancel_url: returnURL,
-  }, `tab-audio-checkout-${customer}-${Math.floor(Date.now() / 60_000)}`);
+  }, `tab-audio-checkout-${customer}-${successURL.pathname}-${Math.floor(Date.now() / 60_000)}`);
   return { checkoutURL: session.url };
 }
 
