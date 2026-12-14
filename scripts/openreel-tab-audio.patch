@@ -250,7 +250,7 @@
 +          params: { snapshot: preserveMedia ? edit : { ...edit, mediaLibrary } } });
 --- a/packages/core/src/actions/handlers/edit-snapshot.ts
 +++ b/packages/core/src/actions/handlers/edit-snapshot.ts
-@@ -23,2 +23,5 @@
+@@ -23,2 +23,6 @@
 -    const snapshot = action.params.snapshot as EditSnapshot;
 -    const copied = { ...JSON.parse(JSON.stringify({ ...snapshot, mediaLibrary: undefined })), mediaLibrary: { items: snapshot.mediaLibrary.items.map((item) => ({ ...item })) } };
 +    const snapshot = action.params.snapshot as Omit<EditSnapshot, "mediaLibrary"> & Partial<Pick<EditSnapshot, "mediaLibrary">>;
@@ -259,7 +259,7 @@
 +    if (mediaLibrary !== undefined) {
 +      copied.mediaLibrary = { items: mediaLibrary.items.map((item) => ({ ...item })) };
 +    }
-@@ -40 +43,4 @@
+@@ -40 +44,4 @@
 -  invert(action, before) { return createInverseAction(action, "project/applyEditSnapshot", { snapshot: editSnapshot(before) }); },
 +  invert(action, before) {
 +    const { mediaLibrary, ...edit } = editSnapshot(before);
