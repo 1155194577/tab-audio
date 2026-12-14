@@ -650,3 +650,14 @@
      category: "file",
      defaultKey: "cmd+i",
      currentKey: "cmd+i",
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -87,6 +87,8 @@
+           if (id.includes("node_modules/zustand")) return "zustand";
+           if (id.includes("node_modules/three")) return "three";
+           if (id.includes("node_modules/@radix-ui")) return "radix";
++          // The agent registry awaits effect tools, so their shared preset helpers must not live in the registry chunk.
++          if (id.endsWith("/packages/core/src/video/effect-presets.ts")) return "effect-presets";
+           // Icons are shared by the welcome screen, the editor and a dozen lazy dialogs, so Rollup
+           // gave each shared icon its own ~400 byte chunk (20+ requests, 8 of them on the welcome
+           // path, each a round trip through the desktop protocol handler). One chunk, one request.
