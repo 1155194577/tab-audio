@@ -1,5 +1,6 @@
 import { authenticate } from "./auth.js";
 import { ProjectRoom } from "./openreel-room.js";
+import { mediaSummary, projectSummary } from "../web/video-agent.js";
 
 export const collabPath = "/api/video-editor-collab/rooms";
 const socketPath = /^\/api\/video-editor-collab\/rooms\/(r_[a-f0-9]{32})\/(ticket|ws)$/;
@@ -11,10 +12,13 @@ const socketHeaders = ["upgrade", "connection", "sec-websocket-key", "sec-websoc
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 const random = size => hex(crypto.getRandomValues(new Uint8Array(size)));
 const sha256 = async text => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
-const collaboratorId = (roomId, user) => sha256(`${roomId}:${user.sub}`);
+export const collaboratorId = (roomId, subject) => sha256(`${roomId}:${subject}`);
 const json = (body, status) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error, status) => json({ error }, status);
 const post = (url, body) => new Request(url, { method: "POST", body: JSON.stringify(body) });
+const agentTimeout = 60_000;
+const maxAgentRequests = 4;
+const projectViews = { get_project_state: projectSummary, list_media: mediaSummary };
 
 export async function handleVideoCollab(request, env, url) {
   const creating = url.pathname === collabPath;
@@ -46,13 +50,13 @@ export async function handleVideoCollab(request, env, url) {
     if (env.VIDEO_COLLAB_LIMIT && !(await env.VIDEO_COLLAB_LIMIT.limit({ key: user.sub })).success) {
       return fail("Too many collaboration requests", 429);
     }
-    if (!creating) return await room(roomId).fetch(post("https://room/ticket", { subject: await collaboratorId(roomId, user) }));
+    if (!creating) return await room(roomId).fetch(post("https://room/ticket", { subject: await collaboratorId(roomId, user.sub) }));
 
     const id = `r_${random(16)}`;
     const editorKey = random(24);
     const viewerKey = random(24);
     const result = await room(id).fetch(post("https://room/init", {
-      editorHash: await sha256(editorKey), viewerHash: await sha256(viewerKey), owner: await collaboratorId(id, user),
+      editorHash: await sha256(editorKey), viewerHash: await sha256(viewerKey), owner: await collaboratorId(id, user.sub),
     }));
     if (!result.ok) return fail("Could not create a collaboration room", 503);
     return json({ roomId: id, editorKey, viewerKey }, 201);
@@ -62,8 +66,11 @@ export async function handleVideoCollab(request, env, url) {
 }
 
 export class VideoEditorRoom extends ProjectRoom {
+  pending = new Map();
+
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === "/agent" && request.method === "POST") return this.agent(request);
     if (path === "/ticket" && request.method === "POST") {
       if (!await this.state.storage.get("meta")) return fail("Room not found", 404);
       const { subject } = await request.json();
@@ -102,5 +109,59 @@ export class VideoEditorRoom extends ProjectRoom {
     return new Response(null, {
       status: 101, webSocket: upgrade.webSocket, headers: { "Sec-WebSocket-Protocol": protocol },
     });
+  }
+
+  // MCP tool calls forward here; the open editor tab executes them on its timeline.
+  async agent(request) {
+    if (!this.core || !this.meta) await this.state.blockConcurrencyWhile(() => this.load());
+    if (!this.core || !this.meta) return fail("Room not found", 404);
+    const owner = request.headers.get("x-agent-owner");
+    if (!owner || owner !== this.meta.owner) {
+      return fail("This room belongs to another account.", 403);
+    }
+    const { tab, ...call } = await request.json();
+    const editor = [...this.liveSockets().values()].find(ws => {
+      const member = ws.deserializeAttachment();
+      return member?.role === "editor" && member.userId === owner &&
+        (tab === undefined || tab === member.clientId) && this.core.isConnected(member.clientId);
+    });
+    if (!editor) {
+      if (tab !== undefined && !projectViews[call.tool]) return fail("Reconnect the editor tab selected in Connect Agent.", 409);
+      const view = projectViews[call.tool];
+      const project = this.core.snapshot?.project;
+      if (!view || !project) {
+        return fail(call.readOnly ? "The room has no shared project yet. Open the editor tab." : "Open the editor tab in /video/editor to run edits.", 409);
+      }
+      return json({ ...view(project), seq: this.core.headSeq, connected: false, stale: true });
+    }
+    if (this.pending.size >= maxAgentRequests) return fail("Too many agent requests are waiting for the editor tab.", 429);
+    const id = crypto.randomUUID();
+    const deadline = Date.now() + agentTimeout;
+    let resolve;
+    const answer = new Promise(done => { resolve = done; });
+    const timer = setTimeout(() => {
+      this.pending.delete(id);
+      resolve({ error: "The editor tab did not answer in time. Check that it is still open.", status: 504 });
+    }, agentTimeout);
+    this.pending.set(id, { editor, reply: result => { clearTimeout(timer); resolve(result); } });
+    try {
+      this.safeSend(editor, JSON.stringify({ type: "agent-request", id, ...call, deadline }));
+      const { status, ...answerBody } = await answer;
+      return json(answerBody, status ?? 200);
+    } finally {
+      this.pending.delete(id);
+      clearTimeout(timer);
+    }
+  }
+
+  async onMessage(ws, message) {
+    const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+    let msg;
+    try { msg = JSON.parse(text); } catch { msg = null; }
+    if (msg?.type !== "agent-result") return super.onMessage(ws, message);
+    const pending = this.pending.get(msg.id);
+    if (!pending || pending.editor !== ws || ws.deserializeAttachment()?.role !== "editor") return;
+    this.pending.delete(msg.id);
+    pending.reply(msg.ok ? { result: msg.result } : { error: msg.error ?? "The editor rejected this step.", status: 422 });
   }
 }

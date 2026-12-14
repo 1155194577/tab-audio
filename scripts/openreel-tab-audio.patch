@@ -245,12 +245,83 @@
 +  }
 --- a/apps/web/src/services/agent/editing-session.ts
 +++ b/apps/web/src/services/agent/editing-session.ts
-@@ -35 +35 @@
+@@ -2 +2 @@
+-import { ActionExecutor } from "@openreel/core";
++import { ActionExecutor, timelineMediaIds } from "@openreel/core";
+@@ -12 +12,2 @@
+ import { getMediaBridge, initializeMediaBridge } from "../../bridges/media-bridge";
++import { wireMediaItem } from "../collab/collab-host";
+@@ -35 +36 @@
 -  constructor(private signal?: AbortSignal) {}
 +  constructor(private signal?: AbortSignal, private textOnly = false) {}
-@@ -39 +39 @@
+@@ -39 +40 @@
 -    const allowImages = useSettingsStore.getState().agentFrameImages !== false;
 +    const allowImages = !this.textOnly && useSettingsStore.getState().agentFrameImages !== false;
+@@ -63 +64 @@
+-  async commitTransaction(_handle: TxnHandle, label: string): Promise<void> {
++  async commitTransaction(_handle: TxnHandle, label: string, { preserveMedia = false } = {}): Promise<void> {
+@@ -71 +72,8 @@
+-        const result = await store.executeAction({ type: "project/applyEditSnapshot", id: crypto.randomUUID(), timestamp: Date.now(), params: { snapshot: cloneEditSnapshot(editSnapshot(this.draft)) } });
++        const snapshot = cloneEditSnapshot(editSnapshot(this.draft));
++        const { mediaLibrary, ...edit } = snapshot;
++        const mediaIds = preserveMedia ? timelineMediaIds(edit) : null;
++        const params = mediaIds
++          ? { snapshot: edit, mediaReferences: mediaLibrary.items.filter(item => mediaIds.has(item.id)).map(wireMediaItem) }
++          : { snapshot };
++        const result = await store.executeAction({ type: "project/applyEditSnapshot", id: crypto.randomUUID(), timestamp: Date.now(),
++          params });
+--- a/packages/core/src/actions/handlers/edit-snapshot.ts
++++ b/packages/core/src/actions/handlers/edit-snapshot.ts
+@@ -23,2 +23,11 @@
+-    const snapshot = action.params.snapshot as EditSnapshot;
+-    const copied = { ...JSON.parse(JSON.stringify({ ...snapshot, mediaLibrary: undefined })), mediaLibrary: { items: snapshot.mediaLibrary.items.map((item) => ({ ...item })) } };
++    const snapshot = action.params.snapshot as Omit<EditSnapshot, "mediaLibrary"> & Partial<Pick<EditSnapshot, "mediaLibrary">>;
++    const { mediaLibrary, ...edit } = snapshot;
++    const copied = JSON.parse(JSON.stringify(edit));
++    if (mediaLibrary !== undefined) {
++      copied.mediaLibrary = { items: mediaLibrary.items.map((item) => ({ ...item })) };
++    } else if (Array.isArray(action.params.mediaReferences)) {
++      const references = action.params.mediaReferences as EditSnapshot["mediaLibrary"]["items"];
++      const existing = new Set(project.mediaLibrary.items.map(item => item.id));
++      const missing = references.filter(item => !existing.has(item.id));
++      if (missing.length) copied.mediaLibrary = { items: [...project.mediaLibrary.items, ...missing.map(item => ({ ...item }))] };
++    }
+@@ -40 +49,4 @@
+-  invert(action, before) { return createInverseAction(action, "project/applyEditSnapshot", { snapshot: editSnapshot(before) }); },
++  invert(action, before) {
++    const { mediaLibrary, ...edit } = editSnapshot(before);
++    return createInverseAction(action, "project/applyEditSnapshot", { snapshot: "mediaLibrary" in (action.params.snapshot as object) ? { ...edit, mediaLibrary } : edit });
++  },
+--- a/packages/core/src/actions/handlers/edit-snapshot.test.ts
++++ b/packages/core/src/actions/handlers/edit-snapshot.test.ts
+@@ -46,4 +46,27 @@
+ describe("complete edit-snapshot restoration", () => {
++  it("preserves local files and adds relinkable references for newly shared media", async () => {
++    const executor = new ActionExecutor();
++    const blob = new Blob(["local"]);
++    const metadata = { duration: 1, width: 0, height: 0, frameRate: 0, codec: "", sampleRate: 16000, channels: 1, fileSize: 5 };
++    const existing = { id: "existing", name: "local.wav", blob: null, fileHandle: null, metadata, thumbnailUrl: null, waveformData: null, isPlaceholder: true, type: "audio" as const };
++    const newlyShared = { ...existing, id: "new", name: "imported.wav", sourceFile: { name: "imported.wav", size: 5, lastModified: 1 } };
++    const target: Project = { ...project(), mediaLibrary: { items: [{ ...existing, blob, isPlaceholder: false }] } };
++    const { mediaLibrary, ...edit } = editSnapshot({ ...target, name: "Agent edit" });
++    expect(Object.hasOwn(edit, "mediaLibrary")).toBe(false);
++    const result = await executor.execute({
++      type: "project/applyEditSnapshot",
++      id: crypto.randomUUID(),
++      timestamp: Date.now(),
++      params: JSON.parse(JSON.stringify({ snapshot: edit, mediaReferences: [existing, newlyShared] })),
++    }, target);
++    expect(result.success).toBe(true);
++    expect(target.name).toBe("Agent edit");
++    expect(target.mediaLibrary.items[0].blob).toBe(blob);
++    expect(target.mediaLibrary.items[1]).toEqual(newlyShared);
++    expect((await executor.undo(target)).success).toBe(true);
++    expect(target.name).toBe("Original");
++    expect(target.mediaLibrary.items[0].blob).toBe(blob);
++  });
+   it("removes an undone compound instance so it cannot extend playback or survive save", async () => {
+     const executor = new ActionExecutor(),
+       target = project();
 --- a/apps/web/src/stores/chat-store.ts
 +++ b/apps/web/src/stores/chat-store.ts
 @@ -19,0 +20,2 @@
@@ -297,9 +368,10 @@
 +    }
 --- a/apps/web/src/services/collab/collab-session.ts
 +++ b/apps/web/src/services/collab/collab-session.ts
-@@ -2 +2 @@
+@@ -2 +2,2 @@
 -import { OPENREEL_CLOUD_URL } from "../../config/api-endpoints";
 +import { collabDefaultServer, CollabJoinError, isTabAudioCollabServer, rememberTabAudioInvite, tabAudioRoomRequest, tabAudioRoomSocket, tabAudioRoomTicket } from "../tab-audio-collab";
++import { handleAgentRequest } from "../tab-audio-agent";
 @@ -50 +50 @@
 -    const url = new URL(input || OPENREEL_CLOUD_URL);
 +    const url = new URL(input || collabDefaultServer);
@@ -438,3 +510,40 @@
 +      .toEqual({ roomId: ROOM, key: "k", server: "https://remote.example" });
 +    expect(parseInviteLink(fragment)).toEqual({ roomId: ROOM, key: "k", server: "" });
 +  });
+--- a/apps/web/src/services/collab/collab-session.ts
++++ b/apps/web/src/services/collab/collab-session.ts
+@@ -154,7 +155,15 @@
+     };
+     socket.onmessage = (event) => {
+       try {
+-        void this.engine.handleMessage(JSON.parse(String(event.data)) as ServerMessage);
++        const msg = JSON.parse(String(event.data));
++        if (msg?.type === "agent-request") {
++          if (this.socket !== socket || !isTabAudioCollabServer(this.invite.server)) return;
++          void handleAgentRequest(msg, (data) => {
++            if (socket.readyState === WebSocket.OPEN) socket.send(data);
++          });
++          return;
++        }
++        void this.engine.handleMessage(msg as ServerMessage);
+       } catch {
+         /* ignore a malformed frame */
+       }
+--- a/apps/web/src/components/editor/Toolbar.tsx
++++ b/apps/web/src/components/editor/Toolbar.tsx
+@@ -30,6 +30,7 @@
+ import { HistoryPanel } from "./inspector/HistoryPanel";
+ import { ProjectSwitcher } from "./ProjectSwitcher";
+ import { CollaboratorAvatars } from "./CollaboratorAvatars";
++import { ConnectAgentButton } from "../ConnectAgentButton";
+ import { connectionOf, useCollabStore } from "../../services/collab/collab-store";
+ import { useSettingsStore } from "../../stores/settings-store";
+ import { toast } from "../../stores/notification-store";
+@@ -326,6 +327,7 @@
+         </div>
+         <ExportQueueButton className="workspace-queue h-7 w-7 text-fg-2" />
+         <CollaboratorAvatars compact />
++        <ConnectAgentButton />
+         <ShadcnButton variant="ghost" className="workspace-collab" data-testid="collab-button" data-connection={collabConnection} aria-label={t("Collaborate")} title={t("Edit this project with other people")} onClick={openCollabDialog}>
+           {collabConnection === "off" ? t("Collaborate") : collabConnection === "live" ? t("Live") : collabConnection === "offline" ? t("Offline") : t("Joining…")}
+         </ShadcnButton>

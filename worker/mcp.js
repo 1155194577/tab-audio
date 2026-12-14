@@ -2,6 +2,7 @@ import { authenticateMcp } from "./mcp-keys.js";
 import { campusTools } from "./campus-agents.js";
 import { runCampusTool } from "./campus-ai.js";
 import { CampusError } from "./campus-script.js";
+import { isVideoTool, runVideoTool, videoMcpTools } from "./video-agent.js";
 import { callVoiceTool } from "./voice-service.js";
 import { maxBatchBytes, maxFileBytes, maxFiles, maxSeconds, VoiceError } from "./voice-wav.js";
 
@@ -21,6 +22,7 @@ function tool(name, description, inputSchema, readOnlyHint, openWorldHint = fals
 }
 
 const tools = [
+  ...videoMcpTools,
   tool("upload_audio_batch", "Upload 1–4 local PCM WAV files and start asynchronous transcription. Returns a job ID and one audio ID per file. Then poll get_job_status. Charges one credit per file.", object({
     files: array(object({
       name: string(150, "Display filename, for example interview.wav."),
@@ -131,7 +133,8 @@ const reply = (body, status = 200, headers) =>
 const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 const success = (id, result) => ({ jsonrpc: "2.0", id, result });
 
-export async function handleMcp(request, env, origin) {
+export async function handleMcp(request, env, url) {
+  const origin = url.origin;
   if (request.headers.has("Origin") && request.headers.get("Origin") !== origin) return reply({ error: "Origin not allowed" }, 403);
   const account = await authenticateMcp(env.DB, request);
   if (!account) return reply({ error: "Tab Audio API key required" }, 401, { "WWW-Authenticate": "Bearer" });
@@ -153,17 +156,17 @@ export async function handleMcp(request, env, origin) {
     }
     const responses = [];
     for (const item of message) {
-      const response = await dispatch(item, env, account, origin);
+      const response = await dispatch(item, env, account, url);
       if (response) responses.push(response);
     }
     return responses.length ? reply(responses) : new Response(null, { status: 202 });
   }
-  const response = await dispatch(message, env, account, origin);
+  const response = await dispatch(message, env, account, url);
   if (!response) return new Response(null, { status: 202 });
   return reply(response, response.error?.code === -32600 ? 400 : 200);
 }
 
-async function dispatch(message, env, account, origin) {
+async function dispatch(message, env, account, url) {
   if (!record(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string" ||
       ("id" in message && typeof message.id !== "string" && !Number.isInteger(message.id))) {
     return rpcError(null, -32600, "Invalid Request");
@@ -196,9 +199,25 @@ async function dispatch(message, env, account, origin) {
       if (!definition) return rpcError(id, -32602, "Unknown tool.");
       const args = params.arguments ?? {};
       try {
+        if (isVideoTool(definition.name)) {
+          const result = await runVideoTool(env, url.searchParams.get("room"), account, definition.name, args, url.searchParams.get("tab"));
+          if (result.status !== 200) return success(id, { isError: true, content: [{ type: "text", text: result.body.error }] });
+          let rest = result.body;
+          let image;
+          if (definition.name === "capture_frame" && record(rest.result)) {
+            const { image: frame, ...stats } = rest.result;
+            image = frame;
+            rest = { ...rest, result: stats };
+          }
+          return success(id, {
+            content: [{ type: "text", text: JSON.stringify(rest) },
+              ...(image ? [{ type: "image", data: String(image.dataUrl).replace(/^data:[^,]+,/, ""), mimeType: image.mimeType ?? "image/jpeg" }] : [])],
+            structuredContent: rest,
+          });
+        }
         validate(definition.inputSchema, args, "arguments");
-        const result = campusTools.includes(definition) ? await runCampusTool(definition.name, args, origin, env.AI) :
-          await callVoiceTool(env, account, origin, definition.name, args);
+        const result = campusTools.includes(definition) ? await runCampusTool(definition.name, args, url.origin, env.AI) :
+          await callVoiceTool(env, account, url.origin, definition.name, args);
         return success(id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result });
       } catch (error) {
         const text = error instanceof VoiceError || error instanceof CampusError ? error.message : "Voice service unavailable. Try again later.";
