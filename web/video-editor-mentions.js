@@ -37,7 +37,7 @@ export function workspaceMentionItems(media, subtitles = []) {
       { name: captionTrackId || "Default captions", type: "caption track", captionTrackId }, cue);
     const source = cue.captionSource;
     if (source && /\.(?:srt|vtt)$/iu.test(source.name)) {
-      addCue(files, `caption-file:${source.id}`, { name: source.name, type: "caption file" }, cue);
+      addCue(files, `caption-file:${source.id}`, { name: source.name, type: "caption file", captionFileId: source.id }, cue);
     }
   }
   return [...items, ...files.values(), ...tracks.values(), ...subtitles.map(cue => ({
@@ -94,9 +94,9 @@ export async function appendMediaMentionContext(text, files, readCues) {
   const references = await Promise.all(mentionedMedia(text, files).map(async file => {
     const { id, name, type, metadata, cues } = file;
     if (cues) {
-      const { captionTrackId, subtitleId } = file;
+      const { captionFileId, captionTrackId, subtitleId } = file;
       const transcript = transcriptFiles++ < maxTranscriptFiles ? transcriptPreview(cues, true) : undefined;
-      return { name, type, captionTrackId, subtitleId, cueCount: cues.length, transcript };
+      return { name, type, captionFileId, captionTrackId, subtitleId, cueCount: cues.length, transcript };
     }
     const reference = { mediaId: id, name, type, duration: metadata.duration };
     if (type === "image" || transcriptFiles >= maxTranscriptFiles) return reference;

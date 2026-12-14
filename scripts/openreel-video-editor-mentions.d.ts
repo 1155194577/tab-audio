@@ -5,6 +5,7 @@ type CaptionMention = {
   id: string;
   name: string;
   type: "caption file" | "caption track" | "caption";
+  captionFileId?: string;
   captionTrackId?: string;
   subtitleId?: string;
   cues: Subtitle[];

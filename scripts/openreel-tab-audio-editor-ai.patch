@@ -203,10 +203,10 @@ index 15ebb04..06a75bd 100644
    replaceDraft(project: Project): void { this.draft = project; this.hasChanges = true; }
    async relinkMedia(mediaId: string, file: File): Promise<void> {
 diff --git a/apps/web/src/services/agent/editing-tools.test.ts b/apps/web/src/services/agent/editing-tools.test.ts
-index 99f3ea9..e7270d4 100644
+index 99f3ea9..fbcf846 100644
 --- a/apps/web/src/services/agent/editing-tools.test.ts
 +++ b/apps/web/src/services/agent/editing-tools.test.ts
-@@ -54,6 +54,80 @@ describe("browser AI media and effect tools", () => {
+@@ -54,6 +54,101 @@ describe("browser AI media and effect tools", () => {
      expect(data(await executeEditingTool("get_capabilities", {}, session)).videoEffectParams).toEqual(VIDEO_EDIT_PARAM_SCHEMAS);
    });
  
@@ -257,6 +257,27 @@ index 99f3ea9..e7270d4 100644
 +    expect(useProjectStore.getState().project.timeline.subtitles).toHaveLength(0);
 +  });
 +
++  it("imports large inline files and copies all cues from a mentioned file by ID", async () => {
++    const session = new EditingSession();
++    session.beginTransaction();
++    const execute = (args: Record<string, unknown>) => executeEditingTool("import_subtitles", args, session);
++    const body = "a".repeat(140);
++    const content = "WEBVTT\n\n" + Array.from({ length: 75 }, (_, i) => {
++      const time = `0${Math.floor(i / 60)}:${String(i % 60).padStart(2, "0")}`;
++      return `${time}.000 --> ${time}.500\n${body}`;
++    }).join("\n\n");
++    expect(content.length).toBeGreaterThan(10_000);
++    expect(data(await execute({ content, fileName: "Source.vtt" })).count).toBe(75);
++    const original = session.getProject().timeline.subtitles;
++    const captionFileId = original[0].captionSource?.id;
++    expect((await execute({ content, captionFileId })).ok).toBe(false);
++    expect(data(await execute({ captionFileId, captionTrackId: "Copy" })).count).toBe(75);
++    const copied = session.getProject().timeline.subtitles.slice(75);
++    expect(copied.map(cue => [cue.text, cue.startTime, cue.endTime])).toEqual(original.map(cue => [cue.text, cue.startTime, cue.endTime]));
++    expect(copied.every(cue => cue.captionTrackId === "Copy" && cue.captionSource?.id !== captionFileId)).toBe(true);
++    expect(new Set(session.getProject().timeline.subtitles.map(cue => cue.id)).size).toBe(150);
++  });
++
 +  it("preserves track visibility for new and reassigned captions", async () => {
 +    const session = new EditingSession();
 +    session.beginTransaction();
@@ -288,7 +309,7 @@ index 99f3ea9..e7270d4 100644
      const before = createPortableEdit(useProjectStore.getState().getFullProject());
      let step = 0;
 diff --git a/apps/web/src/services/agent/editing-tools.ts b/apps/web/src/services/agent/editing-tools.ts
-index 6870c47..5035be6 100644
+index 6870c47..463ddfc 100644
 --- a/apps/web/src/services/agent/editing-tools.ts
 +++ b/apps/web/src/services/agent/editing-tools.ts
 @@ -4,13 +4,17 @@ import { editObject as obj, editArray as arr, editEnum as en, editId as id, edit
@@ -329,7 +350,7 @@ index 6870c47..5035be6 100644
 +  update_subtitle: obj({ subtitleId: id, ...subtitleFields }, ["subtitleId"]),
    remove_subtitle: obj({ subtitleId: id }, ["subtitleId"]),
 +  merge_subtitles: obj({ subtitleIds: arr(id, 100), text: str }, ["subtitleIds"]),
-+  import_subtitles: obj({ content: str, fileName: str, captionTrackId }, ["content"]),
++  import_subtitles: obj({ content: { ...str, maxLength: 1_000_000 }, captionFileId: id, fileName: str, captionTrackId }),
 +  cut_words: obj({ ranges: arr(obj({ start: time, end: time }, ["start", "end"]), 100) }, ["ranges"]),
 +  transcribe_clip: obj({ ...clipId, captionTrackId, language: { type: "string", maxLength: 32 } }, ["clipId"]),
    create_text_clip: obj({ clip: obj({ text: str, startTime: time, duration: num(0.001, 86400), style: textStyleSchema, trackId: id }, ["text", "startTime", "duration"]) }, ["clip"]),
@@ -345,7 +366,7 @@ index 6870c47..5035be6 100644
 +  update_subtitle: "Update an existing caption by subtitleId from list_subtitles or a workspace mention. Omitted fields are preserved. Times are timeline seconds. An empty captionTrackId moves the caption to the default track.",
 +  remove_subtitle: "Delete one caption by subtitleId from list_subtitles or a workspace mention. Does not cut footage.",
 +  merge_subtitles: "Combine two or more consecutive captions from the same track, in timeline order. Use subtitleIds from list_subtitles; optionally supply replacement text. Keeps the first ID and spans through the latest endTime. Does not cut footage.",
-+  import_subtitles: "Import supplied SRT or WebVTT text as timed cues on the specified captionTrackId (or default). Supply the original content, not the display name or a workspace mention preview. Optional fileName preserves the source filename for later @ mentions.",
++  import_subtitles: "Import timed cues onto captionTrackId (or the default track). For an @mentioned caption file, pass its captionFileId to copy the existing timeline cues from that file without reproducing their text. Otherwise pass the original inline SRT or WebVTT content, with optional fileName for later @ mentions. Do not pass both or reconstruct a file from a preview.",
 +  cut_words: "Ripple cut exact transcript ranges from the timeline using the native text-based editor. Inspect captions with list_subtitles first; use the requested words' timed ranges in timeline seconds (start/end). This removes footage and ripples linked sync-locked tracks; to change caption text only, use update_subtitle.",
 +  transcribe_clip: "Generate timed captions from a timeline clip's audio using the Tab Audio transcription service. Use clipId from list_clips; optionally specify speech language and destination captionTrackId (default captions if omitted). Adds the resulting cues to the draft for review.",
    split_clip: "Split a timeline clip at an absolute timeline time strictly inside its startTime..startTime+duration. Returns clipIds in timeline order; the left part retains the original ID. To edit library media, first use add_clip and its returned clipId.",
@@ -361,7 +382,7 @@ index 6870c47..5035be6 100644
  
  function normalizeVideoEffectArgs(name: string, args: Record<string, unknown>, host: EditingHost): Record<string, unknown> {
    if (name !== "add_video_effect" && name !== "update_video_effect") return args;
-@@ -126,6 +146,91 @@ async function applyCreatedElement(host: EditingHost, name: string, type: string
+@@ -126,6 +146,102 @@ async function applyCreatedElement(host: EditingHost, name: string, type: string
      : { ok: false, summary: `${name} failed`, error: { code: result.error?.code ?? "INVALID_EDIT", message: result.error?.message ?? "Invalid edit" } };
  }
  
@@ -411,7 +432,18 @@ index 6870c47..5035be6 100644
 +    return append(added.map(cue => ({ ...cue, ...(trackId ? { captionTrackId: trackId } : {}) })), { captionTrackId: trackId ?? "" });
 +  }
 +  if (name === "import_subtitles") {
-+    const parsed = parseCaptions(String(args.content), { captionTrackId: trackId });
++    const captionFileId = args.captionFileId as string | undefined;
++    const content = args.content as string | undefined;
++    if (captionFileId !== undefined) {
++      if (content !== undefined || args.fileName !== undefined) throw new Error("Provide either captionFileId or inline SRT/WebVTT content.");
++      const sourceId = crypto.randomUUID();
++      const copied = subtitles.flatMap(cue => cue.captionSource?.id === captionFileId
++        ? [{ ...cue, id: crypto.randomUUID(), captionTrackId: trackId, captionSource: { ...cue.captionSource, id: sourceId } }] : []);
++      if (!copied.length) throw new Error("Caption file ID not found; @mention an imported caption file first.");
++      return append(copied, { captionTrackId: trackId ?? "" });
++    }
++    if (content === undefined) throw new Error("Provide either captionFileId or inline SRT/WebVTT content.");
++    const parsed = parseCaptions(content, { captionTrackId: trackId });
 +    if (!["srt", "vtt"].includes(parsed.format)) throw new Error("Supply SRT or WebVTT text.");
 +    if (!parsed.subtitles.length || parsed.errors.length)
 +      throw new Error(parsed.errors.map(error => `Line ${error.line}: ${error.message}`).slice(0, 3).join("; ") || "No valid cues were found.");
@@ -453,7 +485,7 @@ index 6870c47..5035be6 100644
  async function addWorkspaceVideoEffect(args: Record<string, unknown>, host: EditingHost, metadata?: Effect["metadata"], enabled = true): Promise<ToolResult> {
    validateEditJSON(args.params ?? {}, VIDEO_EDIT_PARAM_SCHEMAS[String(args.effectType)]);
    // Pro effects stored with {} resolve to neutral (a no-op): seed the UI defaults, explicit params win.
-@@ -164,6 +269,19 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
+@@ -164,6 +280,19 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
        const result = await host.applyAction({ type: "text/update", id: crypto.randomUUID(), timestamp: Date.now(), params: { clipId: args.clipId, updates: { startTime: args.startTime, duration: args.duration } } });
        return result.success ? { ok: true, summary: "Text timing updated" } : { ok: false, summary: "Text timing rejected", error: { code: "INVALID_EDIT", message: result.error?.message ?? "Invalid text element" } };
      }
@@ -473,7 +505,7 @@ index 6870c47..5035be6 100644
      if (name === "add_track") {
        const trackId = `track-${crypto.randomUUID()}`;
        return await applyCreatedElement(host, name, "track/add", { ...args, trackId }, { trackId });
-@@ -194,7 +312,7 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
+@@ -194,7 +323,7 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
      if (name === "add_transition") {
        return await addEditingTransition(args, host);
      }
@@ -482,7 +514,7 @@ index 6870c47..5035be6 100644
      if (name === "list_text_clips") {
        const clips = host.getProject().textClips ?? [];
        const data = args.offset === undefined && args.limit === undefined ? clips :
-@@ -252,7 +370,7 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
+@@ -252,7 +381,7 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
      if (name === "get_clip") {
        const result = await executeTool(name, args, host);
        const clip = host.getProject().timeline.tracks.flatMap(track => track.clips).find(item => item.id === args.clipId);
@@ -491,7 +523,7 @@ index 6870c47..5035be6 100644
          ...effect, params: toNormalizedVideoEffectParams(effect.type, effect.params),
        })) } } : result;
      }
-@@ -263,4 +381,4 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
+@@ -263,4 +392,4 @@ export async function executeEditingTool(name: string, args: Record<string, unkn
  
  export const EDITING_SYSTEM = `You edit the OpenReel timeline using only the provided tools. Inspect media, tracks and clips before editing.
  Imported media is a source library, not the timeline: a mediaId is not a clipId. When asked to cut, trim or edit imported media that has no timeline clip, use list_media and list_tracks/list_clips, reuse an appropriate unlocked track or create one with add_track, then call add_clip with the mediaId and trackId. On an empty timeline start at 0 unless the user specifies otherwise. add_clip accepts source inPoint/outPoint for a direct trim and returns clipId; use that ID for further trim/split/effects. If a matching clip already exists, edit it without adding a duplicate. Ask only when the intended source or edit is ambiguous. Never use an actionId as an element ID. split_clip returns the resulting clipIds.

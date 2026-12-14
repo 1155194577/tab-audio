@@ -75,6 +75,7 @@ test("mentions imported subtitle files, caption tracks and individual cues with 
   assert.equal(withoutMediaMentionContext(content), prompt);
   const [file, track, caption] = JSON.parse(content.split("\n").at(-1));
   assert.equal(file.name, "Lesson captions.VTT");
+  assert.equal(file.captionFileId, "file-1");
   assert.equal(file.cueCount, 2);
   assert.match(file.transcript, /\[cue-1; track: default\] 1–3s: Welcome to class/u);
   assert.doesNotMatch(file.transcript, /Different file/u);
