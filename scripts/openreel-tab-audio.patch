@@ -576,19 +576,17 @@
  import { useProjectStore } from "../../../stores/project-store";
  import { useSettingsStore } from "../../../stores/settings-store";
  import { ChatMessage } from "./ChatMessage";
-@@ -121,6 +122,12 @@
-     setDraft((current) => current || onboardingDraft);
-     useOnboardingDraft.getState().clear();
-   }, [onboardingDraft]);
+@@ -164,4 +165,10 @@
+   useEffect(() => {
+     setProjectContext(projectId);
+     setDraft(""); setKeptTurn(null);
+   }, [projectId, setProjectContext]);
 +  const agentDraft = useAgentReference((s) => s.draft);
 +  useEffect(() => {
 +    if (!agentDraft) return;
 +    setDraft(agentDraft);
 +    useAgentReference.getState().clear();
 +  }, [agentDraft]);
-   const [keptTurn, setKeptTurn] = useState<string | null>(null);
-   const messages = useChatStore((s) => s.messages);
-   const status = useChatStore((s) => s.status);
 --- a/apps/web/src/services/keyboard-shortcuts.ts
 +++ b/apps/web/src/services/keyboard-shortcuts.ts
 @@ -968,7 +968,7 @@
