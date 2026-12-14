@@ -272,3 +272,75 @@
      );
      } catch (error) {
        if (activeSeq !== seq) return;
+@@ -380,7 +395,9 @@
+           toolCalls: message.toolCalls.map((tc) => !result.committed && tc.status === "retrying" ? { ...tc, status: "error" } : tc),
+         };
+       }),
+-      conversation: result.committed ? withoutFrameImages(result.messages) : [],
++      conversation: result.committed ? withoutFrameImages(result.messages.map((message, index) =>
++        index === active.conversation.length && message.role === "user" ? { ...message, content: trimmed } : message,
++      )) : [],
+       status: wasAborted
+         ? "idle"
+         : result.stoppedReason === "error"
+--- a/apps/web/src/stores/chat-store.test.ts
++++ b/apps/web/src/stores/chat-store.test.ts
+@@ -12,6 +12,7 @@
+   makeBYOKClient: vi.fn(() => ({ complete: vi.fn() })),
+   undo: vi.fn(async () => ({ success: true })),
+   projectState: { hasOpenProject: true, projectId: "project-a", timelineDuration: undefined as number | undefined,
++    media: [] as { id: string; name: string; type: string; metadata: { duration: number } }[],
+     targetClips: [] as { id: string; trackId: string; mediaId: string; startTime: number; duration: number }[], legacyUndoSize: 0 },
+   undoStackSize: 0,
+   settings: {
+@@ -59,7 +60,7 @@
+   useProjectStore: {
+     getState: () => ({
+       hasOpenProject: h.projectState.hasOpenProject,
+-      project: { id: h.projectState.projectId, timeline: { duration: h.projectState.timelineDuration } },
++      project: { id: h.projectState.projectId, timeline: { duration: h.projectState.timelineDuration }, mediaLibrary: { items: h.projectState.media } },
+       undo: h.undo,
+       clipUndoStack: Array(h.projectState.legacyUndoSize),
+       templateUndoStack: [],
+@@ -70,6 +71,12 @@
+   },
+ }));
+ 
++vi.mock("./source-transcript-store", () => ({
++  getSourceTranscriptStore: () => ({ getState: () => ({
++    refresh: async () => ({ record: { cues: [{ startTime: 0, endTime: 1, text: "Transcript fixture" }] } }),
++  }) }),
++}));
++
+ import { useChatStore, withoutFrameImages } from "./chat-store";
+ import { useChatHistoryStore } from "./chat-history-store";
+ 
+@@ -97,6 +104,7 @@
+     h.undo.mockResolvedValue({ success: true });
+     h.projectState.timelineDuration = undefined;
+     h.projectState.targetClips = [];
++    h.projectState.media = [];
+     h.projectState.legacyUndoSize = 0;
+     h.projectState.hasOpenProject = true;
+     h.projectState.projectId = "project-a";
+@@ -159,6 +167,20 @@
+     });
+   });
+ 
++  it("sends a mentioned transcript for that turn only", async () => {
++    h.projectState.media = [{ id: "media-1", name: "clip.mp4", type: "video", metadata: { duration: 1 } }];
++    h.runTurn.mockImplementation(impl(async ({ messages }) => ({
++      text: "Done!", messages, toolCalls: 0, stoppedReason: "end_turn", committed: true,
++    })));
++    await store().send("Use @clip.mp4");
++    expect(h.runTurn.mock.calls[0][0].messages[0].content).toContain("Transcript fixture");
++    await store().send("Continue");
++    expect(h.runTurn.mock.calls[1][0].messages).toEqual([
++      { role: "user", content: "Use @clip.mp4" },
++      { role: "user", content: "Continue" },
++    ]);
++  });
++
+   it("records actual committed duration changes and persists an Undo annotation", async () => {
+     h.projectState.timelineDuration = 41;
+     h.runTurn.mockImplementation(impl(async ({ messages }) => {
