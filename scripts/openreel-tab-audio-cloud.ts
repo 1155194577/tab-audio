@@ -6,7 +6,7 @@ import { joinedRoomKey } from "./tab-audio-collab";
 import { useProjectStore } from "../stores/project-store";
 
 const api = "/api/media-storage";
-const signIn = "Sign in to Tab Audio at /app to sync projects and media to the cloud.";
+const signIn = "Sign in to Tab Audio using the account button in the editor toolbar to sync projects and media.";
 
 export interface CloudStorage { plan: "Free" | "Pro"; used: number; limit: number; percent: number; raw_video_days: number | null; part_size: number }
 export interface CloudMedia { objectId: string; mediaId: string; name: string; type: string; size: number; kind: string; expiresAt: number | null }

@@ -13,6 +13,7 @@ import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { accountFetch, useAccount } from "./account.js";
+import { takeCheckoutReturn } from "./account-session.js";
 import { AccountPanel } from "./account-panel.jsx";
 import { confirmAccountNavigation } from "./account-navigation.js";
 import { planSuggestion } from "./agent-plan.js";
@@ -768,7 +769,10 @@ const start = async (engine) => {
   }
 };
 
-if (isTauri()) {
+const checkoutReturn = isTauri() ? null : takeCheckoutReturn(new URL(window.location.href), () => window.sessionStorage);
+if (checkoutReturn) {
+  window.location.replace(checkoutReturn);
+} else if (isTauri()) {
   show(<App key="loading" />);
   void start(createTauriEngine(window.__TAURI_INTERNALS__.invoke));
 } else if (window.wasmBindings) {

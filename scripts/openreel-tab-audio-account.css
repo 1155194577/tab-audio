@@ -1,0 +1,58 @@
+.tab-audio-editor-account {
+  flex: none;
+}
+
+.tab-audio-editor-account [data-account-controls] > button {
+  padding: 2px 10px;
+}
+
+.workspace-export-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-topbar.workspace-topbar-tab-audio {
+  flex-wrap: wrap;
+  height: auto;
+  gap: 4px 12px;
+  padding-block: 4px;
+}
+
+.workspace-topbar-tab-audio .workspace-actions {
+  max-width: 100%;
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 1500px) {
+  .workspace-topbar-tab-audio .workspace-project-meta {
+    display: none;
+  }
+}
+
+@media (max-width: 1200px) {
+  .tab-audio-editor-account .account-pill-label {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .workspace-topbar.workspace-topbar-tab-audio {
+    gap: 4px 8px;
+  }
+
+  .workspace-topbar-tab-audio .workspace-actions {
+    flex: 0 1 100%;
+    gap: 4px 8px;
+  }
+
+  .mobile-editor-topbar:has(.tab-audio-editor-account) .mobile-editor-title-button > span {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

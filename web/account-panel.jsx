@@ -118,13 +118,13 @@ export function AccountPanel({ account, open, setOpen }) {
       aria-label="Account menu" aria-haspopup="menu" aria-expanded={menu}
       aria-controls={menu ? "account-menu" : undefined}
       startIcon={avatar} endIcon={<KeyboardArrowDownRoundedIcon />} onClick={() => {
-        if (!usage) void account.refreshUsage();
+        if (!menu) void account.refreshUsage();
         setOpen(menu ? null : "menu");
       }} sx={{
         textAlign: "left", gap: 0.5, minWidth: 0, borderColor: "divider", color: "text.primary",
         "&:hover": { borderColor: "text.secondary", bgcolor: "action.hover" },
       }}>
-      <Box sx={{ display: { xs: "none", sm: "block" }, minWidth: 0, maxWidth: 180 }}>
+      <Box className="account-pill-label" sx={{ display: { xs: "none", sm: "block" }, minWidth: 0, maxWidth: 180 }}>
         <Typography noWrap variant="body2" sx={{ fontWeight: 500 }}>{name}</Typography>
         {usage && <Typography component="span" variant="caption" color="text.secondary">
           <ShinyText text={usage.plan} speed={4} color={theme.palette.text.secondary} shineColor={shineColor} />

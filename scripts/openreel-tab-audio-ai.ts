@@ -14,7 +14,7 @@ async function account(signal?: AbortSignal) {
   const result = await bridge.initialize();
   signal?.throwIfAborted();
   if (result.failed) throw new Error("Could not check your Tab Audio sign-in. Try again.");
-  if (!result.profile) throw new Error("Sign in to Tab Audio, then reopen the editor.");
+  if (!result.profile) throw new Error("Sign in to Tab Audio using the account button in the editor toolbar.");
   return bridge;
 }
 
@@ -30,7 +30,7 @@ export async function tabAudioCompletion(body: unknown, signal?: AbortSignal): P
     method: "POST", redirect: "error", credentials: "omit",
     headers: { "Content-Type": "application/json" }, body: payload, signal,
   });
-  if (result.status === 401) throw new Error("Sign in to Tab Audio, then reopen the editor.");
+  if (result.status === 401) throw new Error("Sign in to Tab Audio using the account button in the editor toolbar.");
   if (result.status === 429) throw new Error("Your monthly Tab Audio AI allowance has been used.");
   if (result.status === 503) {
     const body = await result.json().catch(() => null);

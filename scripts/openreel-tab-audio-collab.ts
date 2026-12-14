@@ -2,7 +2,7 @@ import { OPENREEL_CLOUD_URL } from "../config/api-endpoints";
 
 const hosted = import.meta.env.BASE_URL === "/video/editor/";
 const rooms = "/api/video-editor-collab/rooms";
-const signIn = "Sign in to Tab Audio at /app, then reload the editor in this tab.";
+const signIn = "Sign in to Tab Audio using the account button in the editor toolbar.";
 const inviteStorage = "tab-audio.pending-collab-invite";
 export const collabDefaultServer = hosted ? location.origin : OPENREEL_CLOUD_URL;
 export const isTabAudioCollabServer = (server: string) => hosted && server === location.origin;
