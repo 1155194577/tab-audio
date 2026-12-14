@@ -7,6 +7,8 @@ const list = (items, map) => ({ items: items.slice(0, cap).map(map), total: item
 export function projectSummary(project, playhead = null) {
   const tracks = project?.timeline?.tracks ?? [];
   const media = new Map((project?.mediaLibrary?.items ?? []).map(item => [item.id, item]));
+  const captionTracks = new Set(tracks.filter(track => track.role === "captions" || track.name === "Captions").map(track => track.id));
+  const textClips = project?.textClips ?? [];
   return {
     playhead,
     duration: project?.timeline?.duration ?? 0,
@@ -23,10 +25,15 @@ export function projectSummary(project, playhead = null) {
       start: clip.startTime, duration: clip.duration, inPoint: clip.inPoint, outPoint: clip.outPoint,
       volume: clip.volume ?? null, speed: clip.speed ?? null,
     })),
-    captions: list(project?.timeline?.subtitles ?? [], caption => ({
-      subtitleId: caption.id, text: caption.text, start: caption.startTime, end: caption.endTime ?? caption.startTime + caption.duration,
-    })),
-    text: list(project?.textClips ?? [], clip => ({
+    captions: list([
+      ...(project?.timeline?.subtitles ?? []).map(caption => ({
+        subtitleId: caption.id, text: caption.text, start: caption.startTime, end: caption.endTime ?? caption.startTime + caption.duration,
+      })),
+      ...textClips.filter(clip => captionTracks.has(clip.trackId)).map(clip => ({
+        clipId: clip.id, text: clip.text, start: clip.startTime, end: clip.startTime + clip.duration,
+      })),
+    ], caption => caption),
+    text: list(textClips.filter(clip => !captionTracks.has(clip.trackId)), clip => ({
       clipId: clip.id, trackId: clip.trackId, text: clip.text, start: clip.startTime, duration: clip.duration,
     })),
   };
@@ -68,7 +75,8 @@ export function timelineCalls(operation) {
 }
 
 export function textCalls(operation) {
-  if (operation?.kind === "caption" || operation?.subtitleId !== undefined) {
+  if (operation?.subtitleId !== undefined ||
+      (operation?.kind === "caption" && (operation.action === "create" || operation.clipId === undefined))) {
     return captionCalls(operation);
   }
   switch (operation?.action) {
@@ -104,10 +112,10 @@ export function textCalls(operation) {
 
 function captionCalls({ action, subtitleId, clipId, text, startTime, duration, trackId, style, transform }) {
   if (clipId !== undefined || trackId !== undefined || style !== undefined || transform !== undefined) {
-    throw new Error("Use subtitleId for captions; clipId, trackId, style and transform are for text overlays.");
+    throw new Error("Subtitle operations do not accept clipId, trackId, style or transform.");
   }
   if (action !== "create" && (typeof subtitleId !== "string" || !subtitleId)) {
-    throw new Error("Caption edits need subtitleId from get_project_state.");
+    throw new Error("Caption edits need clipId or subtitleId from get_project_state.");
   }
   switch (action) {
     case "create":

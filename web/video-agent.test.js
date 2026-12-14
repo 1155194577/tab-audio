@@ -76,6 +76,36 @@ test("project and media summaries keep stable IDs and stay compact", () => {
   assert.deepEqual(media.items, [{ mediaId: "m1", name: "intro.mp4", type: "video", duration: 5, width: 0, height: 0, available: true }]);
 });
 
+test("caption track clips are discoverable and editable alongside subtitle entries", () => {
+  const state = projectSummary({
+    ...project,
+    timeline: { ...project.timeline, tracks: [...project.timeline.tracks,
+      { id: "captions", name: "Renamed captions", type: "video", role: "captions", clips: [] },
+      { id: "legacy", name: "Captions", type: "video", clips: [] },
+    ] },
+    textClips: [...project.textClips,
+      { id: "generated", trackId: "captions", text: "Generated line", startTime: 2, duration: 3 },
+      { id: "imported", trackId: "legacy", text: "Imported line", startTime: 1, duration: 2 },
+    ],
+  });
+  assert.deepEqual(state.captions.items, [
+    { subtitleId: "s1", text: "Hello", start: 1, end: 3 },
+    { clipId: "generated", text: "Generated line", start: 2, end: 5 },
+    { clipId: "imported", text: "Imported line", start: 1, end: 3 },
+  ]);
+  assert.deepEqual(state.text.items.map(clip => clip.clipId), ["t1"]);
+  const [, { clipId }, { clipId: imported }] = state.captions.items;
+  assert.deepEqual(videoToolInput("edit_text_or_slide", { operations: [
+    { action: "update", kind: "caption", clipId, text: "New line" },
+    { action: "timing", kind: "caption", clipId, startTime: 3, duration: 2 },
+    { action: "delete", kind: "caption", clipId: imported },
+  ] }).request.calls, [
+    { name: "update_text_clip", args: { clipId, updates: { text: "New line" } } },
+    { name: "set_text_timing", args: { clipId, startTime: 3, duration: 2 } },
+    { name: "remove_text_clip", args: { clipId: imported } },
+  ]);
+});
+
 test("a video tool call is forwarded to the room and logged once", async () => {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(readFileSync(new URL("../migrations/0004_edit_log.sql", import.meta.url), "utf8"));
