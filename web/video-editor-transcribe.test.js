@@ -65,6 +65,13 @@ test("editor audio uses the authenticated Worker Whisper route and retains times
     { text: "你好", timestamp: [0.25, 1.5] },
     { text: "你好", timestamp: [maxVideoSeconds + 0.25, maxVideoSeconds + 1] },
   ]);
+
+  const quietCut = (maxVideoSeconds - 0.5) * 16_000;
+  samples.fill(0.5, (maxVideoSeconds - 1) * 16_000);
+  samples.fill(0, quietCut - 160, quietCut + 160);
+  const quietChunks = await transcribeEditorAudio(samples, { language: "zh", signal });
+  assert.deepEqual(received.slice(2), [maxVideoSeconds - 0.5, 1.5]);
+  assert.deepEqual(quietChunks[1], { text: "你好", timestamp: [maxVideoSeconds - 0.25, maxVideoSeconds + 1] });
 });
 
 test("the Worker rejects unauthorized, cross-origin, oversized and malformed editor audio", async (t) => {
