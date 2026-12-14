@@ -17,6 +17,24 @@ test("the focused surface stays small and declares read-only tools", () => {
   assert.equal(isVideoTool("cut_words"), false);
 });
 
+test("caption operations route to subtitle tools without changing overlay operations", () => {
+  const operations = [
+    { action: "create", kind: "caption", text: "Hello", startTime: 1, duration: 2 },
+    { action: "update", subtitleId: "s1", text: "Hi" },
+    { action: "timing", subtitleId: "s1", startTime: 2, duration: 4 },
+    { action: "delete", subtitleId: "s1" },
+    { action: "delete", clipId: "t1" },
+  ];
+  assert.deepEqual(videoToolInput("edit_text_or_slide", { operations }).request.calls, [
+    { name: "add_subtitle", args: { text: "Hello", startTime: 1, endTime: 3 } },
+    { name: "update_subtitle", args: { subtitleId: "s1", text: "Hi" } },
+    { name: "update_subtitle", args: { subtitleId: "s1", startTime: 2, endTime: 6 } },
+    { name: "remove_subtitle", args: { subtitleId: "s1" } },
+    { name: "remove_text_clip", args: { clipId: "t1" } },
+  ]);
+  assert.throws(() => textCalls({ action: "delete", kind: "caption" }), /subtitleId/);
+});
+
 test("focused operations map to real editor tools and reject malformed input early", () => {
   assert.deepEqual(timelineCalls({ action: "split", clipId: "c1", time: 2 }), [{ tool: "split_clip", args: { clipId: "c1", time: 2 }, destructive: false }]);
   assert.deepEqual(timelineCalls({ action: "delete", clipId: "c1" }), [{ tool: "remove_clip", args: { clipId: "c1" }, destructive: true }]);
@@ -39,7 +57,7 @@ const project = {
       { id: "v1", name: "Video", type: "video", hidden: false, muted: false, locked: false,
         clips: [{ id: "c1", mediaId: "m1", startTime: 0, duration: 5, inPoint: 0, outPoint: 5 }] },
     ],
-    subtitles: [{ id: "s1", text: "Hello", startTime: 1, duration: 2 }],
+    subtitles: [{ id: "s1", text: "Hello", startTime: 1, endTime: 3 }],
   },
   mediaLibrary: { items: [{ id: "m1", name: "intro.mp4", type: "video", metadata: { duration: 5 }, blob: {} }] },
   textClips: [{ id: "t1", trackId: "text", text: "Title", startTime: 0, duration: 3 }],

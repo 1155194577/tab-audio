@@ -29,6 +29,8 @@ const editTimeline = object({
 const editText = object({
   operations: { type: "array", minItems: 1, maxItems: 10, items: object({
     action: enumType(["create", "update", "timing", "delete"], "Text or caption operation."),
+    kind: enumType(["caption", "text"], "Use caption to create a caption. Defaults to text unless subtitleId is supplied."),
+    subtitleId: string("Stable subtitleId from get_project_state for an existing caption.", 128),
     clipId: clip,
     text: string("Title, slide or caption wording.", 4000),
     startTime: number(0, 86_400, "Seconds."),
@@ -43,7 +45,7 @@ export const videoTools = [
   { name: "get_project_state", description: "Read the open project: tracks, clips with stable IDs, captions, text/slides and the playhead. Call this before editing. When no editor tab is open it returns the last shared snapshot, marked stale.", inputSchema: object({}), readOnly: true },
   { name: "list_media", description: "List media in the library with stable mediaIds, type, duration and whether the file is available in the tab.", inputSchema: object({}), readOnly: true },
   { name: "edit_timeline", description: "Apply up to 20 timeline operations in one agent step: split, trim, move, delete, volume or fade on a clipId. Each call is one undoable step; deletes wait for the user to confirm in the tab.", inputSchema: editTimeline, readOnly: false },
-  { name: "edit_text_or_slide", description: "Create, update, retime or delete text overlays, slide wording and captions by stable clipId.", inputSchema: editText, readOnly: false },
+  { name: "edit_text_or_slide", description: "Create, update, retime or delete text overlays and slide wording by clipId, or captions by subtitleId. Use kind=caption to create a caption.", inputSchema: editText, readOnly: false },
   { name: "transcribe_clip", description: "Transcribe one clip's audio with the Tab Audio speech model. Returns the text and word timings. Charges one credit.", inputSchema: object({ clipId: clip }), readOnly: false },
   { name: "capture_frame", description: "Render one JPEG frame of the timeline at a timestamp so a vision model can see the video. Returns text stats plus an image content block.", inputSchema: object({
     time: number(0, 86_400, "Timeline seconds."), maxSize: integer(128, 1920, "Longest edge in pixels; default 768."),
@@ -106,7 +108,7 @@ export function videoToolInput(tool, args) {
     case "open_export": return { request: { tool: "open_export" }, summary: {} };
     default: return {
       request: { tool: "run_tools", calls: calls.map(({ tool: name, args: callArgs }) => ({ name, args: callArgs })), label: tool },
-      summary: { operations: args.operations.map(({ action, clipId }) => ({ action, clipId })) },
+      summary: { operations: args.operations.map(({ action, clipId, subtitleId }) => ({ action, clipId, subtitleId })) },
     };
   }
 }

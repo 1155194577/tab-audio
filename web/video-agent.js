@@ -24,7 +24,7 @@ export function projectSummary(project, playhead = null) {
       volume: clip.volume ?? null, speed: clip.speed ?? null,
     })),
     captions: list(project?.timeline?.subtitles ?? [], caption => ({
-      subtitleId: caption.id, text: caption.text, start: caption.startTime, end: caption.startTime + caption.duration,
+      subtitleId: caption.id, text: caption.text, start: caption.startTime, end: caption.endTime ?? caption.startTime + caption.duration,
     })),
     text: list(project?.textClips ?? [], clip => ({
       clipId: clip.id, trackId: clip.trackId, text: clip.text, start: clip.startTime, duration: clip.duration,
@@ -68,6 +68,9 @@ export function timelineCalls(operation) {
 }
 
 export function textCalls(operation) {
+  if (operation?.kind === "caption" || operation?.subtitleId !== undefined) {
+    return captionCalls(operation);
+  }
   switch (operation?.action) {
     case "create":
       if (typeof operation.text !== "string" || !operation.text.trim() || !positive(operation.startTime) || !(operation.duration > 0)) {
@@ -94,6 +97,34 @@ export function textCalls(operation) {
     case "delete":
       if (typeof operation.clipId !== "string") throw new Error("delete needs clipId.");
       return [{ tool: "remove_text_clip", args: { clipId: operation.clipId }, destructive: true }];
+    default:
+      throw new Error("action must be create, update, timing or delete.");
+  }
+}
+
+function captionCalls({ action, subtitleId, clipId, text, startTime, duration, trackId, style, transform }) {
+  if (clipId !== undefined || trackId !== undefined || style !== undefined || transform !== undefined) {
+    throw new Error("Use subtitleId for captions; clipId, trackId, style and transform are for text overlays.");
+  }
+  if (action !== "create" && (typeof subtitleId !== "string" || !subtitleId)) {
+    throw new Error("Caption edits need subtitleId from get_project_state.");
+  }
+  switch (action) {
+    case "create":
+    case "timing": {
+      if (!positive(startTime) || !Number.isFinite(duration) || duration <= 0 || startTime + duration > 86_400) {
+        throw new Error("Caption timing needs startTime and duration within 86400 seconds.");
+      }
+      const timing = { startTime, endTime: startTime + duration };
+      if (action === "timing") return [{ tool: "update_subtitle", args: { subtitleId, ...timing }, destructive: false }];
+      if (typeof text !== "string" || !text.trim()) throw new Error("Creating a caption needs text.");
+      return [{ tool: "add_subtitle", args: { text, ...timing }, destructive: false }];
+    }
+    case "update":
+      if (typeof text !== "string") throw new Error("Updating a caption needs text.");
+      return [{ tool: "update_subtitle", args: { subtitleId, text }, destructive: false }];
+    case "delete":
+      return [{ tool: "remove_subtitle", args: { subtitleId }, destructive: true }];
     default:
       throw new Error("action must be create, update, timing or delete.");
   }
