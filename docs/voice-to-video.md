@@ -19,6 +19,8 @@ Tab Audio self-hosts a pinned build of [OpenReel Video](https://github.com/Augan
 
 To edit by chatting, sign in at [Tab Audio](/app), then choose **AI assist → Connect with Tab Audio AI** in the video editor. No separate API key is needed. Ask for basic timeline changes such as trimming clips, adjusting volume, or editing text. Each model call uses one unit of the same monthly allowance as audio planning and Jev scoring; one chat request may make several calls. The assistant sends your prompt and relevant timeline text to Cloudflare Workers AI, not the original media or preview frames. The editor still asks for approval before destructive edits.
 
+Tab Audio saves hosted assistant requests and replies in your account's D1 edit log, including prompt text, tool calls and their results, token usage when available, and request status and latency. Long fields are truncated; media and authentication tokens are not logged. While signed in at [Tab Audio](/app), use **Download input & edit log (JSONL)** to export your account's history. Video assistant entries have `data.source` set to `video-editor-ai`.
+
 ## Download an Open Slide workspace
 
 To keep working on an approved deck in [Open Slide](https://open-slide.dev/), select **Export Open Slide workspace** in the recording's review. Unzip the download, then run these commands from the extracted folder using Node.js 20.19+ (20.x) or 22.12+:
