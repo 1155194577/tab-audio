@@ -68,6 +68,7 @@ async function result(response) {
 
 test("MCP sends a captured frame as JPEG content and keeps frame stats as structured text", async () => {
   const { env, sqlite } = fixture();
+  sqlite.exec(readFileSync(new URL("../migrations/0004_edit_log.sql", import.meta.url), "utf8"));
   sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, ?)").run("editor", new Date().toISOString(), 0);
   const { key } = await manageKey(env.DB, "editor", "POST");
   const roomId = "r_" + "a".repeat(32);
