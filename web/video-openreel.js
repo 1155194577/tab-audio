@@ -40,7 +40,7 @@ export function createOpenReelPackage({ name, narration, duration, sampleRate, c
   });
   const textClips = cues.flatMap(({ start, end, text }, index) => start >= duration ? [] : [{
     id: `text-${index + 1}`, trackId: "captions", text, startTime: start, duration: Math.min(end, duration) - start,
-    metadata: { captionSourceClipId: narrationClip.id },
+    metadata: { captionSourceClipId: narrationClip.id, captionSource: "tab-audio" },
     style: { fontFamily: "Arial", fontSize: 25, fontWeight: "bold", fontStyle: "normal", color: "#ffffff",
       backgroundColor: "#0b1121", textAlign: "center", verticalAlign: "middle", lineHeight: 1.72, letterSpacing: 0 },
     transform: transform(0.5, 0.88), keyframes: [],

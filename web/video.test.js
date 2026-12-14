@@ -99,6 +99,7 @@ test("an OpenReel backup contains separate, synced slide, narration and caption 
   assert.equal(captions.groupId, voice.groupId);
   assert.equal(slides.groupId, undefined);
   assert.ok(project.textClips.every(({ metadata }) => metadata.captionSourceClipId === voice.clips[0].id));
+  assert.ok(project.textClips.every(({ metadata }) => metadata.captionSource === "tab-audio"));
   assert.deepEqual(manifest.assets, [
     { id: "narration", size: narration.size, type: "audio/wav" },
     { id: "slide-1", size: slide.size, type: "image/png" },
