@@ -18,6 +18,7 @@ const overlays = [
   ["web/video-api.js", "apps/web/src/services/video-api.js"],
   ["web/video-editor-transcribe.js", "apps/web/src/services/video-editor-transcribe.js"],
   ["scripts/openreel-video-editor-transcribe.d.ts", "apps/web/src/services/video-editor-transcribe.d.ts"],
+  ["scripts/openreel-video-editor-shell.d.ts", "apps/web/src/services/video-editor-shell.d.ts"],
   ["web/video-editor-handoff.js", "apps/web/src/services/video-editor-handoff.js"],
   ["scripts/openreel-tab-audio.ts", "apps/web/src/services/tab-audio.ts"],
   ["scripts/openreel-tab-audio-ai.ts", "apps/web/src/services/tab-audio-ai.ts"],
@@ -41,14 +42,15 @@ const overlays = [
 const accountBridge = "web/account.js";
 const accountPanelBridge = "web/openreel-account.jsx";
 const ticketBridge = "web/openreel-tickets.jsx";
+const shellBridge = "web/video-editor-shell.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
   "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
-  "openreel-tab-audio-editor-ai.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
     "web/account-session.js", "web/react-bits/CountUp.jsx", "web/react-bits/ShinyText.jsx",
-    "worker/auth.js", ticketBridge, "web/tickets.jsx",
+    "worker/auth.js", ticketBridge, "web/tickets.jsx", shellBridge,
     "web/theme.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
@@ -85,6 +87,8 @@ run(join(root, "node_modules/.bin/esbuild"), [
 run(join(root, "node_modules/.bin/esbuild"), [ticketBridge, "--bundle", "--format=esm", "--jsx=automatic",
   "--external:react", "--external:react-dom",
   `--outfile=${join(source, "apps/web/src/services/tab-audio-ticket-dialog.js")}`], root);
+run(join(root, "node_modules/.bin/esbuild"), [shellBridge, "--bundle", "--format=esm",
+  `--outfile=${join(source, "apps/web/src/services/video-editor-shell.js")}`], root);
 for (const patch of patches) run("patch", ["-p1", "-i", patch], source);
 const pnpm = (...args) => run("npx", ["--yes", "--package=pnpm@11.7.0", "--", "pnpm", ...args], source);
 pnpm("--filter", "@openreel/web...", "install", "--frozen-lockfile", "--ignore-scripts");
