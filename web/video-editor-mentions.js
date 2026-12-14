@@ -25,7 +25,7 @@ export function mediaMentionLabels(files) {
 
 export function insertMediaMention(text, { start, end }, token) {
   const space = /\s/u.test(text[end] ?? "") ? "" : " ";
-  return { text: text.slice(0, start) + token + space + text.slice(end), caret: start + token.length + space.length };
+  return { text: text.slice(0, start) + token + space + text.slice(end), caret: start + token.length + 1 };
 }
 
 const mentionPattern = /(?:^|\s)(@(?:"(?:[^"\\]|\\.)*"(?:#"(?:[^"\\]|\\.)*")?|[\p{L}\p{M}\p{N}._-]+))(?=$|[\s,!?;:).])/gu;

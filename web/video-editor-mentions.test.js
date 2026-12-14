@@ -14,7 +14,10 @@ test("replaces the partial mention at the caret without changing surrounding tex
   const text = "Use @clp.mov please";
   const range = activeMediaMention(text, 7);
   assert.equal(range.query, "cl");
-  assert.deepEqual(insertMediaMention(text, range, "@clip.mp4"), { text: "Use @clip.mp4 please", caret: 13 });
+  const inserted = insertMediaMention(text, range, "@clip.mp4");
+  assert.deepEqual(inserted, { text: "Use @clip.mp4 please", caret: 14 });
+  const continued = inserted.text.slice(0, inserted.caret) + "and " + inserted.text.slice(inserted.caret);
+  assert.deepEqual(mentionedMedia(continued, [clip]), [clip]);
   assert.equal(activeMediaMention("person@example", 14), null);
 });
 
