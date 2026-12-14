@@ -101,9 +101,19 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   const jev = { probs: [0, 0, 0.25, 0.75, 0], expected: 2.75, rating: 3.75 };
   let scoreRedirect = false;
   const scoreUsage = [];
+  const primaryNim = "thinkingmachines/inkling-2-mini";
+  const secondaryNim = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+  const nimCalls = [];
+  let nimStatus = 200;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({ issuer, jwks_uri: `${issuer}/keys` });
     if (String(url) === `${issuer}/keys`) return Response.json({ keys: [jwk] });
+    if (url === "https://integrate.api.nvidia.com/v1/chat/completions") {
+      const { model } = JSON.parse(options.body);
+      nimCalls.push(model);
+      if (nimStatus !== 200) return new Response(null, { status: nimStatus });
+      return Response.json({ choices: [{ message: { content: "NIM reply" } }] });
+    }
     if (url.startsWith("https://scorer.test/score")) {
       const question = new URL(url).searchParams.get("question");
       scoreUsage.push([account.used, question]);
@@ -254,12 +264,12 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
     return editorCalls.length === 1 ? { tool_calls: [{ name: probe.name, arguments: { ok: true } }] } :
       { choices: [{ message: { content: "Ready", function_call: null, tool_calls: null }, finish_reason: "stop" }], usage: modelUsage };
   } };
-  const editorRequest = (body = editorInput, padding = 0, headers = editorAuth, DB = editorDB, AI = ai) => worker.fetch(
+  const editorRequest = (body = editorInput, padding = 0, headers = editorAuth, DB = editorDB, AI = ai, nimKey) => worker.fetch(
     new Request("https://app.test/api/video-editor-ai/chat/completions", {
       method: "POST",
       headers,
       body: JSON.stringify(body) + " ".repeat(padding),
-    }), { ...env, DB, AI }, ctx);
+    }), { ...env, DB, AI, NVIDIA_API_KEY: nimKey }, ctx);
   assert.equal((await editorRequest(editorInput, 0, {})).status, 401);
   assert.equal(writes.length, 0);
   assert.equal((await editorRequest({ ...editorInput, messages: [{ role: "user", content: [] }] })).status, 400);
@@ -297,7 +307,8 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   const events = await exportLog(editorAuth);
   assert.deepEqual(events.map(event => event.data.status), [400, 413, 200, 200, 429]);
   assert.ok(events.every(event => event.surface === "video" && Number.isFinite(Date.parse(event.at)) &&
-    event.data.source === "video-editor-ai" && event.data.model === editorModel && event.data.latencyMs >= 0));
+    event.data.source === "video-editor-ai" && event.data.provider === "workers-ai" &&
+    event.data.model === editorModel && event.data.latencyMs >= 0));
   assert.equal(events[1].data.error, "Editor AI request exceeds the model input budget");
   assert.equal(events[2].data.prompt, "Check the timeline");
   assert.deepEqual(events[2].data.toolCalls, [call.function]);
@@ -341,6 +352,23 @@ test("AI planner and Jev scorer share monthly quota, and the planner only return
   assert.equal((await editorRequest(editorInput, 0, editorAuth, brokenLog)).status, 200);
   await writes.at(-1);
   assert.equal(warn.mock.callCount(), 1);
+
+  account.used = 48;
+  const nimRequest = () => editorRequest(editorInput, 0, editorAuth, editorDB, ai, "fixture-test-key");
+  assert.equal((await nimRequest()).status, 200);
+  await writes.at(-1);
+  const primaryEvent = (await exportLog(editorAuth)).at(-1).data;
+  assert.equal(primaryEvent.provider, "nvidia-nim");
+  assert.equal(primaryEvent.model, primaryNim);
+  assert.equal(primaryEvent.reply, "NIM reply");
+  nimStatus = 503;
+  assert.equal((await nimRequest()).status, 200);
+  assert.deepEqual(nimCalls, [primaryNim, primaryNim, secondaryNim]);
+  assert.equal(account.used, 50);
+  await writes.at(-1);
+  const fallbackEvent = (await exportLog(editorAuth)).at(-1).data;
+  assert.equal(fallbackEvent.provider, "workers-ai");
+  assert.equal(fallbackEvent.model, editorModel);
 });
 
 test("Stripe webhook rejects oversized declared and streamed bodies", async () => {

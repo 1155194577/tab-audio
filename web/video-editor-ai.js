@@ -14,9 +14,9 @@ export function assertTabAudioTool(name) {
 }
 
 export const editorAIResponseTokens = 2048;
-// Keep the existing 24k working budget below GPT-OSS's 128k context.
 // Estimate 3 UTF-8 bytes per token and reserve room for the reply and template.
-export const editorAIRequestLimit = 3 * (24_000 - editorAIResponseTokens - 2000);
+export const editorAIContextBudget = contextTokens => 3 * (contextTokens - editorAIResponseTokens - 2000);
+export const editorAIRequestLimit = editorAIContextBudget(24_000);
 const encoder = new TextEncoder();
 const byteLength = text => encoder.encode(text).byteLength;
 const jsonBytes = value => byteLength(JSON.stringify(value));

@@ -1,7 +1,12 @@
-import { editorAIResponseTokens } from "../web/video-editor-ai.js";
+import { editorAIContextBudget, editorAIRequestLimit, editorAIResponseTokens } from "../web/video-editor-ai.js";
 import { insertEditLogEvent } from "./edit-log.js";
 
-const model = "@cf/openai/gpt-oss-120b";
+const workersAIModel = { id: "@cf/openai/gpt-oss-120b", contextTokens: 128_000 };
+const nimModels = [
+  { id: "thinkingmachines/inkling-2-mini", contextTokens: 1_048_576 },
+  { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", contextTokens: 262_144 },
+];
+const nimEndpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
 export const editorAISystem = `You are the Tab Audio video editor assistant. Help with the user's latest request.
 - Reply normally to greetings. If the request is unclear or lacks a specific goal, ask a brief clarifying question. Do not call tools in either case.
 - For a concrete edit, inspect the relevant timeline first if it can resolve the target. Ask only if the target is still ambiguous. Use list_tracks for trackId, list_clips or list_text_clips for clipId, and list_media for mediaId. Copy exact IDs from successful tool results; never guess IDs or use names, settings, or media IDs as clip IDs. Wait for inspection results before sending a call that uses those IDs.
@@ -21,7 +26,7 @@ function capLogField(value) {
   return new TextDecoder().decode(bytes.subarray(0, logFieldLimit - marker.length), { stream: true }) + marker;
 }
 
-export async function logEditorTurn(db, subject, { started, status, error, upstreamError, input, reply, latencyMs }) {
+export async function logEditorTurn(db, subject, { started, status, error, upstreamError, input, reply, latencyMs, backend }) {
   const messages = input?.messages ?? [];
   const lastUser = messages.findLastIndex(message => message.role === "user");
   const toolResults = messages.slice(lastUser + 1).filter(message => message.role === "tool");
@@ -30,7 +35,8 @@ export async function logEditorTurn(db, subject, { started, status, error, upstr
   await insertEditLogEvent(db, `account:${subject}`, {
     id, surface: "video", kind: status === 200 ? "output" : "rejection", flowId: id, at: new Date(started).toISOString(),
     data: {
-      source: "video-editor-ai", model, status, error: error ?? null, latencyMs,
+      source: "video-editor-ai", provider: backend?.provider ?? null, model: backend?.model ?? null,
+      status, error: error ?? null, latencyMs,
       ...(upstreamError === undefined ? {} : { upstreamError: capLogField(upstreamError) }),
       prompt: capLogField(messages[lastUser]?.content ?? null),
       toolResults: capLogField(toolResults),
@@ -107,8 +113,63 @@ function toolArguments(args, schema) {
   return JSON.stringify(normalizeToolNumbers(args ?? {}, schema));
 }
 
-export async function completeEditorTurn(ai, input) {
-  const result = await ai.run(model, input);
+class NimRequestError extends Error {
+  constructor(status) {
+    super(status === undefined ? "NVIDIA NIM request timed out" : `NVIDIA NIM returned HTTP ${status}`);
+    this.retryable = status === undefined || status === 408 || status === 429 || (status >= 500 && status < 600);
+  }
+}
+
+export function editorAIBackends(env, { fetcher = fetch } = {}) {
+  const backends = env.NVIDIA_API_KEY ? nimModels.map(({ id, contextTokens }) => ({
+    provider: "nvidia-nim", model: id, contextTokens,
+    async run({ tools, ...input }) {
+      const signal = AbortSignal.timeout(30_000);
+      try {
+        const response = await fetcher(nimEndpoint, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${env.NVIDIA_API_KEY}`, "Content-Type": "application/json" },
+          redirect: "error", signal,
+          body: JSON.stringify({ ...input, model: id, ...(tools?.length ? {
+            tools: tools.map(fn => ({ type: "function", function: fn })),
+          } : {}) }),
+        });
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          throw new NimRequestError(response.status);
+        }
+        return await response.json();
+      } catch (error) {
+        if (error instanceof NimRequestError) throw error;
+        if (signal.aborted || error?.name === "TimeoutError") throw new NimRequestError();
+        throw new Error("NVIDIA NIM request failed");
+      }
+    },
+  })) : [];
+  if (env.AI) backends.push({
+    provider: "workers-ai", model: workersAIModel.id, contextTokens: workersAIModel.contextTokens,
+    run: input => env.AI.run(workersAIModel.id, input),
+  });
+  return backends;
+}
+
+export function editorAIRequestBudget(backends) {
+  return Math.min(editorAIRequestLimit, ...backends.map(backend => editorAIContextBudget(backend.contextTokens)));
+}
+
+export async function completeEditorTurn(backends, input, onAttempt = () => {}) {
+  for (const [index, backend] of backends.entries()) {
+    onAttempt(backend);
+    try { return normalizeEditorReply(await backend.run(input), input); }
+    catch (error) {
+      const retryable = error instanceof NimRequestError && error.retryable;
+      if (!retryable || index + 1 === backends.length) throw error;
+    }
+  }
+  throw new Error("No video editor AI backend available");
+}
+
+function normalizeEditorReply(result, input) {
   const choice = result?.choices?.[0];
   const content = choice?.message?.content ?? result?.response;
   const calls = choice?.message?.tool_calls ?? result?.tool_calls;

@@ -9,10 +9,9 @@ import { handleMcp } from "./mcp.js";
 import { exportPath, handleEditLog } from "./edit-log.js";
 import { handleVideo } from "./video-service.js";
 import { accountStorage, handleMediaStorage, storagePath, sweepMediaStorage } from "./media-storage.js";
-import { editorAIInput, completeEditorTurn, logEditorTurn } from "./video-editor-ai.js";
+import { editorAIBackends, editorAIInput, editorAIRequestBudget, completeEditorTurn, logEditorTurn } from "./video-editor-ai.js";
 import { collabPath, handleVideoCollab } from "./video-editor-collab.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
-import { editorAIRequestLimit } from "../web/video-editor-ai.js";
 
 export { VideoEditorRoom } from "./video-editor-collab.js";
 
@@ -213,11 +212,11 @@ export default {
 async function editorCompletion(request, env, ctx) {
   if (request.method !== "POST") return fail("Method not allowed", 405, { Allow: "POST" });
   const started = Date.now();
-  let user, input;
+  let user, input, backend;
   const finish = (body, status = 200, upstreamError) => {
     if (user && ctx) {
       const entry = {
-        started, status, input, latencyMs: Date.now() - started,
+        started, status, input, backend, latencyMs: Date.now() - started,
         ...(status === 200 ? { reply: body } : { error: body.error, upstreamError }),
       };
       ctx.waitUntil(Promise.resolve().then(() => logEditorTurn(env.DB, user.sub, entry)).catch(() => {
@@ -230,8 +229,10 @@ async function editorCompletion(request, env, ctx) {
   try {
     user = await authenticate(request);
     if (!user) return reject("Sign in required", 401);
-    if (!env.AI) return reject("Tab Audio AI is unavailable", 503);
-    const raw = await readBody(request, editorAIRequestLimit);
+    const backends = editorAIBackends(env);
+    backend = backends[0];
+    if (!backend) return reject("Tab Audio AI is unavailable", 503);
+    const raw = await readBody(request, editorAIRequestBudget(backends));
     if (!raw) return reject("Editor AI request exceeds the model input budget", 413);
     try { input = editorAIInput(JSON.parse(new TextDecoder().decode(raw))); } catch { /* Invalid JSON. */ }
     if (!input) return reject("Invalid editor AI request", 400);
@@ -242,10 +243,10 @@ async function editorCompletion(request, env, ctx) {
       const usage = describeUsage(await getAccount(env.DB, user.sub), now, billingEnabled(env));
       return finish({ ...usage, error: "Monthly Tab Audio AI allowance reached" }, 429);
     }
-    try { return finish(await completeEditorTurn(env.AI, input)); }
+    try { return finish(await completeEditorTurn(backends, input, attempted => { backend = attempted; })); }
     catch (error) {
       const upstreamError = typeof error?.message === "string" ? error.message : String(error);
-      if (/^4006:/.test(upstreamError)) {
+      if (backend.provider === "workers-ai" && /^4006:/.test(upstreamError)) {
         try { await refund(env.DB, charged, 1); }
         catch { console.warn("Video editor AI allowance refund failed"); }
         return finish({ error: "Tab Audio AI has reached its daily service limit. Try again after 00:00 UTC.", code: "daily_ai_capacity" },
