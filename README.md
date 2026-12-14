@@ -132,7 +132,7 @@ Use the MCP prompts below in clients that surface them, or paste the examples in
 
 The same `/mcp` endpoint and API key also drive the video editor. Open `/video/editor`, click **Connect Agent**, and copy the generated config. The MCP URL carries the room (`/mcp?room=r_…`), so edits land in that tab while you watch; each agent step is one undo entry, deletions wait for a confirmation in the tab, and every call is written to `edit_log`.
 
-The focused surface is seven tools: `get_project_state`, `list_media`, `edit_timeline` (split, trim, move, delete, volume, fade), `edit_text_or_slide`, `transcribe_clip` (one credit), `capture_frame` (JPEG for vision models) and `open_export`. With no tab open, read-only tools answer from the room's last snapshot, marked stale; edits return 409 until a tab reconnects.
+The focused surface is seven tools: `get_project_state`, `list_media`, `edit_timeline` (split, trim, move, delete, volume, fade), `edit_text_or_slide` (use `subtitleId` for existing captions and `kind: "caption"` to create one), `transcribe_clip` (one credit), `capture_frame` (JPEG for vision models) and `open_export`. Tools run in the room owner's editor tab, not in collaborators' tabs. When the owner's editor is offline, `get_project_state` and `list_media` can return the room's last snapshot, marked stale; tools that need a live tab return a room-level 409 until the owner reconnects.
 
 ### Deploy the MCP service
 

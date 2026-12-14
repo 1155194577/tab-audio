@@ -267,7 +267,7 @@
 +  },
 --- a/packages/core/src/actions/handlers/edit-snapshot.test.ts
 +++ b/packages/core/src/actions/handlers/edit-snapshot.test.ts
-@@ -48,1 +48,20 @@
+@@ -46,4 +46,23 @@
  describe("complete edit-snapshot restoration", () => {
 +  it("preserves the receiving project's media in an edit and its undo", async () => {
 +    const executor = new ActionExecutor();
@@ -288,6 +288,9 @@
 +    expect(target.name).toBe("Original");
 +    expect(target.mediaLibrary).toBe(localMedia);
 +  });
+   it("removes an undone compound instance so it cannot extend playback or survive save", async () => {
+     const executor = new ActionExecutor(),
+       target = project();
 --- a/apps/web/src/stores/chat-store.ts
 +++ b/apps/web/src/stores/chat-store.ts
 @@ -19,0 +20,2 @@
