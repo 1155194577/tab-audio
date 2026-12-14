@@ -547,3 +547,56 @@
          <ShadcnButton variant="ghost" className="workspace-collab" data-testid="collab-button" data-connection={collabConnection} aria-label={t("Collaborate")} title={t("Edit this project with other people")} onClick={openCollabDialog}>
            {collabConnection === "off" ? t("Collaborate") : collabConnection === "live" ? t("Live") : collabConnection === "offline" ? t("Offline") : t("Joining…")}
          </ShadcnButton>
+--- a/apps/web/src/hooks/useKeyboardShortcuts.ts
++++ b/apps/web/src/hooks/useKeyboardShortcuts.ts
+@@ -94,6 +94,7 @@
+   nudgeSelectedEditSide,
+ } from "../services/split-edit-commands";
+ import { translateNow } from "@openreel/i18n/translate";
++import { referSelectedTrackToAgent } from "../services/tab-audio-agent-ui";
+ 
+ /** Deleting at least this many media clips at once uses the batched store action. */
+ const BATCH_DELETE_MIN = 16;
+@@ -531,7 +532,7 @@
+       ["file.saveAs", () => runSave(true)],
+       ["collab.open", () => useCollabStore.getState().openDialog()],
+       ["file.save", () => runSave(false)],
+-      ["file.import", openMediaImport],
++      ["file.import", () => { if (!referSelectedTrackToAgent()) openMediaImport(); }],
+       ["file.export", () => { if (window.openreel?.platform === "desktop") window.dispatchEvent(new CustomEvent("openreel:menu:export")); else useUIStore.getState().openModal("export"); }],
+       ["tools.addText", () => {
+         // T opens the Trim Monitor when an edit point is selected (or closes it); otherwise it adds a title.
+--- a/apps/web/src/components/editor/chat/ChatPanel.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.tsx
+@@ -26,6 +26,7 @@
+ import { MobileAIResultCard } from "../mobile/MobileAIResultCard";
+ import { useChatStore, CONTINUE_NOTICE_PATTERN } from "../../../stores/chat-store";
+ import { useOnboardingDraft } from "../../onboarding/ai/draft-store";
++import { useAgentReference } from "../../../services/tab-audio-agent-ui";
+ import { useProjectStore } from "../../../stores/project-store";
+ import { useSettingsStore } from "../../../stores/settings-store";
+ import { ChatMessage } from "./ChatMessage";
+@@ -121,6 +122,12 @@
+     setDraft((current) => current || onboardingDraft);
+     useOnboardingDraft.getState().clear();
+   }, [onboardingDraft]);
++  const agentDraft = useAgentReference((s) => s.draft);
++  useEffect(() => {
++    if (!agentDraft) return;
++    setDraft(agentDraft);
++    useAgentReference.getState().clear();
++  }, [agentDraft]);
+   const [keptTurn, setKeptTurn] = useState<string | null>(null);
+   const messages = useChatStore((s) => s.messages);
+   const status = useChatStore((s) => s.status);
+--- a/apps/web/src/services/keyboard-shortcuts.ts
++++ b/apps/web/src/services/keyboard-shortcuts.ts
+@@ -968,7 +968,7 @@
+   {
+     id: "file.import",
+     name: "Import Media",
+-    description: "Import video, audio or images",
++    description: "Import media, or refer the selected track to the AI assistant",
+     category: "file",
+     defaultKey: "cmd+i",
+     currentKey: "cmd+i",

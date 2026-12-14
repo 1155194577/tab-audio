@@ -134,6 +134,8 @@ The same `/mcp` endpoint and API key also drive the video editor. Open `/video/e
 
 The focused surface is seven tools: `get_project_state`, `list_media`, `edit_timeline` (split, trim, move, delete, volume, fade), `edit_text_or_slide` (use the existing caption's `clipId` or `subtitleId` from project state, and `kind: "caption"` to create one), `transcribe_clip` (one credit), `capture_frame` (JPEG for vision models) and `open_export`. Tools run in the room owner's editor tab, not in collaborators' tabs. When the owner's editor is offline, `get_project_state` and `list_media` can return the room's last snapshot, marked stale; tools that need a live tab return a room-level 409 until the owner reconnects.
 
+In the editor, select a track (or a clip) and press Ctrl+I / ⌘I: the track reference is dropped into the AI composer so the assistant edits that track. With nothing selected, the same shortcut imports media.
+
 ### Deploy the MCP service
 
 Before the first deploy, provision the private R2 bucket `tab-audio-voice` and the queue `tab-audio-voice-jobs` in the Worker's account. Set an R2 lifecycle rule to expire the `voice/` prefix after seven days; the API also hides source records at seven days. Enable Workers AI and apply `npx --yes wrangler@4.173.1 d1 migrations apply DB --remote` before deploying. Use `wrangler dev --local` to test uploads and timed cuts without calling remote Workers AI. For a production smoke test, generate a key from the deployed app, then initialize `/mcp`, discover tools, upload an expendable test WAV, and verify the job and render.
