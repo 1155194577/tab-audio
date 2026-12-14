@@ -47,6 +47,11 @@ export function mediaSummary(project) {
 
 const positive = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
+// Ctrl+I on a selected track drops this into the AI composer.
+export function trackReference(track) {
+  return `Track "${track.name}" (id: ${track.id}): `;
+}
+
 // One focused tool call becomes one or more real OpenReel tool calls.
 export function timelineCalls(operation) {
   const { action, clipId } = operation ?? {};

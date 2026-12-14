@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { videoMcpTools, videoTools, isVideoTool, runVideoTool, videoToolInput } from "../worker/video-agent.js";
 import { collaboratorId } from "../worker/video-editor-collab.js";
-import { mediaSummary, projectSummary, textCalls, timelineCalls } from "./video-agent.js";
+import { mediaSummary, projectSummary, textCalls, timelineCalls, trackReference } from "./video-agent.js";
 
 test("the focused surface stays small and declares read-only tools", () => {
   assert.deepEqual(videoTools.map(tool => tool.name), [
@@ -74,6 +74,7 @@ test("project and media summaries keep stable IDs and stay compact", () => {
   assert.equal(state.text.items[0].clipId, "t1");
   const media = mediaSummary(project);
   assert.deepEqual(media.items, [{ mediaId: "m1", name: "intro.mp4", type: "video", duration: 5, width: 0, height: 0, available: true }]);
+  assert.equal(trackReference(project.timeline.tracks[0]), 'Track "Video" (id: v1): ');
 });
 
 test("caption track clips are discoverable and editable alongside subtitle entries", () => {
