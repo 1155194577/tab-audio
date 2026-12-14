@@ -59,7 +59,7 @@ test("aiGatewayEndpoint routes through Cloudflare AI Gateway only when ID, accou
   });
 });
 
-test("editorAIBackends routes NIM, xKiro, Vaaya, and Workers AI through AI Gateway with full fallback", async () => {
+test("editorAIBackends routes NIM, xKiro, SiliconFlow, Vaaya, and Workers AI through AI Gateway with full fallback", async () => {
   const input = editorAIInput({ messages: [{ role: "user", content: "Hello" }], tools: [] });
   const fetched = [];
   const workerCalls = [];
@@ -67,6 +67,7 @@ test("editorAIBackends routes NIM, xKiro, Vaaya, and Workers AI through AI Gatew
     ...gatewayEnv,
     NVIDIA_API_KEY: "fixture-nim-key",
     XKIRO_API_KEY: "fixture-xkiro-key",
+    SILICONFLOW_API_KEY: "fixture-sf-key",
     VAAYA_API_KEY: "fixture-vaaya-key",
     AI: { run: async (...args) => { workerCalls.push(args); return { response: "Workers AI via gateway" }; } },
   };
@@ -78,7 +79,7 @@ test("editorAIBackends routes NIM, xKiro, Vaaya, and Workers AI through AI Gatew
   });
   const reply = await completeEditorTurn(backends, input);
   assert.equal(reply.choices[0].message.content, "Workers AI via gateway");
-  assert.equal(fetched.length, 6);
+  assert.equal(fetched.length, 8);
   assert.equal(fetched[0].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-nvidia-nim/v1/chat/completions");
   assert.equal(fetched[0].headers["cf-aig-authorization"], "Bearer fixture-aig-token");
   assert.equal(fetched[0].headers["cf-aig-max-attempts"], "2");
@@ -90,9 +91,14 @@ test("editorAIBackends routes NIM, xKiro, Vaaya, and Workers AI through AI Gatew
     "cohere/command-a-plus", "subquadratic/subq-savant-1.4:free", "qwen/qwen3.8-max:free",
   ]);
   assert.deepEqual(backends.filter(b => b.provider === "xkiro").map(b => b.vision), [true, true, true]);
-  assert.equal(fetched[5].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-vaaya/api/llm/v1/chat/completions");
+  assert.equal(fetched[5].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-siliconflow/v1/chat/completions");
   assert.equal(fetched[5].headers["cf-aig-authorization"], "Bearer fixture-aig-token");
-  assert.equal(fetched[5].headers.Authorization, "Bearer fixture-vaaya-key");
+  assert.equal(fetched[5].headers.Authorization, "Bearer fixture-sf-key");
+  assert.deepEqual([fetched[5].model, fetched[6].model], ["Qwen/Qwen3-VL-8B-Thinking", "THUDM/GLM-4-9B-0414"]);
+  assert.deepEqual(backends.filter(b => b.provider === "siliconflow").map(b => b.vision), [true, false]);
+  assert.equal(fetched[7].url, "https://gateway.ai.cloudflare.com/v1/9174824ca8823e7be0176079b0ea4221/tab-audio/custom-vaaya/api/llm/v1/chat/completions");
+  assert.equal(fetched[7].headers["cf-aig-authorization"], "Bearer fixture-aig-token");
+  assert.equal(fetched[7].headers.Authorization, "Bearer fixture-vaaya-key");
   assert.deepEqual(workerCalls, [[
     "@cf/openai/gpt-oss-120b",
     input,
