@@ -209,7 +209,10 @@ async function dispatch(message, env, account, url) {
             image = frame;
             rest = { ...rest, result: stats };
           }
+          const operations = rest.result?.results;
+          const failed = Array.isArray(operations) && operations.some(operation => operation?.ok === false);
           return success(id, {
+            ...(failed ? { isError: true } : {}),
             content: [{ type: "text", text: JSON.stringify(rest) },
               ...(image ? [{ type: "image", data: String(image.dataUrl).replace(/^data:[^,]+,/, ""), mimeType: image.mimeType ?? "image/jpeg" }] : [])],
             structuredContent: rest,
