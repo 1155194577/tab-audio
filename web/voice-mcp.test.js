@@ -88,6 +88,35 @@ test("MCP sends a captured frame as JPEG content and keeps frame stats as struct
   sqlite.close();
 });
 
+test("MCP reports failed video edit operations without hiding the batch results", async () => {
+  const { env, sqlite } = fixture();
+  sqlite.exec(readFileSync(new URL("../migrations/0004_edit_log.sql", import.meta.url), "utf8"));
+  sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, ?)").run("editor", new Date().toISOString(), 0);
+  const { key } = await manageKey(env.DB, "editor", "POST");
+  const send = client(env, key, "r_" + "a".repeat(32));
+  const operations = [
+    { action: "volume", clipId: "c1", volume: 0.5 },
+    { action: "delete", clipId: "c2" },
+  ];
+  for (const deletionAllowed of [false, true]) {
+    const body = { result: { results: [
+      { name: "set_clip_volume", ok: true },
+      { name: "remove_clip", ok: deletionAllowed, ...(deletionAllowed ? {} : { error: "The user did not allow this delete." }) },
+    ] } };
+    env.VIDEO_COLLAB_ROOMS = { getByName: () => ({ fetch: async request => {
+      const { tool, calls } = await request.json();
+      assert.equal(tool, "run_tools");
+      assert.deepEqual(calls.map(call => call.name), ["set_clip_volume", "remove_clip"]);
+      return Response.json(body);
+    } }) };
+    const edit = await result(await send("tools/call", { name: "edit_timeline", arguments: { operations } }));
+    assert.equal(edit.isError, deletionAllowed ? undefined : true);
+    assert.deepEqual(edit.structuredContent, body);
+    assert.deepEqual(edit.content, [{ type: "text", text: JSON.stringify(body) }]);
+  }
+  sqlite.close();
+});
+
 test("MCP batch queues, isolates sources, aligns words, proposes and renders cuts, and charges the shared plan", async () => {
   const { env, sqlite, jobs } = fixture();
   const create = sqlite.prepare("INSERT INTO accounts (subject, created_at, used) VALUES (?, ?, ?)");
