@@ -426,13 +426,14 @@
 +  });
 --- a/apps/web/src/services/collab/collab-session.ts
 +++ b/apps/web/src/services/collab/collab-session.ts
-@@ -154,7 +155,14 @@
+@@ -154,7 +155,15 @@
      };
      socket.onmessage = (event) => {
        try {
 -        void this.engine.handleMessage(JSON.parse(String(event.data)) as ServerMessage);
 +        const msg = JSON.parse(String(event.data));
 +        if (msg?.type === "agent-request") {
++          if (this.socket !== socket || !isTabAudioCollabServer(this.invite.server)) return;
 +          void handleAgentRequest(msg, (data) => {
 +            if (socket.readyState === WebSocket.OPEN) socket.send(data);
 +          });
