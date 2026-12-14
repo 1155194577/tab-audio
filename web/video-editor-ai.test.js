@@ -194,6 +194,16 @@ test("hosted AI advertises and executes only supported timeline tools", () => {
   assert.throws(() => assertTabAudioTool(unsupported.function.name), /unsupported timeline tool/);
 });
 
+test("hosted AI exposes clip naming and native caption editing tools", () => {
+  const tools = ["rename_clip", "list_subtitles", "add_subtitle", "update_subtitle",
+    "remove_subtitle", "merge_subtitles", "import_subtitles", "cut_words", "transcribe_clip"]
+    .map(name => ({ type: "function", function: { name, description: name, parameters: { type: "object" } } }));
+  assert.deepEqual(tabAudioTools(tools), tools);
+  for (const { function: { name } } of tools) assert.doesNotThrow(() => assertTabAudioTool(name));
+  const input = editorAIInput({ tools, messages: [{ role: "user", content: "Edit these captions." }] });
+  assert.deepEqual(input.tools, tools.map(tool => tool.function));
+});
+
 test("hosted AI compacts large and older tool replies while preserving the newest replies and tool IDs", () => {
   const latest = { role: "user", content: "Move the first caption." };
   const longResult = JSON.stringify({ ok: true, data: [{ id: "first-clip", text: "字幕".repeat(6000) }] });
