@@ -1,7 +1,7 @@
 import authgear, { SessionState } from "@authgear/web";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientID, issuer } from "../worker/auth.js";
-import { editorSignInReturn, resolveAccount } from "./account-session.js";
+import { checkoutReturnKey, editorSignInReturn, resolveAccount } from "./account-session.js";
 
 const redirectURI = window.location.origin;
 const logoutURI = `${redirectURI}/`;
@@ -189,9 +189,14 @@ export function useAccount(confirmNavigation, enabled = true) {
     setBusy(true);
     setError(null);
     try {
-      const returnTo = editorSignInReturn(window.location.href, redirectURI) ? "?returnTo=video-editor" : "";
+      const editorReturn = editorSignInReturn(window.location.href, redirectURI);
+      const returnTo = editorReturn ? "?returnTo=video-editor" : "";
       const result = await api(`/api/billing/${action}${returnTo}`, "POST");
       if (result.ok || (action === "checkout" && result.status === 409 && result.body.url)) {
+        if (action === "checkout" && result.ok) {
+          if (editorReturn) sessionStorage.setItem(checkoutReturnKey, editorReturn);
+          else sessionStorage.removeItem(checkoutReturnKey);
+        }
         window.location.assign(result.body.url);
       }
       else setError(result.status === 503 ? "Billing is unavailable right now." : result.body.error);
