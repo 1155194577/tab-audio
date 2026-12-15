@@ -234,7 +234,7 @@
            <PreviewFrameStatus busy={previewFramePending} failed={previewFrameFailed} reason={previewFailureReason} onRetry={() => requestPausedFrame(useTimelineStore.getState().playheadPosition)} />
  
 -          {showCompositionGrid && !cropMode ? (
-+          {!minimal && <>{showCompositionGrid && !cropMode ? (
++          <div style={{ display: minimal ? "none" : "contents" }}>{showCompositionGrid && !cropMode ? (
              <div
                aria-label={t("Composition grid")}
                className="pointer-events-none absolute inset-0 z-20"
@@ -243,7 +243,7 @@
                  </div>
                );
 -            })}
-+            })}</>}
++            })}</div>
          </div>
          {exportState.isExporting && <ExportProgressOverlay progress={exportState.progress} phase={exportState.phase} width={videoAreaSize.width} height={videoAreaSize.height} />}
        </div>
