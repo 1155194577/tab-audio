@@ -514,6 +514,10 @@ test("the editor shell proxies signed-in users to their own server sandbox with 
   await call("files?path=media%2Fa.mp4", { method: "PUT", body: "abc", headers: { "Content-Length": "3" } }, "b");
   assert.equal(sandbox[1].url, "https://sandbox.test/v1/files?path=media%2Fa.mp4");
   assert.notEqual(sandbox[1].headers["X-Shell-User"], sandbox[0].headers["X-Shell-User"]);
+  assert.equal((await call("files?path=out%2Fempty.txt", { method: "PUT", headers: { "Content-Length": "0" } })).status, 200);
+  assert.equal(sandbox[2].url, "https://sandbox.test/v1/files?path=out%2Fempty.txt");
+  assert.equal(sandbox[2].headers["Content-Length"], "0");
+  assert.equal((await call("files", { method: "PUT" })).status, 411);
   assert.equal((await call("files", { method: "DELETE" })).status, 405);
   assert.equal((await call("files", { method: "PUT", headers: { "Content-Length": String(101 * 1024 * 1024) } })).status, 413);
 

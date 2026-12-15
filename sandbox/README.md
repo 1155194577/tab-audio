@@ -1,6 +1,6 @@
 # Editor shell sandbox server
 
-`run_shell`, `copy_media_to_shell` and `import_shell_file` in /video/editor run here first, through the Worker's
+`run_shell`, `write_shell_file`, `copy_media_to_shell` and `import_shell_file` in /video/editor run here first, through the Worker's
 `/api/video-editor-shell/*` routes; the browser WebContainer takes over when this server is unavailable.
 
 Each signed-in user gets a Docker container (`tabshell-<hash of Authgear sub>`) from `tab-audio-shell`

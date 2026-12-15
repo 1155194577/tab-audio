@@ -38,6 +38,8 @@ const agentGuide = runtime => `# Tab Audio shell workspace
 
 ${runtimes[runtime].about}
 
+- Use \`write_shell_file\` with a workspace-relative path and the complete file content to create or overwrite text files. Do not use shell heredocs or echo redirects for this.
+
 ## Open Slide
 
 - Run \`npm install\` once, then read \`node_modules/@open-slide/core/skills/slide-authoring/SKILL.md\` before writing slides.
@@ -345,18 +347,36 @@ async function runBrowserShell({ command, timeoutSeconds, background, cwd }, { s
 export async function copyIntoShell(blob, path, { boot = bootShell, server } = {}) {
   if (blob.size > shellFileLimit) throw new Error("The shell copies files up to 100 MB.");
   const target = shellPath(path);
-  return withServer(server, `files?path=${encodeURIComponent(target)}`, {
-    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: blob,
-  }, async () => ({ ...await copyIntoBrowserShell(blob, target, boot), sandbox: "browser" }))
-    .then(result => ({ path: target, bytes: blob.size, sandbox: result.sandbox ?? "server" }));
+  return putShellFile(blob, target, { boot, server });
 }
 
-async function copyIntoBrowserShell(blob, target, boot) {
-  const state = await boot();
-  const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
-  if (parent) await state.container.fs.mkdir(parent, { recursive: true });
-  await state.container.fs.writeFile(target, new Uint8Array(await blob.arrayBuffer()));
-  return { path: target, bytes: blob.size };
+export async function writeShellFile({ path, content }, { signal, boot = bootShell, server } = {}) {
+  signal?.throwIfAborted();
+  const target = shellPath(path);
+  if (target === ".") throw new Error("Give a file path inside the shell workspace.");
+  if (typeof content !== "string") throw new Error("Give the file content as text.");
+  const blob = new Blob([content]);
+  if (blob.size > shellFileLimit) throw new Error("The shell writes files up to 100 MB.");
+  const data = await putShellFile(blob, target, { signal, boot, server, persist: true });
+  return { ok: true, summary: `Wrote ${target}`, data };
+}
+
+async function putShellFile(blob, target, { signal, boot, server, persist }) {
+  return withServer(server, `files?path=${encodeURIComponent(target)}`, {
+    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: blob, signal,
+  }, async () => {
+    signal?.throwIfAborted();
+    const state = await boot();
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    signal?.throwIfAborted();
+    const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
+    if (parent) await state.container.fs.mkdir(parent, { recursive: true });
+    signal?.throwIfAborted();
+    await state.container.fs.writeFile(target, bytes);
+    if (persist) await saveSnapshot(state);
+    return { sandbox: "browser" };
+  })
+    .then(result => ({ path: target, bytes: blob.size, sandbox: result.sandbox ?? "server" }));
 }
 
 export async function readShellFile(path, name, { boot = bootShell, server } = {}) {

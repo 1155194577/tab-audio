@@ -26,8 +26,9 @@ export async function handleEditorShell(request, env, url) {
   if (env.SHELL_LIMIT && !(await env.SHELL_LIMIT.limit({ key: user.sub })).success) {
     return json({ error: "Too many shell requests. Wait a minute and try again." }, 429);
   }
-  const length = Number(request.headers.get("Content-Length") ?? 0);
-  if (request.method === "PUT" && !(length > 0)) return json({ error: "Include the file size." }, 411);
+  const contentLength = request.headers.get("Content-Length");
+  const length = Number(contentLength ?? 0);
+  if (request.method === "PUT" && (contentLength === null || !/^\d+$/.test(contentLength))) return json({ error: "Include the file size." }, 411);
   if (length > fileLimit) return json({ error: "The shell copies files up to 100 MB." }, 413);
   const headers = {
     Authorization: `Bearer ${env.SHELL_SANDBOX_TOKEN}`,
@@ -37,7 +38,7 @@ export async function handleEditorShell(request, env, url) {
   let upstream;
   try {
     upstream = await fetch(new URL(upstreamPath + url.search, env.SHELL_SANDBOX_URL), {
-      method: request.method, headers, body: request.method === "GET" ? undefined : request.body,
+      method: request.method, headers, body: request.method === "GET" || (request.method === "PUT" && length === 0) ? undefined : request.body,
     });
   } catch {
     return unavailable("The server shell is unreachable.");

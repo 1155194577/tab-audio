@@ -252,8 +252,8 @@ class Handler(BaseHTTPRequestHandler):
         except (Unavailable, subprocess.CalledProcessError):
             return self.reply(503, {"error": "The server shell could not start.", "unavailable": True})
         proc = subprocess.Popen(["docker", "exec", "-i", "-w", HOME, name(user), "sh", "-c",
-                                 'mkdir -p "$(dirname "$1")" && t=$(mktemp "$1.XXXXXX.part") && { cat > "$t" && mv -f "$t" "$1" || { rm -f "$t"; exit 1; }; }',
-                                 "sh", path],
+                                 'mkdir -p "$(dirname "$1")" && t=$(mktemp "$1.XXXXXX.part") && { cat > "$t" && mv -fT "$t" "$1" || { rm -f "$t"; exit 1; }; }',
+                                 "sh", f"./{path}"],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         left = size
         try:
