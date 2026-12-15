@@ -40,6 +40,8 @@ const overlays = [
   ["scripts/openreel-tab-audio-account.css", "apps/web/src/components/editor/tab-audio-account.css"],
   ["scripts/openreel-chrome.tsx", "apps/web/src/services/tab-audio-chrome.tsx"],
   ["scripts/openreel-chat-pip.ts", "apps/web/src/services/tab-audio-chat-pip.ts"],
+  ["scripts/openreel-minimal-media.tsx", "apps/web/src/services/tab-audio-minimal-media.tsx"],
+  ["scripts/openreel-minimal.css", "apps/web/src/components/editor/tab-audio-minimal.css"],
 ];
 const accountBridge = "web/account.js";
 const accountPanelBridge = "web/openreel-account.jsx";
@@ -49,13 +51,13 @@ const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patc
   "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
   "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch",
   "openreel-tab-audio-comfy.patch", "openreel-tab-audio-timeline-drop.patch",
-  "openreel-tab-audio-text-ux.patch", "openreel-zh-copy.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-text-ux.patch", "openreel-zh-copy.patch", "openreel-minimal.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
     "web/account-session.js", "web/qa-session.js", "web/react-bits/ShinyText.jsx",
     "worker/auth.js", ticketBridge, "web/tickets.jsx", shellBridge,
-    "web/theme.js", "web/comfy-graph.js", "web/openreel-comfy.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
+    "web/theme.js", "web/comfy-graph.js", "web/openreel-comfy.jsx", "web/openreel-minimal.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
 const key = digest.digest("hex");
@@ -88,6 +90,7 @@ for (const [from, to] of overlays) copyFileSync(join(root, from), join(source, t
 run(join(root, "node_modules/.bin/esbuild"), [
   `tab-audio-account=${accountBridge}`, `tab-audio-account-panel=${accountPanelBridge}`,
   "tab-audio-comfy-ui=web/openreel-comfy.jsx",
+  "tab-audio-minimal-ui=web/openreel-minimal.jsx",
   "--bundle", "--splitting", "--format=esm", "--jsx=automatic", "--external:react", "--external:react-dom",
   `--outdir=${join(source, "apps/web/src/services")}`], root);
 run(join(root, "node_modules/.bin/esbuild"), [ticketBridge, "--bundle", "--format=esm", "--jsx=automatic",
