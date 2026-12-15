@@ -16,7 +16,7 @@ import {
   connectComfyNodes, deleteComfyNode, disconnectComfyInput, extractComfyEdges,
   getNodeCategory, getNodeInputPorts, getNodeLayout, getNodeOutputs, getNodeParams,
   getPortColor, HEADER_HEIGHT, isComfyLink, NODE_WIDTH, PARAM_ROW_HEIGHT, PORT_ROW_HEIGHT,
-  updateComfyInput,
+  updateComfyInput, wouldCreateComfyCycle,
 } from "./comfy-graph.js";
 import { comfyExamples, comfyOutput, parseComfyWorkflow, runComfyWorkflow } from "./video-editor-comfy.js";
 import { editorTheme, linearity } from "./theme.js";
@@ -803,11 +803,14 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
                               commitGraph(connectComfyNodes(graph, fromId, fromSlot, selectedId, port.key));
                             }}>
                             <MenuItem value=""><em>Unconnected — drag a wire</em></MenuItem>
-                            {availableOutputs.map(opt => (
-                              <MenuItem key={`${opt.id}:${opt.slot}`} value={`${opt.id}:${opt.slot}`}>
-                                {opt.label}
-                              </MenuItem>
-                            ))}
+                            {availableOutputs
+                              .filter(opt => `${opt.id}:${opt.slot}` === linkedValue
+                                || !wouldCreateComfyCycle(graph, opt.id, selectedId, port.key))
+                              .map(opt => (
+                                <MenuItem key={`${opt.id}:${opt.slot}`} value={`${opt.id}:${opt.slot}`}>
+                                  {opt.label}
+                                </MenuItem>
+                              ))}
                           </TextField>
                         </Stack>;
                       })}

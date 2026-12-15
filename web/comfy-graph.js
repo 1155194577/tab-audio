@@ -364,10 +364,39 @@ export function bezierWirePath(x1, y1, x2, y2) {
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
+export function wouldCreateComfyCycle(graph, fromId, toId, replacingInputKey = null) {
+  if (!graph || !Object.hasOwn(graph, fromId) || !Object.hasOwn(graph, toId)) return false;
+  if (fromId === toId) return true;
+  const outgoing = new Map();
+  for (const [id, node] of Object.entries(graph)) {
+    for (const [key, value] of Object.entries(node.inputs)) {
+      if (id === toId && key === replacingInputKey) continue;
+      if (!isComfyLink(value) || !Object.hasOwn(graph, value[0])) continue;
+      const src = value[0];
+      if (!outgoing.has(src)) outgoing.set(src, []);
+      outgoing.get(src).push(id);
+    }
+  }
+  const visited = new Set([toId]);
+  const stack = [toId];
+  while (stack.length) {
+    const cur = stack.pop();
+    for (const next of outgoing.get(cur) ?? []) {
+      if (next === fromId) return true;
+      if (!visited.has(next)) {
+        visited.add(next);
+        stack.push(next);
+      }
+    }
+  }
+  return false;
+}
+
 export function connectComfyNodes(graph, fromId, fromSlot, toId, inputKey) {
   if (!graph || !Object.hasOwn(graph, fromId) || !Object.hasOwn(graph, toId)) return graph;
   if (fromId === toId || MODEL_INPUTS.has(inputKey)) return graph;
   if (!Number.isInteger(fromSlot) || fromSlot < 0 || fromSlot > 20) return graph;
+  if (wouldCreateComfyCycle(graph, fromId, toId, inputKey)) return graph;
   const target = graph[toId];
   return {
     ...graph,

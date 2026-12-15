@@ -168,8 +168,13 @@ test("graph mutations connect, disconnect, add, update, and delete nodes while k
     temporal_size: 64,
     temporal_overlap: 8,
   });
+  // Rejects multi-hop cycles (e.g. downstream VAEDecode -> WanImageToVideo.start_image).
+  const videoBase = structuredClone(comfyExamples.video);
+  assert.equal(connectComfyNodes(videoBase, "9", 0, "6", "start_image"), videoBase);
   // Unlinking WanImageToVideo's optional start_image keeps its IMAGE socket available.
-  const wanWithImage = connectComfyNodes(structuredClone(comfyExamples.video), "9", 0, "6", "start_image");
+  const withUpstreamDecoder = addComfyNode(videoBase, "VAEDecode");
+  const wanWithImage = connectComfyNodes(withUpstreamDecoder.graph, withUpstreamDecoder.id, 0, "6", "start_image");
+  assert.deepEqual(wanWithImage["6"].inputs.start_image, [withUpstreamDecoder.id, 0]);
   const wanUnlinked = disconnectComfyInput(wanWithImage, "6", "start_image");
   const startPort = getNodeInputPorts(wanUnlinked["6"]).find(p => p.key === "start_image");
   assert.deepEqual(startPort, { key: "start_image", type: "IMAGE", link: null });
