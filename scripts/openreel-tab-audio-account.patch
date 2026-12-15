@@ -31,7 +31,7 @@
 -    <header className={`${phone ? "mobile-editor-header" : "workspace-topbar flex items-center border-b border-border"} shrink-0 z-30 relative ${isDesktop ? `workspace-native-${nativePlatform}` : ""}`} style={isDesktop ? { WebkitAppRegion: "drag" } as React.CSSProperties : undefined}>
 +  const accountControl = showAccount ? (
 +    <Suspense fallback={null}>
-+      <VideoEditorAccount dark={phone || dark} hasUnsavedChanges={() =>
++      <VideoEditorAccount dark={phone || dark} t={t} hasUnsavedChanges={() =>
 +        autoSaveManager.hasUnsavedChanges(useProjectStore.getState().getFullProject())} />
 +    </Suspense>
 +  ) : null;

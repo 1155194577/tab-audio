@@ -5,7 +5,7 @@ import { TicketDialog } from "./tickets.jsx";
 
 let root;
 
-export function openTicketDialog() {
+export function openTicketDialog(t) {
   if (root) return;
   const mount = document.body.appendChild(document.createElement("div"));
   root = createRoot(mount);
@@ -15,5 +15,5 @@ export function openTicketDialog() {
     mount.remove();
   };
   const mode = document.documentElement.classList.contains("dark") ? "dark" : "light";
-  root.render(<ThemeProvider theme={editorTheme(mode)}><TicketDialog page="/video/editor" onClose={close} /></ThemeProvider>);
+  root.render(<ThemeProvider theme={editorTheme(mode)}><TicketDialog page="/video/editor" onClose={close} t={t} /></ThemeProvider>);
 }
