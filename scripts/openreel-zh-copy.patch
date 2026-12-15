@@ -1,0 +1,139 @@
+--- a/packages/i18n/src/translate.ts
++++ b/packages/i18n/src/translate.ts
+@@ -1,2 +1,3 @@
+ import { languageStore, type Locale } from "./index";
+ import { zhCNCore } from "./zh-CN-core";
++import tabAudioZhCN from "./tab-audio-zh-CN.json";
+@@ -4,2 +5,3 @@
+ type Dictionary = Record<string, string>;
++const zhOverrides: Dictionary = tabAudioZhCN;
+ const PLACEHOLDER = /\{(\w+)\}/g;
+@@ -48,8 +50,9 @@
+   vars?: Record<string, string | number>,
+ ): string {
+   const dictionary = cached.get(locale) ?? (locale === "zh-CN" ? zhCNCore : undefined);
+-  const template = dictionary && Object.prototype.hasOwnProperty.call(dictionary, source)
+-    ? dictionary[source] : source;
++  const template = locale === "zh-CN" && Object.hasOwn(zhOverrides, source)
++    ? zhOverrides[source]
++    : dictionary && Object.hasOwn(dictionary, source) ? dictionary[source] : source;
+   if (!vars) return template;
+   return template.replace(PLACEHOLDER, (match: string, key: string) =>
+     Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match,
+--- a/apps/web/src/components/editor/timeline/TrackHeader.tsx
++++ b/apps/web/src/components/editor/timeline/TrackHeader.tsx
+@@ -50,6 +50,15 @@
+   audioDivider = false,
+ }) {
+   const t = useT();
++  let trackLabel = track.name;
++  if ((track.type === "audio" && (track.name === "Dialogue" || track.name === "Music")) ||
++      (track.type === "video" && track.name === "B-roll") ||
++      (track.type === "text" && track.name === "Titles")) {
++    trackLabel = t(track.name);
++  } else if (track.type === "video" && track.name === "Main") {
++    const translated = t("Main video track");
++    if (translated !== "Main video track") trackLabel = translated;
++  }
+   const compact = useCompactEditor();
+   const {
+     lockTrack,
+@@ -199,9 +208,9 @@
+     const Separator = kind === "context" ? ContextMenuSeparator : DropdownMenuSeparator;
+     return <>
+       {kind === "context" && isAudio && <>
+-        <ContextMenuCheckboxItem checked={track.muted} onCheckedChange={checked => void muteTrack(track.id, checked === true)}>{t("Mute {name}", { name: track.name })}</ContextMenuCheckboxItem>
+-        <ContextMenuCheckboxItem checked={track.solo} onCheckedChange={checked => void soloTrack(track.id, checked === true)}>{t("Solo {name}", { name: track.name })}</ContextMenuCheckboxItem>
+-        <ContextMenuCheckboxItem checked={track.soloSafe === true} onCheckedChange={checked => void setTrackSoloSafe(track.id, checked === true)}>{t("Solo Safe {name}", { name: track.name })}</ContextMenuCheckboxItem>
++        <ContextMenuCheckboxItem checked={track.muted} onCheckedChange={checked => void muteTrack(track.id, checked === true)}>{t("Mute {name}", { name: trackLabel })}</ContextMenuCheckboxItem>
++        <ContextMenuCheckboxItem checked={track.solo} onCheckedChange={checked => void soloTrack(track.id, checked === true)}>{t("Solo {name}", { name: trackLabel })}</ContextMenuCheckboxItem>
++        <ContextMenuCheckboxItem checked={track.soloSafe === true} onCheckedChange={checked => void setTrackSoloSafe(track.id, checked === true)}>{t("Solo Safe {name}", { name: trackLabel })}</ContextMenuCheckboxItem>
+         <Separator />
+       </>}
+       <Item onSelect={startRename}><Pencil size={14} aria-hidden />{t("Rename Track")}</Item>
+@@ -233,7 +242,7 @@
+       <div
+         data-timeline-track-header
+         role="group"
+-        aria-label={t("{value} track", { value: track.name || trackInfo.label })}
++        aria-label={t("{value} track", { value: trackLabel || t(trackInfo.label) })}
+         tabIndex={isRenaming ? -1 : 0}
+         data-header-audio={track.type === "audio" ? "true" : undefined}
+         data-audio-divider={audioDivider ? "true" : undefined}
+@@ -255,7 +264,7 @@
+               type="button"
+               className="workspace-track-badge"
+               data-track-targeted={isTargeted ? "true" : undefined}
+-              aria-label={t("Track target {value}", { value: track.name || trackInfo.label })}
++              aria-label={t("Track target {value}", { value: trackLabel || t(trackInfo.label) })}
+               aria-pressed={isTargeted}
+               title={isTargeted ? t("Track targeted: Extract, Lift, Add Edit and Paste act on it. Click to untarget (Shift+T)") : t("Target this track for Extract, Lift, Add Edit and Paste (Shift+T)")}
+               onClick={(e) => {
+@@ -295,5 +304,5 @@
+                 onDoubleClick={startRename}
+               >
+-                {track.name || trackInfo.label}
++                {trackLabel || t(trackInfo.label)}
+               </button>
+             )}
+@@ -304,5 +313,5 @@
+           {compact && <DropdownMenu>
+-            <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t("Options for {value}", { value: track.name || trackInfo.label })}><MoreHorizontal size={18} aria-hidden /></Button></DropdownMenuTrigger>
++            <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t("Options for {value}", { value: trackLabel || t(trackInfo.label) })}><MoreHorizontal size={18} aria-hidden /></Button></DropdownMenuTrigger>
+             <DropdownMenuContent side="right" align="start" className="w-[220px] [&_[role=menuitem]]:gap-2 [&_[role=menuitem]]:text-xs" onCloseAutoFocus={event => { if (renameSession.current) event.preventDefault(); }}>
+               {targetKind && <DropdownMenuItem onSelect={toggleTarget}>{t(isTarget ? "Clear source patch" : "Patch source to this track")}</DropdownMenuItem>}
+               {targetKind && <DropdownMenuItem onSelect={() => toggleTrackTargeted(track.id)}>{t(isTargeted ? "Untarget track" : "Target track")}</DropdownMenuItem>}
+@@ -332,7 +341,7 @@
+                     type="button"
+                     data-track-target={patchedChannel >= 0 ? "true" : undefined}
+                     data-source-patch-channel={patchedChannel >= 0 ? patchedChannel : undefined}
+-                    aria-label={t("Source patch {name}", { name: track.name })}
++                    aria-label={t("Source patch {name}", { name: trackLabel })}
+                     title={patchedChannel >= 0 ? t("Source {value} is patched to this track", { value: String(patchLabel(patchedChannel)) }) : t("Patch a source audio channel (A1..An) to this track")}
+                     className={`flex h-[18px] min-w-[18px] items-center justify-center rounded px-1 py-0 text-[9px] leading-[1.4] font-black transition-colors ${
+                       patchedChannel >= 0 ? "bg-accent text-accent-fg" : "text-fg-muted hover:bg-hover hover:text-fg-2"
+@@ -343,7 +352,7 @@
+                   </Button>
+                 </DropdownMenuTrigger>
+                 <DropdownMenuContent align="start" className="w-[200px] [&_[role=menuitem]]:text-xs" onClick={(e) => e.stopPropagation()}>
+-                  <DropdownMenuLabel>{t("Patch source audio to {name}", { name: track.name })}</DropdownMenuLabel>
++                  <DropdownMenuLabel>{t("Patch source audio to {name}", { name: trackLabel })}</DropdownMenuLabel>
+                   {Array.from({ length: channelCount }, (_, channel) => (
+                     <DropdownMenuItem key={channel} data-testid={`track-patch-channel-${channel}`} disabled={track.locked || disabledChannels.includes(channel)} onSelect={() => setChannelPatch(channel, channel === patchedChannel ? null : track.id)}>
+                       {t(patchedChannel === channel ? "Unpatch" : "Patch")} {patchLabel(channel)}{disabledChannels.includes(channel) ? t(" (off)") : ""}
+@@ -362,7 +371,7 @@
+               <Button variant="ghost" size="sm"
+                 type="button"
+                 data-track-target={isTarget ? "true" : undefined}
+-                aria-label={isTarget ? t("Untarget {name}", { name: String(track.name) }) : t("Target {name}", { name: String(track.name) })}
++                aria-label={isTarget ? t("Untarget {name}", { name: String(trackLabel) }) : t("Target {name}", { name: String(trackLabel) })}
+                 aria-pressed={isTarget}
+                 title={targetKind === "audio"
+                   ? (isTarget ? t("Source monitor audio goes to this track. Click to clear.") : t("Patch source audio to this track"))
+@@ -395,7 +404,7 @@
+               <>
+                 <Button variant="ghost" size="sm"
+                   type="button"
+-                  aria-label={track.muted ? t("Unmute {name}", { name: String(track.name) }) : t("Mute {name}", { name: String(track.name) })}
++                  aria-label={track.muted ? t("Unmute {name}", { name: String(trackLabel) }) : t("Mute {name}", { name: String(trackLabel) })}
+                   aria-pressed={track.muted}
+                   title={track.muted ? t("Unmute track") : t("Mute track")}
+                   className={`h-auto w-auto p-0 text-xs font-normal leading-[1.4] transition-colors ${
+@@ -410,7 +419,7 @@
+                 </Button>
+                 <Button variant="ghost" size="sm"
+                   type="button"
+-                  aria-label={track.solo ? t("Clear solo {name}", { name: String(track.name) }) : t("Solo {name}", { name: String(track.name) })}
++                  aria-label={track.solo ? t("Clear solo {name}", { name: String(trackLabel) }) : t("Solo {name}", { name: String(trackLabel) })}
+                   aria-pressed={track.solo}
+                   title={track.solo ? t("Clear solo") : t("Solo track")}
+                   className={`flex h-[18px] min-w-[18px] items-center justify-center rounded px-1 py-0 text-[9px] leading-[1.4] font-black transition-colors ${
+@@ -430,7 +439,7 @@
+             <Button variant="ghost" size="sm"
+               type="button"
+               data-sync-lock={syncLocked ? "on" : "off"}
+-              aria-label={t("Sync lock {name}", { name: track.name })}
++              aria-label={t("Sync lock {name}", { name: trackLabel })}
+               aria-pressed={syncLocked}
+               title={syncLocked ? t("Sync Lock on: ripple edits keep this track in sync. Click to turn off (Shift+Y)") : t("Sync Lock off: ripple edits leave this track in place. Click to turn on (Shift+Y)")}
+               className={`h-auto w-auto p-0 text-xs font-normal leading-[1.4] transition-colors ${

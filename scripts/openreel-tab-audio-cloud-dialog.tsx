@@ -79,7 +79,7 @@ export function TabAudioCloudDialog({ open, onOpenChange }: { open: boolean; onO
             <section className="space-y-1" aria-label={t("Cloud storage")}>
               <div className="flex justify-between text-xs">
                 <span>{t("{used} of {limit} used", { used: formatBytes(storage.used), limit: formatBytes(storage.limit) })}</span>
-                <span>{storage.plan}</span>
+                <span>{t(storage.plan)}</span>
               </div>
               <div className="h-1.5 w-full rounded bg-bg-3" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={storage.percent}>
                 <div className="h-1.5 rounded bg-primary" style={{ width: `${storage.percent}%` }} />
@@ -91,7 +91,7 @@ export function TabAudioCloudDialog({ open, onOpenChange }: { open: boolean; onO
             </section>
           )}
           {signedOut && <p className="text-xs" role="alert">
-            {error} <a className="underline" href="/app" target="_blank" rel="noopener noreferrer">{t("Open Tab Audio")}</a>
+            {t(error)} <a className="underline" href="/app" target="_blank" rel="noopener noreferrer">{t("Open Tab Audio")}</a>
           </p>}
           {!signedOut && <>
             <Button type="button" disabled={!!busy} onClick={() => void run("sync", async signal => {
@@ -117,7 +117,7 @@ export function TabAudioCloudDialog({ open, onOpenChange }: { open: boolean; onO
               {t("{done} of {total} files", { done: progress.done, total: progress.total })}{progress.name ? ` · ${progress.name}` : ""}
             </p>}
             {message && <p className="text-xs" aria-live="polite">{message}</p>}
-            {error && <p className="text-xs text-fg-2" role="alert">{error}</p>}
+            {error && <p className="text-xs text-fg-2" role="alert">{t(error)}</p>}
             <section className="space-y-2" aria-label={t("Synced projects")}>
               <h3 className="text-xs font-medium">{t("Synced projects")}</h3>
               {projects.length === 0 && <p className="text-xs text-fg-2">{t("No synced projects yet.")}</p>}

@@ -55,7 +55,7 @@ function syncPositions(previous, graph) {
   return next;
 }
 
-export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
+export function ComfyDialog({ open, onClose, connect, captureTimeline, t }) {
   const [kind, setKind] = useState("image");
   const [source, setSource] = useState(() => pretty(comfyExamples.image));
   const [view, setView] = useState("graph");
@@ -479,9 +479,9 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
       onKeyDown={event => event.stopPropagation()}>
       <DialogTitle id="comfy-title" sx={{ pb: 1 }}>
         <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
-          <Typography variant="h4" component="span">ComfyUI workflows</Typography>
+          <Typography variant="h4" component="span">{t("ComfyUI workflows")}</Typography>
           <Typography variant="body2" color="text.secondary">
-            $0 while editing on Cloudflare · Run sends to Modal (1 AI credit)
+            {t("$0 while editing on Cloudflare · Run sends to Modal (1 AI credit)")}
           </Typography>
         </Stack>
       </DialogTitle>
@@ -489,18 +489,18 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
         <Stack spacing={1.5}>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
             <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
-              <TextField select size="small" label="Output" value={kind} onChange={event => setKind(event.target.value)} disabled={Boolean(busy)}>
-                <MenuItem value="image">Image · L4</MenuItem>
-                <MenuItem value="video">Video · L40S</MenuItem>
+              <TextField select size="small" label={t("Output")} value={kind} onChange={event => setKind(event.target.value)} disabled={Boolean(busy)}>
+                <MenuItem value="image">{t("Image · L4")}</MenuItem>
+                <MenuItem value="video">{t("Video · L40S")}</MenuItem>
               </TextField>
-              <Button size="small" variant="outlined" onClick={() => applyExample(kind)} disabled={Boolean(busy)}>Load example</Button>
-              <Button size="small" variant="outlined" component="label" disabled={Boolean(busy)}>Load API JSON
+              <Button size="small" variant="outlined" onClick={() => applyExample(kind)} disabled={Boolean(busy)}>{t("Load example")}</Button>
+              <Button size="small" variant="outlined" component="label" disabled={Boolean(busy)}>{t("Load API JSON")}
                 <Box component="input" type="file" accept=".json,application/json" hidden disabled={Boolean(busy)} onChange={load} />
               </Button>
-              <Button size="small" variant="outlined" onClick={save} disabled={!graph || Boolean(busy)}>Save JSON</Button>
+              <Button size="small" variant="outlined" onClick={save} disabled={!graph || Boolean(busy)}>{t("Save JSON")}</Button>
             </Stack>
-            <Tabs value={view} onChange={(_, tab) => setView(tab)} aria-label="Workflow editors" sx={{ minHeight: 36 }}>
-              <Tab id="comfy-graph-tab" value="graph" label="Graph" aria-controls="comfy-graph" sx={{ minHeight: 36, py: 0.5 }} />
+            <Tabs value={view} onChange={(_, tab) => setView(tab)} aria-label={t("Workflow editors")} sx={{ minHeight: 36 }}>
+              <Tab id="comfy-graph-tab" value="graph" label={t("Graph")} aria-controls="comfy-graph" sx={{ minHeight: 36, py: 0.5 }} />
               <Tab id="comfy-json-tab" value="json" label="API JSON" aria-controls="comfy-json" sx={{ minHeight: 36, py: 0.5 }} />
             </Tabs>
           </Stack>
@@ -520,36 +520,36 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
                 }}>
                   <Button size="small" variant="contained" startIcon={<AddIcon />} disabled={Boolean(busy)}
                     onClick={event => setAddAnchor(event.currentTarget)} sx={{ mr: 0.5 }}>
-                    Add node
+                    {t("Add node")}
                   </Button>
                   <Menu anchorEl={addAnchor} open={Boolean(addAnchor)} onClose={() => setAddAnchor(null)}
                     slotProps={{ paper: { sx: { maxHeight: 360 } } }}>
                     {GROUPED_NODE_TYPES.flatMap(group => [
                       <ListSubheader key={`hdr-${group.category}`} sx={{ bgcolor: linearity.nearBlack, lineHeight: "28px" }}>
-                        {group.category}
+                        {t(group.category)}
                       </ListSubheader>,
                       ...group.types.map(name => (
                         <MenuItem key={name} dense onClick={() => handleAddNode(name)}>{name}</MenuItem>
                       )),
                     ])}
                   </Menu>
-                  <Tooltip title="Auto-layout nodes">
-                    <IconButton size="small" onClick={handleAutoLayout} aria-label="Auto-layout nodes">
+                  <Tooltip title={t("Auto-layout nodes")}>
+                    <IconButton size="small" onClick={handleAutoLayout} aria-label={t("Auto-layout nodes")}>
                       <AutoFixHighIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
-                  <Tooltip title="Fit graph to view">
-                    <IconButton size="small" onClick={() => fitView(graph, positions)} aria-label="Fit graph to view">
+                  <Tooltip title={t("Fit graph to view")}>
+                    <IconButton size="small" onClick={() => fitView(graph, positions)} aria-label={t("Fit graph to view")}>
                       <CenterFocusStrongIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
-                  <Tooltip title="Zoom in">
-                    <IconButton size="small" onClick={() => zoomBy(1.15)} aria-label="Zoom in">
+                  <Tooltip title={t("Zoom in")}>
+                    <IconButton size="small" onClick={() => zoomBy(1.15)} aria-label={t("Zoom in")}>
                       <ZoomInIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
-                  <Tooltip title="Zoom out">
-                    <IconButton size="small" onClick={() => zoomBy(1 / 1.15)} aria-label="Zoom out">
+                  <Tooltip title={t("Zoom out")}>
+                    <IconButton size="small" onClick={() => zoomBy(1 / 1.15)} aria-label={t("Zoom out")}>
                       <ZoomOutIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
@@ -756,21 +756,21 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
               }}>
                 {selectedNode ? <Stack spacing={1.5}>
                   <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                    <TextField select size="small" fullWidth label="Selected node" value={selectedId}
+                    <TextField select size="small" fullWidth label={t("Selected node")} value={selectedId}
                       onChange={event => { setSelected(event.target.value); setSelectedEdgeId(null); }}>
                       {Object.entries(graph).map(([id, node]) => (
                         <MenuItem key={id} value={id}>#{id} · {node.class_type}</MenuItem>
                       ))}
                     </TextField>
-                    {canDeleteNode && <Tooltip title="Delete node">
-                      <IconButton size="small" color="error" onClick={() => handleDeleteNode(selectedId)} aria-label="Delete selected node">
+                    {canDeleteNode && <Tooltip title={t("Delete node")}>
+                      <IconButton size="small" color="error" onClick={() => handleDeleteNode(selectedId)} aria-label={t("Delete selected node")}>
                         <DeleteOutlineIcon fontSize="small" />
                       </IconButton>
                     </Tooltip>}
                   </Stack>
 
                   {selectedPorts.length > 0 && <>
-                    <Typography variant="overline" color="text.secondary">Connections</Typography>
+                    <Typography variant="overline" color="text.secondary">{t("Connections")}</Typography>
                     <Stack spacing={1}>
                       {selectedPorts.map(port => {
                         const color = getPortColor(port.type);
@@ -789,7 +789,7 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
                             </Button>}
                           </Stack>
                           <TextField select size="small" value={linkedValue} disabled={Boolean(busy)}
-                            placeholder="Unconnected"
+                            placeholder={t("Unconnected")}
                             slotProps={{ select: { displayEmpty: true } }}
                             onChange={event => {
                               const raw = event.target.value;
@@ -802,7 +802,7 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
                               const fromSlot = Number(raw.slice(sep + 1));
                               commitGraph(connectComfyNodes(graph, fromId, fromSlot, selectedId, port.key));
                             }}>
-                            <MenuItem value=""><em>Unconnected — drag a wire</em></MenuItem>
+                            <MenuItem value=""><em>{t("Unconnected — drag a wire")}</em></MenuItem>
                             {availableOutputs
                               .filter(opt => `${opt.id}:${opt.slot}` === linkedValue
                                 || !wouldCreateComfyCycle(graph, opt.id, selectedId, port.key))
@@ -820,7 +820,7 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
                   {selectedPorts.length > 0 && selectedParams.length > 0 && <Divider />}
 
                   {selectedParams.length > 0 && <>
-                    <Typography variant="overline" color="text.secondary">Parameters</Typography>
+                    <Typography variant="overline" color="text.secondary">{t("Parameters")}</Typography>
                     <Stack spacing={1.25}>
                       {selectedParams.map(({ key, value }) => {
                         if (typeof value === "boolean") {
@@ -842,21 +842,21 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
                       })}
                     </Stack>
                   </>}
-                </Stack> : <Typography color="text.secondary">Select a node on the canvas to edit its inputs.</Typography>}
+                </Stack> : <Typography color="text.secondary">{t("Select a node on the canvas to edit its inputs.")}</Typography>}
               </Box>
-            </Stack> : <Alert severity="info">Edit a valid graph in API JSON to see its nodes and wires here.</Alert>}
-          </Box> : <TextField label="API JSON workflow" id="comfy-json" multiline minRows={14} maxRows={22} fullWidth
+            </Stack> : <Alert severity="info">{t("Edit a valid graph in API JSON to see its nodes and wires here.")}</Alert>}
+          </Box> : <TextField label={t("API JSON workflow")} id="comfy-json" multiline minRows={14} maxRows={22} fullWidth
             value={source} onChange={event => setSource(event.target.value)} disabled={Boolean(busy)}
-            helperText="Paste a ComfyUI Export (API Format) graph, or edit nodes and links directly. Changes sync with the Graph tab."
+            helperText={t("Paste a ComfyUI Export (API Format) graph, or edit nodes and links directly. Changes sync with the Graph tab.")}
             slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: 13 } } }} />}
 
-          {busy && <Stack spacing={1} role="status"><LinearProgress /><Typography>{busy}</Typography></Stack>}
-          {report && <Alert severity={report.severity}>{report.text}</Alert>}
+          {busy && <Stack spacing={1} role="status"><LinearProgress /><Typography>{t(busy)}</Typography></Stack>}
+          {report && <Alert severity={report.severity}>{t(report.text)}</Alert>}
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Close</Button>
-        <Button variant="contained" onClick={() => void run()} disabled={Boolean(busy) || !graph}>Run workflow</Button>
+        <Button onClick={onClose}>{t("Close")}</Button>
+        <Button variant="contained" onClick={() => void run()} disabled={Boolean(busy) || !graph}>{t("Run workflow")}</Button>
       </DialogActions>
     </Dialog>
   </ThemeProvider>;

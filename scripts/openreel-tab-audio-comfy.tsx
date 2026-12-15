@@ -1,3 +1,4 @@
+import { useT } from "@openreel/i18n/react";
 import { ComfyDialog } from "../services/tab-audio-comfy-ui.js";
 import { useProjectStore } from "../stores/project-store";
 import { useTimelineStore } from "../stores/timeline-store";
@@ -38,5 +39,6 @@ function captureTimeline() {
 }
 
 export function TabAudioComfy({ open, onClose }: { open: boolean; onClose: () => void }) {
-  return <ComfyDialog open={open} onClose={onClose} connect={connect} captureTimeline={captureTimeline} />;
+  const t = useT();
+  return <ComfyDialog open={open} onClose={onClose} connect={connect} captureTimeline={captureTimeline} t={t} />;
 }

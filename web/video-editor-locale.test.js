@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const overrides = JSON.parse(readFileSync(new URL("../scripts/openreel-zh-CN.json", import.meta.url), "utf8"));
+const placeholders = text => (text.match(/\{\w+\}/g) ?? []).sort();
+
+test("Chinese editor copy uses editing terminology and localizes integrated controls", () => {
+  assert.equal(overrides["{name} on {length} clip(s)"], "{length} 个片段已应用 {name}");
+  assert.equal(overrides["Unmute {name}"], "取消静音：{name}");
+  assert.equal(overrides.Dialogue, "对白");
+  assert.equal(overrides["Pad Before"], "静音段开头保留时长");
+  assert.equal(overrides["Pad After"], "静音段末尾保留时长");
+  assert.equal(overrides["Cloud sync"], "云端同步");
+  assert.equal(overrides["Sign in"], "登录");
+});
+
+test("Chinese editor overrides preserve interpolation placeholders", () => {
+  for (const [source, translation] of Object.entries(overrides)) {
+    assert.match(translation, /\p{Script=Han}/u, source);
+    assert.deepEqual(placeholders(translation), placeholders(source), source);
+  }
+});

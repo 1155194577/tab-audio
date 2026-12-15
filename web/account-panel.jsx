@@ -12,28 +12,29 @@ import CountUp from "./react-bits/CountUp.jsx";
 import ShinyText from "./react-bits/ShinyText.jsx";
 
 const formatStorage = bytes => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.ceil(bytes / 1e6)} MB`;
+const identity = (source, vars) => source.replace(/\{(\w+)\}/g, (match, key) => vars?.[key] ?? match);
 
-function Usage({ usage }) {
-  if (!usage) return <Typography color="text.secondary" variant="body2">Account usage is not available yet.</Typography>;
+function Usage({ usage, t }) {
+  if (!usage) return <Typography color="text.secondary" variant="body2">{t("Account usage is not available yet.")}</Typography>;
   const resets = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" }).format(new Date(usage.resets_at));
   return <Stack spacing={1} sx={{ p: 1.5, borderRadius: 2.5, border: 1, borderColor: "divider", bgcolor: "background.paper" }}>
     <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "baseline" }}>
-      <Typography sx={{ fontWeight: 500, letterSpacing: "0.02em" }}>{usage.plan}</Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary" }}><CountUp to={usage.percent} suffix="%" duration={0.8} /> used</Typography>
+      <Typography sx={{ fontWeight: 500, letterSpacing: "0.02em" }}>{t(usage.plan)}</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}><CountUp to={usage.percent} suffix="%" duration={0.8} /> {t("used")}</Typography>
     </Stack>
-    <LinearProgress aria-label="Monthly plan credit usage" variant="determinate" value={usage.percent}
+    <LinearProgress aria-label={t("Monthly plan credit usage")} variant="determinate" value={usage.percent}
       sx={{ height: 4, borderRadius: 9999, bgcolor: "divider", "& .MuiLinearProgress-bar": { borderRadius: 9999 } }} />
     <Typography color="text.secondary" variant="caption">
-      <CountUp to={usage.used} separator="," /> / <CountUp to={usage.limit} separator="," /> credits · Resets {resets}
+      <CountUp to={usage.used} separator="," /> / <CountUp to={usage.limit} separator="," /> {t("credits")} · {t("Resets")} {resets}
     </Typography>
     {usage.storage && <Typography color="text.secondary" variant="caption">
-      Cloud storage: {formatStorage(usage.storage.used)} / {formatStorage(usage.storage.limit)}
-      {usage.storage.raw_video_days ? ` · Raw video kept ${usage.storage.raw_video_days} days` : ""}
+      {t("Cloud storage:")} {formatStorage(usage.storage.used)} / {formatStorage(usage.storage.limit)}
+      {usage.storage.raw_video_days ? ` · ${t("Raw video kept {days} days", { days: usage.storage.raw_video_days })}` : ""}
     </Typography>}
   </Stack>;
 }
 
-function McpKeyDialog({ close }) {
+function McpKeyDialog({ close, t }) {
   const [key, setKey] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -41,7 +42,7 @@ function McpKeyDialog({ close }) {
   const copiedTimer = useRef(null);
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
   const change = async (method, confirmation) => {
-    if (!window.confirm(confirmation)) return;
+    if (!window.confirm(t(confirmation))) return;
     setBusy(true);
     setError(null);
     try {
@@ -77,45 +78,45 @@ function McpKeyDialog({ close }) {
   };
   return <Dialog open onClose={busy ? undefined : close} aria-labelledby="mcp-key-title" fullWidth maxWidth="xs"
     slotProps={{ paper: { sx: { bgcolor: "background.paper", border: 1, borderColor: "divider", boxShadow: "none" } } }}>
-    <DialogTitle id="mcp-key-title">MCP API key</DialogTitle>
+    <DialogTitle id="mcp-key-title">{t("MCP API key")}</DialogTitle>
     <DialogContent>
       <Stack spacing={2}>
-        <Typography variant="body2">Use this key to connect an AI agent to Tab Audio. Generating a key replaces any existing key. Copy the new key before closing; it won’t be shown again.</Typography>
+        <Typography variant="body2">{t("Use this key to connect an AI agent to Tab Audio. Generating a key replaces any existing key. Copy the new key before closing; it won’t be shown again.")}</Typography>
         {key && <Stack direction="row" spacing={1}>
-          <TextField label="New MCP API key" value={key} fullWidth sx={{ minWidth: 0 }} slotProps={{ input: { readOnly: true } }} />
+          <TextField label={t("New MCP API key")} value={key} fullWidth sx={{ minWidth: 0 }} slotProps={{ input: { readOnly: true } }} />
           <Button variant="outlined" disabled={busy} onClick={copy} startIcon={<ContentCopyRoundedIcon />}
             sx={{ whiteSpace: "nowrap", borderColor: "divider", color: "text.primary", "&:hover": { borderColor: "text.secondary" } }}>
-            {copied ? "Copied" : "Copy"}
+            {copied ? t("Copied") : t("Copy")}
           </Button>
         </Stack>}
-        {error && <Alert severity="warning">{error}</Alert>}
+        {error && <Alert severity="warning">{t(error)}</Alert>}
       </Stack>
     </DialogContent>
     <DialogActions>
-      <Button disabled={busy} onClick={close}>Close</Button>
-      <Button disabled={busy} onClick={() => change("DELETE", "Revoke the current MCP API key? Anything using this key will lose access immediately.")}>Revoke key</Button>
-      <Button variant="contained" disabled={busy} onClick={() => change("POST", "Generate a new MCP API key? This replaces and invalidates the existing key immediately.")}>Generate key</Button>
+      <Button disabled={busy} onClick={close}>{t("Close")}</Button>
+      <Button disabled={busy} onClick={() => change("DELETE", "Revoke the current MCP API key? Anything using this key will lose access immediately.")}>{t("Revoke key")}</Button>
+      <Button variant="contained" disabled={busy} onClick={() => change("POST", "Generate a new MCP API key? This replaces and invalidates the existing key immediately.")}>{t("Generate key")}</Button>
     </DialogActions>
   </Dialog>;
 }
 
-export function AccountPanel({ account, open, setOpen }) {
+export function AccountPanel({ account, open, setOpen, t = identity }) {
   const { user, usage, ready, busy, error } = account;
   const theme = useTheme();
   const shineColor = theme.palette.mode === "light" ? theme.palette.text.primary : "#ffffff";
   const [anchor, setAnchor] = useState(null);
   const billing = open === "billing" && !!user;
   const menu = open === "menu" && !!user;
-  const name = user?.name || user?.email?.split("@")[0] || "Tab Audio account";
+  const name = user?.name || user?.email?.split("@")[0] || t("Tab Audio account");
   const initials = name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
   const avatar = <Avatar variant="rounded" sx={{ width: 32, height: 32, borderRadius: 9999, bgcolor: "primary.main", color: "primary.contrastText", fontSize: 13, fontWeight: 600 }}>{initials}</Avatar>;
   const close = () => setOpen(null);
 
-  return <Box role="group" aria-label="Account" data-account-controls sx={{ minWidth: 0 }}>
+  return <Box role="group" aria-label={t("Account")} data-account-controls sx={{ minWidth: 0 }}>
     {!user ? <Button variant="contained" disabled={!ready || busy} startIcon={<LoginRoundedIcon />}
-      onClick={account.signIn} sx={{ whiteSpace: "nowrap" }}>Sign in</Button>
+      onClick={account.signIn} sx={{ whiteSpace: "nowrap" }}>{t("Sign in")}</Button>
     : <Button variant="outlined" color="inherit" ref={setAnchor}
-      aria-label="Account menu" aria-haspopup="menu" aria-expanded={menu}
+      aria-label={t("Account menu")} aria-haspopup="menu" aria-expanded={menu}
       aria-controls={menu ? "account-menu" : undefined}
       startIcon={avatar} endIcon={<KeyboardArrowDownRoundedIcon />} onClick={() => {
         if (!menu) void account.refreshUsage();
@@ -127,7 +128,7 @@ export function AccountPanel({ account, open, setOpen }) {
       <Box className="account-pill-label" sx={{ display: { xs: "none", sm: "block" }, minWidth: 0, maxWidth: 180 }}>
         <Typography noWrap variant="body2" sx={{ fontWeight: 500 }}>{name}</Typography>
         {usage && <Typography component="span" variant="caption" color="text.secondary">
-          <ShinyText text={usage.plan} speed={4} color={theme.palette.text.secondary} shineColor={shineColor} />
+          <ShinyText text={t(usage.plan)} speed={4} color={theme.palette.text.secondary} shineColor={shineColor} />
         </Typography>}
       </Box>
     </Button>}
@@ -145,31 +146,31 @@ export function AccountPanel({ account, open, setOpen }) {
             {user?.email && <Typography noWrap color="text.secondary" variant="body2">{user.email}</Typography>}
           </Box>
         </Stack>
-        <Usage usage={usage} />
-        {error && <Alert severity="warning" sx={{ mt: 1 }}>{error}</Alert>}
+        <Usage usage={usage} t={t} />
+        {error && <Alert severity="warning" sx={{ mt: 1 }}>{t(error)}</Alert>}
       </Box>
       <Divider />
-      <MenuItem onClick={() => setOpen("billing")} sx={{ borderRadius: 2, mx: 0.5 }}><ListItemIcon><CreditCardOutlinedIcon fontSize="small" /></ListItemIcon>Plan &amp; billing</MenuItem>
-      <MenuItem onClick={() => setOpen("mcp-key")} sx={{ borderRadius: 2, mx: 0.5 }}><ListItemIcon><VpnKeyOutlinedIcon fontSize="small" /></ListItemIcon>MCP API key</MenuItem>
-      <MenuItem disabled={busy} onClick={account.signOut} sx={{ borderRadius: 2, mx: 0.5 }}><ListItemIcon><LogoutRoundedIcon fontSize="small" /></ListItemIcon>Sign out</MenuItem>
+      <MenuItem onClick={() => setOpen("billing")} sx={{ borderRadius: 2, mx: 0.5 }}><ListItemIcon><CreditCardOutlinedIcon fontSize="small" /></ListItemIcon>{t("Plan & billing")}</MenuItem>
+      <MenuItem onClick={() => setOpen("mcp-key")} sx={{ borderRadius: 2, mx: 0.5 }}><ListItemIcon><VpnKeyOutlinedIcon fontSize="small" /></ListItemIcon>{t("MCP API key")}</MenuItem>
+      <MenuItem disabled={busy} onClick={account.signOut} sx={{ borderRadius: 2, mx: 0.5 }}><ListItemIcon><LogoutRoundedIcon fontSize="small" /></ListItemIcon>{t("Sign out")}</MenuItem>
     </Menu>
     <Dialog open={billing} onClose={close} aria-labelledby="billing-title" fullWidth maxWidth="xs"
       slotProps={{ paper: { sx: { bgcolor: "background.paper", border: 1, borderColor: "divider", boxShadow: "none" } } }}>
-      <DialogTitle id="billing-title">Plan &amp; billing</DialogTitle>
+      <DialogTitle id="billing-title">{t("Plan & billing")}</DialogTitle>
       <DialogContent>
-        <Usage usage={usage} />
-        {usage && !usage.billing_enabled && <Typography color="text.secondary" sx={{ mt: 2 }}>Billing not set up yet.</Typography>}
-        {error && <Alert severity="warning" sx={{ mt: 2 }}>{error}</Alert>}
+        <Usage usage={usage} t={t} />
+        {usage && !usage.billing_enabled && <Typography color="text.secondary" sx={{ mt: 2 }}>{t("Billing not set up yet.")}</Typography>}
+        {error && <Alert severity="warning" sx={{ mt: 2 }}>{t(error)}</Alert>}
       </DialogContent>
       <DialogActions>
-        <Button onClick={close}>Close</Button>
+        <Button onClick={close}>{t("Close")}</Button>
         {usage?.can_manage_billing && <Button variant="outlined" disabled={busy}
           sx={{ borderColor: "divider", color: "text.primary", "&:hover": { borderColor: "text.secondary" } }}
-          onClick={() => account.openBilling("portal")}>Manage billing</Button>}
+          onClick={() => account.openBilling("portal")}>{t("Manage billing")}</Button>}
         {usage?.plan !== "Pro" && <Button variant="contained" disabled={busy || !usage?.billing_enabled}
-          onClick={() => account.openBilling("checkout")}>Upgrade to Pro · 20 GB</Button>}
+          onClick={() => account.openBilling("checkout")}>{t("Upgrade to Pro · 20 GB")}</Button>}
       </DialogActions>
     </Dialog>
-    {open === "mcp-key" && user && <McpKeyDialog close={close} />}
+    {open === "mcp-key" && user && <McpKeyDialog close={close} t={t} />}
   </Box>;
 }

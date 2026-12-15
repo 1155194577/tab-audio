@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@openreel/ui";
+import { useT } from "@openreel/i18n/react";
 import { connectTabAudioAI } from "../services/tab-audio-ai";
 
 export function TabAudioAIButton({ onConnect }: { onConnect: () => void }) {
+  const t = useT();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
@@ -26,13 +28,13 @@ export function TabAudioAIButton({ onConnect }: { onConnect: () => void }) {
   return (
     <div className="space-y-2">
       <Button type="button" onClick={() => void connect()} disabled={busy}>
-        {busy ? "Connecting…" : "Connect with Tab Audio AI"}
+        {busy ? t("Connecting…") : t("Connect with Tab Audio AI")}
       </Button>
       <p className="text-xs text-fg-2">
-        No API key needed. Uses your Tab Audio account allowance. Prompts, timeline details, images you attach and preview frames the AI inspects may be sent to NVIDIA NIM, Vaaya, or Cloudflare Workers AI. Your media files stay on this device.
+        {t("No API key needed. Uses your Tab Audio account allowance. Prompts, timeline details, images you attach and preview frames the AI inspects may be sent to NVIDIA NIM, Vaaya, or Cloudflare Workers AI. Your media files stay on this device.")}
       </p>
       {error && <p className="text-xs text-fg-2" role="alert">
-        {error} <a className="underline" href="/app" target="_blank" rel="noopener noreferrer">Open Tab Audio</a>
+        {t(error)} <a className="underline" href="/app" target="_blank" rel="noopener noreferrer">{t("Open Tab Audio")}</a>
       </p>}
     </div>
   );

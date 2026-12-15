@@ -15,6 +15,7 @@ const root = resolve(import.meta.dirname, "..");
 const build = join(root, "web/generated/openreel-build");
 const output = join(root, "web/generated/editor");
 const overlays = [
+  ["scripts/openreel-zh-CN.json", "packages/i18n/src/tab-audio-zh-CN.json"],
   ["web/video-api.js", "apps/web/src/services/video-api.js"],
   ["web/video-editor-transcribe.js", "apps/web/src/services/video-editor-transcribe.js"],
   ["scripts/openreel-video-editor-transcribe.d.ts", "apps/web/src/services/video-editor-transcribe.d.ts"],
@@ -47,7 +48,7 @@ const shellBridge = "web/video-editor-shell.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
   "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
   "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch",
-  "openreel-tab-audio-comfy.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-comfy.patch", "openreel-zh-copy.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",

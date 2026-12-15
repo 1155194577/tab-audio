@@ -1,4 +1,5 @@
 import { Button } from "@openreel/ui";
+import { useT } from "@openreel/i18n/react";
 import { useEffect, useRef, useState } from "react";
 import { rememberedName } from "../services/collab/collab-session";
 import { useCollabStore } from "../services/collab/collab-store";
@@ -19,6 +20,7 @@ function snippet(client: string, url: string, key: string): string {
 }
 
 function ConnectAgentDialog({ close }: { close: () => void }) {
+  const t = useT();
   const room = useCollabStore(state => state.session?.roomId);
   const tab = useCollabStore(state => state.snapshot?.role === "editor" ? state.snapshot.clientId : undefined);
   const [key, setKey] = useState("");
@@ -67,24 +69,24 @@ function ConnectAgentDialog({ close }: { close: () => void }) {
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/30" onClick={close}>
-      <div role="dialog" aria-label="Connect Agent" className="w-[560px] max-w-[calc(100vw-24px)] space-y-3 rounded-lg border border-border bg-bg-1 p-4 text-sm text-fg" onClick={(event) => event.stopPropagation()}>
-        <h2 className="font-semibold">Connect an agent</h2>
+      <div role="dialog" aria-label={t("Connect Agent")} className="w-[560px] max-w-[calc(100vw-24px)] space-y-3 rounded-lg border border-border bg-bg-1 p-4 text-sm text-fg" onClick={(event) => event.stopPropagation()}>
+        <h2 className="font-semibold">{t("Connect an agent")}</h2>
         {ready
-          ? <p className="text-fg-2">Room <code>{room}</code> is live in this tab. Edits appear here as the agent makes them; Ctrl+Z undoes each step.</p>
-          : <p className="text-fg-2">Waiting for this tab to join as an editor…</p>}
+          ? <p className="text-fg-2">{t("Room {room} is live in this tab. Edits appear here as the agent makes them; Ctrl+Z undoes each step.", { room })}</p>
+          : <p className="text-fg-2">{t("Waiting for this tab to join as an editor…")}</p>}
         <label className="block space-y-1">
-          <span className="text-fg-2">Client</span>
+          <span className="text-fg-2">{t("Client")}</span>
           <select value={client} onChange={(event) => setClient(event.target.value)} className="w-full rounded border border-border bg-bg-0 px-2 py-1">
-            {clients.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {clients.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
           </select>
         </label>
         <pre className="max-h-56 overflow-auto rounded border border-border bg-bg-0 p-2 text-xs">{snippet(client, url, key)}</pre>
-        <p className="text-xs text-fg-2">{key ? "Save this key now: it is not shown again. Generating a new key replaces the old one." : "Generate a key to fill it into the snippet; it replaces any existing MCP key."}</p>
-        {error && <p role="alert" className="text-xs text-status-danger">{error}</p>}
+        <p className="text-xs text-fg-2">{key ? t("Save this key now: it is not shown again. Generating a new key replaces the old one.") : t("Generate a key to fill it into the snippet; it replaces any existing MCP key.")}</p>
+        {error && <p role="alert" className="text-xs text-status-danger">{t(error)}</p>}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={close}>Close</Button>
-          <Button variant="secondary" disabled={busy} onClick={() => void generate()}>Generate key</Button>
-          <Button disabled={!ready} onClick={() => void copy()}>{copied ? "Copied" : "Copy"}</Button>
+          <Button variant="ghost" onClick={close}>{t("Close")}</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void generate()}>{t("Generate key")}</Button>
+          <Button disabled={!ready} onClick={() => void copy()}>{copied ? t("Copied") : t("Copy")}</Button>
         </div>
       </div>
     </div>
@@ -92,10 +94,11 @@ function ConnectAgentDialog({ close }: { close: () => void }) {
 }
 
 export function ConnectAgentButton() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button variant="ghost" className="workspace-agent" onClick={() => setOpen(true)}>Connect Agent</Button>
+      <Button variant="ghost" className="workspace-agent" onClick={() => setOpen(true)}>{t("Connect Agent")}</Button>
       {open && <ConnectAgentDialog close={() => setOpen(false)} />}
     </>
   );

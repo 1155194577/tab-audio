@@ -5,18 +5,18 @@ import { AccountPanel } from "./account-panel.jsx";
 import { useAccount } from "./account.js";
 import { editorTheme } from "./theme.js";
 
-export function VideoEditorAccount({ dark, hasUnsavedChanges }) {
+export function VideoEditorAccount({ dark, hasUnsavedChanges, t }) {
   const [open, setOpen] = useState(null);
   const theme = useMemo(() => editorTheme(dark ? "dark" : "light"), [dark]);
   const account = useAccount(() => confirmAccountNavigation(
-    hasUnsavedChanges() ? "dirty" : "saved", window.confirm.bind(window),
+    hasUnsavedChanges() ? "dirty" : "saved", message => window.confirm(t(message)),
   ));
 
   return <div className="tab-audio-editor-account" onKeyDown={open ? event => event.stopPropagation() : undefined}>
     <ThemeProvider theme={theme}>
-      <AccountPanel account={account} open={open} setOpen={setOpen} />
+      <AccountPanel account={account} open={open} setOpen={setOpen} t={t} />
       {!account.user && account.error && <Snackbar open key={account.error}>
-        <Alert severity="warning">{account.error}</Alert>
+        <Alert severity="warning">{t(account.error)}</Alert>
       </Snackbar>}
     </ThemeProvider>
   </div>;

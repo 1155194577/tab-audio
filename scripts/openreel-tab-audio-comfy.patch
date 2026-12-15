@@ -10,7 +10,7 @@
    const compactContent = useRef<HTMLDivElement>(null);
 @@ -324,2 +327,3 @@
      Effects: [
-+      ...(tabAudioEditor ? [{ label: "ComfyUI workflows…", action: () => setComfy("open") }] : []),
++      ...(tabAudioEditor ? [{ label: t("ComfyUI workflows…"), action: () => setComfy("open") }] : []),
        { label: t("Video effects"), action: section("effects") },
 @@ -513,3 +517,8 @@
 +      {comfy !== "unused" && (
