@@ -96,7 +96,7 @@ index b677518..ae37b9a 100644
          {isDesktop ? <DesktopExportButton /> : showAccount
            ? <div className="workspace-export-account">{webExportControl}{accountControl}</div>
 diff --git a/apps/web/src/components/editor/WorkspaceTextPanel.workflow.test.tsx b/apps/web/src/components/editor/WorkspaceTextPanel.workflow.test.tsx
-index 5735a6a..de7f063 100644
+index 5735a6a..bc68b2c 100644
 --- a/apps/web/src/components/editor/WorkspaceTextPanel.workflow.test.tsx
 +++ b/apps/web/src/components/editor/WorkspaceTextPanel.workflow.test.tsx
 @@ -1,7 +1,8 @@
@@ -109,7 +109,7 @@ index 5735a6a..de7f063 100644
  import { WorkspaceTextPanel } from "./WorkspaceTextPanel";
  import { useProjectStore } from "../../stores/project-store";
  import { useEngineStore } from "../../stores/engine-store";
-@@ -20,6 +21,27 @@ beforeEach(() => {
+@@ -20,6 +21,39 @@ beforeEach(() => {
  afterEach(() => { cleanup(); useProjectStore.getState().actionHistory.clear(); });
 
  describe("authored title insertion", () => {
@@ -119,6 +119,18 @@ index 5735a6a..de7f063 100644
 +    await waitFor(() => expect(useProjectStore.getState().getAllTextClips()[0]?.style).toMatchObject({
 +      color: "#111827", strokeColor: "#ffffff", strokeWidth: 6,
 +    }));
++  });
++
++  it("does not commit an unchanged text color on blur", () => {
++    const onChange = vi.fn();
++    const view = render(<ColorPicker label="Text color" value="rgba(68, 119, 170, 0.4)" showAlpha onChange={onChange} />);
++    fireEvent.click(view.getByRole("button", { name: "Text color" }));
++    const field = view.getByRole("textbox", { name: "Text color value" });
++    fireEvent.blur(field);
++    fireEvent.change(field, { target: { value: "#4477aa66" } });
++    fireEvent.blur(field);
++    expect(onChange).not.toHaveBeenCalled();
++    expect(field).toHaveValue("rgba(68, 119, 170, 0.4)");
 +  });
 +
 +  it("does not commit a transparent color while typing opaque black", () => {
@@ -816,22 +828,25 @@ index 64d7b8d..82d66e7 100644
        measurement.textBaseline = "middle";
        if ("letterSpacing" in measurement) measurement.letterSpacing = `${style.letterSpacing}px`;
 diff --git a/packages/ui/src/components/color-picker.tsx b/packages/ui/src/components/color-picker.tsx
-index 23dd0a5..eb24e27 100644
+index 23dd0a5..a299e4c 100644
 --- a/packages/ui/src/components/color-picker.tsx
 +++ b/packages/ui/src/components/color-picker.tsx
-@@ -239,10 +239,7 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
+@@ -239,24 +239,30 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
      )
 
      const handleTextChange = React.useCallback(
 -      (event: React.ChangeEvent<HTMLInputElement>) => {
 -        const nextValue = event.target.value
 -        setTextValue(nextValue)
--
 +      (nextValue: string) => {
++        if (nextValue === value) return
+
          if (allowTransparent && nextValue.trim().toLowerCase() === TRANSPARENT) {
-           onChange(TRANSPARENT)
+-          onChange(TRANSPARENT)
++          if (parsed.isTransparent || committedValue === TRANSPARENT) setTextValue(value)
++          else onChange(TRANSPARENT)
            return
-@@ -250,13 +247,15 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
+         }
 
          const nextParsed = parseColor(nextValue)
          const normalizedHex = normalizeHex(nextValue)
@@ -839,17 +854,22 @@ index 23dd0a5..eb24e27 100644
 +        const isRgbString = /^rgba?\(.*\)$/i.test(nextValue.trim())
 
          if (normalizedHex || isRgbString) {
-           onChange(formatColor(nextParsed.hex, nextParsed.alpha, showAlpha))
-+        } else {
-+          setTextValue(value)
+-          onChange(formatColor(nextParsed.hex, nextParsed.alpha, showAlpha))
++          const nextColor = formatColor(nextParsed.hex, nextParsed.alpha, showAlpha)
++          const currentColor = parsed.isTransparent ? TRANSPARENT : committedValue
++          if (nextColor !== currentColor) {
++            onChange(nextColor)
++            return
++          }
          }
++        setTextValue(value)
        },
 -      [allowTransparent, onChange, showAlpha],
-+      [allowTransparent, onChange, showAlpha, value],
++      [allowTransparent, committedValue, onChange, parsed.isTransparent, showAlpha, value],
      )
 
      return (
-@@ -376,7 +375,14 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
+@@ -376,7 +382,14 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
                aria-label={t("{label} value", { label })}
                type="text"
                value={textValue}
