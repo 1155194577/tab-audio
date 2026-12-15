@@ -14,10 +14,28 @@ MODEL_INPUTS = {"ckpt_name", "unet_name", "clip_name", "clip_name1", "clip_name2
 OUTPUT_NODES = {"image": "SaveImage", "video": "SaveVideo"}
 
 
-def summarize_node_errors(response):
+def upstream_nodes(graph, output_id):
+    visited = set()
+    pending = [output_id]
+    while pending:
+        node_id = pending.pop()
+        if node_id not in visited and node_id in graph:
+            visited.add(node_id)
+            pending.extend(value[0] for value in graph[node_id]["inputs"].values() if isinstance(value, list))
+    return visited
+
+
+def summarize_node_errors(response, graph):
+    errors = response.get("node_errors", {})
+    ancestors = {
+        output_id: upstream_nodes(graph, output_id)
+        for output_id in {output for error in errors.values() for output in error["dependent_outputs"]}
+    }
     summaries = []
-    for node_id, error in response.get("node_errors", {}).items():
-        skipped = ", ".join(sorted(set(error["dependent_outputs"])))
+    for node_id, error in errors.items():
+        skipped = ", ".join(sorted({output for output in error["dependent_outputs"] if node_id in ancestors[output]}))
+        if not skipped:
+            continue
         messages = "; ".join(dict.fromkeys(reason["message"][:240] for reason in error["errors"]))
         summaries.append(f"Skipped output nodes {skipped} (node {node_id}: {messages}).")
     return summaries

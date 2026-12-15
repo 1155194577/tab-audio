@@ -82,7 +82,7 @@ def generate(kind, graph, job_folder):
                         raise
                     with error:
                         queued = json.load(error)
-                node_errors = summarize_node_errors(queued)
+                node_errors = summarize_node_errors(queued, graph)
                 prompt_id = queued.get("prompt_id")
                 if not prompt_id:
                     return {"status": "failed", "error": "ComfyUI rejected the workflow. Check node inputs and installed models.",

@@ -5,11 +5,30 @@ from workflow import summarize_node_errors, workflow_for_run
 
 class WorkflowTests(unittest.TestCase):
     def test_reports_skipped_output_ids_without_internal_error_details(self):
+        graph = {"2": {"inputs": {}}, "7": {"inputs": {"images": ["2", 0]}}, "9": {"inputs": {"images": ["2", 0]}}}
         self.assertEqual(summarize_node_errors({"node_errors": {"2": {
             "dependent_outputs": ["9", "7", "9"],
             "errors": [{"message": "Invalid model selection", "details": "private path"}],
-        }}}), ["Skipped output nodes 7, 9 (node 2: Invalid model selection)."])
-        self.assertEqual(summarize_node_errors({"node_errors": {}}), [])
+        }}}, graph), ["Skipped output nodes 7, 9 (node 2: Invalid model selection)."])
+        self.assertEqual(summarize_node_errors({"node_errors": {}}, graph), [])
+
+    def test_filters_misattributed_errors_across_independent_output_branches(self):
+        graph = {
+            "1": {"inputs": {}},
+            "2": {"inputs": {"samples": ["1", 0]}},
+            "3": {"inputs": {}},
+            "4": {"inputs": {"samples": ["3", 0]}},
+            "7": {"inputs": {"images": ["2", 0]}},
+            "9": {"inputs": {"images": ["4", 0]}},
+        }
+        response = {"node_errors": {
+            "1": {"dependent_outputs": ["7", "9"], "errors": [{"message": "Model unavailable"}]},
+            "3": {"dependent_outputs": ["9"], "errors": [{"message": "Invalid sampler"}]},
+        }}
+        self.assertEqual(summarize_node_errors(response, graph), [
+            "Skipped output nodes 7 (node 1: Model unavailable).",
+            "Skipped output nodes 9 (node 3: Invalid sampler).",
+        ])
 
     def test_image_saves_inside_output_directory(self):
         graph = {
