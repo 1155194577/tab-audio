@@ -884,3 +884,54 @@ index c9df3e8..ca854b6 100644
      expect(load).toHaveBeenCalledWith('700 48px "Inter"', "Olá 字幕");
 +    expect(load).toHaveBeenCalledWith('700 48px "Noto Sans TC"', "字幕");
    });
+diff --git a/apps/web/src/components/editor/inspector/PrimaryTextProperties.tsx b/apps/web/src/components/editor/inspector/PrimaryTextProperties.tsx
+--- a/apps/web/src/components/editor/inspector/PrimaryTextProperties.tsx
++++ b/apps/web/src/components/editor/inspector/PrimaryTextProperties.tsx
+@@ -9,7 +9,7 @@
+   ColorPicker,
+   Switch,
+ } from "@openreel/ui";
+-import { parseMotionColor, type TextStyle, type FontWeight } from "@openreel/core";
++import { parseMotionColor, textFontStack, type TextStyle, type FontWeight } from "@openreel/core";
+ import { useMemo, useRef } from "react";
+ import { useProjectStore } from "../../../stores/project-store";
+ import { TextAnimationPhaseControl } from "./TextAnimationPhaseControl";
+@@ -40,6 +40,7 @@
+   const fonts = useMemo(() => [...new Set([fontFamily, ...builtInFonts, ...customFonts])], [fontFamily, customFonts]);
+   if (!text) return null;
+   const style = text.style;
++  const contentFontFamily = fontFamily === "Noto Sans TC" || fontFamily === "Noto Sans JP" ? fontFamily : "Inter";
+   const shadowOpacity = parseMotionColor(style.shadowColor ?? "#000000")?.a;
+   const styleKey = `${project.id}:${clipId}`;
+   const remember = (value: Partial<TextStyle>) => disabledStyles.current.set(styleKey, {
+@@ -54,8 +55,7 @@
+       <Textarea
+         aria-label={t("Text content")}
+         value={text.text}
+-        style={style.fontFamily === "Noto Sans TC" || style.fontFamily === "Noto Sans JP"
+-          ? { fontFamily: `"${style.fontFamily}", sans-serif` } : undefined}
++        style={{ fontFamily: textFontStack(contentFontFamily) }}
+         onChange={(e) =>
+           useProjectStore.getState().updateTextContent(clipId, e.target.value)
+         }
+diff --git a/apps/web/src/components/editor/inspector/PrimaryTextProperties.test.tsx b/apps/web/src/components/editor/inspector/PrimaryTextProperties.test.tsx
+--- a/apps/web/src/components/editor/inspector/PrimaryTextProperties.test.tsx
++++ b/apps/web/src/components/editor/inspector/PrimaryTextProperties.test.tsx
+@@ -8,6 +8,17 @@
+
+ afterEach(cleanup);
+ describe("primary text properties", () => {
++  it("uses the CJK fallback stack for text content when the clip uses Inter", () => {
++    useEngineStore.setState({ titleEngine: new TitleEngine() });
++    useProjectStore.getState().createNewProject("Multilingual title");
++    const track = useProjectStore.getState().project.timeline.tracks.find((row) => row.type === "text")!;
++    const clip = useProjectStore.getState().createTextClip(track.id, 0, "中文字幕測試", 4, { fontFamily: "Inter" })!;
++    render(<PrimaryTextProperties clipId={clip.id} />);
++    const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Text content" });
++    expect(input).toHaveValue("中文字幕測試");
++    expect(input.style.fontFamily).toMatch(/^"Inter", "Noto Sans TC", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR",/);
++  });
++
+   it("preserves text color alpha and the shader while editing its RGB value", async () => {
+     useEngineStore.setState({ titleEngine: new TitleEngine() });
+     useProjectStore.getState().createNewProject("Text alpha preservation");
