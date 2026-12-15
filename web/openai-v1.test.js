@@ -24,12 +24,13 @@ async function sha256Hex(value) {
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function mockDb(key = validKey, { used = 0, limit = 50, plan = "Free" } = {}) {
+async function mockDb(key = validKey, { used = 0, limit = 50, plan = "Free", writeEditLog } = {}) {
   const validDigest = await sha256Hex(key);
   let currentUsed = used;
   const createdAt = new Date().toISOString();
-  return {
+  const db = {
     get used() { return currentUsed; },
+    events: [],
     prepare(sql) {
       return {
         bind(...args) {
@@ -47,6 +48,11 @@ async function mockDb(key = validKey, { used = 0, limit = 50, plan = "Free" } = 
               return null;
             },
             async run() {
+              if (sql.includes("INSERT INTO edit_log")) {
+                await writeEditLog?.();
+                const [owner, id, surface, kind, flowId, contextId, at, data] = args;
+                db.events.push({ owner, id, surface, kind, flowId, contextId, at, data: JSON.parse(data) });
+              }
               if (sql.includes("UPDATE accounts SET used = MAX(0, used - ?)")) {
                 currentUsed = Math.max(0, currentUsed - args[0]);
               }
@@ -57,6 +63,7 @@ async function mockDb(key = validKey, { used = 0, limit = 50, plan = "Free" } = 
       };
     },
   };
+  return db;
 }
 
 async function readBody(request, maxBytes) {
@@ -237,6 +244,19 @@ test("POST /v1/chat/completions auto mode falls back across providers to Workers
   assert.equal(attempted.length, 8);
   assert.equal(workerCalls.length, 1);
   assert.equal(workerCalls[0][0], "@cf/openai/gpt-oss-120b");
+  const [logged] = env.DB.events;
+  assert.equal(env.DB.events.length, 1);
+  assert.equal(logged.owner, "account:user-123");
+  assert.equal(logged.surface, "openai-v1");
+  assert.equal(logged.kind, "output");
+  assert.equal(logged.data.source, "openai-v1");
+  assert.equal(logged.data.status, 200);
+  assert.equal(logged.data.requestedModel, "auto");
+  assert.equal(logged.data.model, "@cf/openai/gpt-oss-120b");
+  assert.equal(logged.data.provider, "workers-ai");
+  assert.deepEqual(logged.data.attempts.map(({ model }) => model), attempted);
+  assert.ok(logged.data.attempts.every(attempt => attempt.status === 429 && attempt.upstreamStatus === 429
+    && attempt.error.endsWith("rate limited") && attempt.provider));
   const text = await res.text();
   assert.match(text, /"content":"Fallback answer"/);
   assert.match(text, /data: \[DONE\]/);
@@ -396,6 +416,83 @@ test("POST /v1/chat/completions enforces monthly quota and refunds failed upstre
   });
   assert.equal(failRes.status, 503);
   assert.equal(refundDb.used, 2);
+  const [logged] = refundDb.events;
+  assert.equal(logged.kind, "rejection");
+  assert.equal(logged.data.status, 503);
+  assert.equal(logged.data.error, "Vaaya: upstream down");
+  assert.deepEqual(logged.data.attempts, [{
+    provider: "vaaya", model: "vaaya/free", status: 503, upstreamStatus: 503, error: "Vaaya: upstream down",
+  }]);
+});
+
+test("OpenAI v1 defers the 503 configuration log with the worker context", async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const DB = await mockDb(validKey, { writeEditLog: () => promise });
+  const req = new Request("https://tab-audio.example/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "Hi" }] }),
+  });
+  const pending = [];
+  const response = await worker.fetch(req, { DB }, { waitUntil: work => pending.push(work) });
+  assert.equal(response.status, 503);
+  assert.equal(pending.length, 1);
+  assert.deepEqual(DB.events, []);
+  resolve();
+  await pending[0];
+  assert.equal(DB.events[0].data.status, 503);
+  assert.equal(DB.events[0].data.error, "No AI Gateway models are configured");
+  assert.deepEqual(DB.events[0].data.attempts, []);
+});
+
+test("OpenAI v1 logs uncategorized authentication 503s when D1 can still write", async () => {
+  const DB = await mockDb();
+  const prepare = DB.prepare;
+  DB.prepare = sql => {
+    if (sql.includes("FROM mcp_keys JOIN accounts")) throw new Error(validKey);
+    return prepare(sql);
+  };
+  const req = new Request("https://tab-audio.example/v1/chat/completions", {
+    method: "POST", headers: { Authorization: `Bearer ${validKey}` },
+  });
+  const response = await worker.fetch(req, { DB });
+  assert.equal(response.status, 503);
+  assert.equal(DB.events[0].owner, "system:openai-v1");
+  assert.equal(DB.events[0].data.status, 503);
+  assert.equal(DB.events[0].data.stage, "authentication");
+  assert.equal(DB.events[0].data.error, "Account service unavailable");
+});
+
+test("OpenAI v1 logs provider reasons without storing credentials or request content", async () => {
+  const DB = await mockDb();
+  const prompt = "A private prompt";
+  const req = new Request("https://tab-audio.example/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "vaaya/free", messages: [{ role: "user", content: prompt }] }),
+  });
+  const upstream = `out of capacity: ${validKey} ${gatewayEnv.VAAYA_API_KEY} ${gatewayEnv.AI_GATEWAY_TOKEN}, Bearer other-bearer; Bearer "quoted-bearer"; api_key="other-api-key", https://example.com/?token=other-url-token`;
+  const response = await handleOpenAIV1(req, { ...gatewayEnv, DB }, new URL(req.url), readBody, {
+    fetcher: async () => Response.json({ error: { message: upstream } }, { status: 503 }),
+  });
+  assert.equal(response.status, 503);
+  const log = JSON.stringify(DB.events);
+  for (const secret of [prompt, validKey, gatewayEnv.VAAYA_API_KEY, gatewayEnv.AI_GATEWAY_TOKEN,
+    "other-bearer", "quoted-bearer", "other-api-key", "other-url-token"]) assert.ok(!log.includes(secret));
+  assert.match(DB.events[0].data.attempts[0].error, /out of capacity/);
+});
+
+test("OpenAI v1 returns the same response if the edit-log write fails", async () => {
+  const DB = await mockDb(validKey, { writeEditLog: () => { throw new Error("D1 insert failed"); } });
+  const req = new Request("https://tab-audio.example/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "Hi" }] }),
+  });
+  const response = await worker.fetch(req, { DB });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error.message, "No AI Gateway models are configured");
+  assert.deepEqual(DB.events, []);
 });
 
 test("POST /v1/chat/completions falls back on context-length 400 in auto mode, preserves choices/logprobs, and respects Workers AI constraints", async () => {

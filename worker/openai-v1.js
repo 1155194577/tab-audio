@@ -1,9 +1,12 @@
 import { runWorkersAI } from "./ai-gateway.js";
-import { configuredGatewayModels } from "./ai-models.js";
+import { configuredGatewayModels, openAIProviders } from "./ai-models.js";
+import { insertEditLogEvent } from "./edit-log.js";
 import { authenticateMcp } from "./mcp-keys.js";
 import { increment, refund } from "./usage.js";
 
 export const openAIPath = "/v1";
+const chatPath = `${openAIPath}/chat/completions`;
+const chatLogSource = "openai-v1";
 const maxRequestBytes = 8 * 1024 * 1024;
 const upstreamHeaderTimeoutMs = 60_000;
 const modelCreatedAt = 1_735_689_600;
@@ -29,6 +32,35 @@ function openAIError(message, status, { type, code = null, param = null, headers
       : status >= 500 ? "server_error"
         : "invalid_request_error");
   return openAIJson({ error: { message, type: errorType, param, code } }, status, headers);
+}
+
+function redactProviderError(message, secrets) {
+  for (const secret of secrets) message = message.replaceAll(secret, "[redacted]");
+  return message
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[redacted URL]")
+    .replace(/\bBearer\s+(?:"[^"]*"|'[^']*'|[^\s"',;]+)/gi, "Bearer [redacted]")
+    .replace(/\b(?:ta_|tv_|sk[-_]|nvapi-)[a-z0-9_-]+/gi, "[redacted]")
+    .replace(/(\b[a-z0-9_-]*(?:api[-_ ]?key|authorization|token|secret|password|credential)[a-z0-9_-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1[redacted]")
+    .slice(0, 400);
+}
+
+async function logChatOutcome(db, ctx, account, started, data) {
+  const write = async () => {
+    const id = crypto.randomUUID();
+    await insertEditLogEvent(db, account ? `account:${account.subject}` : "system:openai-v1", {
+      id, surface: chatLogSource, kind: data.status < 400 ? "output" : "rejection", flowId: id,
+      at: new Date(started).toISOString(),
+      data: { source: chatLogSource, path: chatPath, latencyMs: Date.now() - started, ...data },
+    }).run();
+  };
+  const pending = write().catch(() => console.warn("OpenAI v1 edit-log write failed"));
+  if (ctx?.waitUntil) {
+    try {
+      ctx.waitUntil(pending);
+      return;
+    } catch { /* Await the write if it could not be scheduled. */ }
+  }
+  await pending;
 }
 
 function isImageContentPart(part) {
@@ -521,17 +553,22 @@ async function runOpenAICandidate(candidate, body, { fetcher, allowImageStrip })
     const message = controller.signal.aborted || error?.name === "TimeoutError"
       ? `${candidate.label} request timed out`
       : `${candidate.label} request failed`;
-    return { ok: false, status: 502, retryable: true, message };
+    return {
+      ok: false, status: 502, retryable: true, message,
+      upstreamError: typeof error?.message === "string" ? `${message}: ${error.message}` : undefined,
+    };
   }
   clearTimeout(timer);
 
   if (!response.ok) {
     let detail = `${candidate.label} returned HTTP ${response.status}`;
+    let upstreamError;
     try {
       const errBody = await response.json();
       const upstreamMsg = errBody?.error?.message ?? errBody?.message;
       if (typeof upstreamMsg === "string" && upstreamMsg.trim()) {
-        detail = `${candidate.label}: ${upstreamMsg.trim().slice(0, 300)}`;
+        upstreamError = `${candidate.label}: ${upstreamMsg.trim()}`;
+        detail = upstreamError.slice(0, candidate.label.length + 2 + 300);
       }
     } catch {
       await response.body?.cancel().catch(() => {});
@@ -545,6 +582,8 @@ async function runOpenAICandidate(candidate, body, { fetcher, allowImageStrip })
       status: response.status >= 400 && response.status < 600 ? response.status : 502,
       retryable: isRetryableStatus(response.status) || contextOverflow,
       message: detail,
+      upstreamError,
+      upstreamStatus: response.status,
     };
   }
 
@@ -566,13 +605,13 @@ async function runOpenAICandidate(candidate, body, { fetcher, allowImageStrip })
     }
     let data;
     try { data = await response.json(); }
-    catch { return { ok: false, status: 502, retryable: true, message: `${candidate.label} returned invalid JSON` }; }
+    catch { return { ok: false, status: 502, retryable: true, message: `${candidate.label} returned invalid JSON`, upstreamStatus: response.status }; }
     return { ok: true, response: completionToSSEResponse(normalizeCompletion(data, candidate.id), candidate) };
   }
 
   let data;
   try { data = await response.json(); }
-  catch { return { ok: false, status: 502, retryable: true, message: `${candidate.label} returned invalid JSON` }; }
+  catch { return { ok: false, status: 502, retryable: true, message: `${candidate.label} returned invalid JSON`, upstreamStatus: response.status }; }
   return {
     ok: true,
     response: openAIJson(normalizeCompletion(data, candidate.id), 200, {
@@ -608,12 +647,13 @@ async function runWorkersAICandidate(env, candidate, body) {
   } catch (error) {
     const msg = typeof error?.message === "string" ? error.message : String(error);
     const status = /^4006:/.test(msg) ? 503 : 502;
-    return { ok: false, status, retryable: true, message: `Workers AI failed: ${msg.slice(0, 200)}` };
+    return { ok: false, status, retryable: true, message: `Workers AI failed: ${msg.slice(0, 200)}`, upstreamError: `Workers AI failed: ${msg}` };
   }
 }
 
-export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fetch } = {}) {
+export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fetch, ctx } = {}) {
   const path = url.pathname;
+  const started = Date.now();
 
   if (path === "/v1/opencode-setup.sh") {
     if (request.method !== "GET") return openAIError("Method not allowed", 405, { headers: { Allow: "GET" } });
@@ -629,7 +669,11 @@ export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fe
   if (!env?.DB) return openAIError("Account service unavailable", 503);
   let account;
   try { account = await authenticateMcp(env.DB, request); }
-  catch { return openAIError("Account service unavailable", 503); }
+  catch {
+    const error = "Account service unavailable";
+    if (path === chatPath) await logChatOutcome(env.DB, ctx, null, started, { status: 503, error, stage: "authentication" });
+    return openAIError(error, 503);
+  }
   if (!account) {
     return openAIError(
       "Invalid or missing Tab Audio API key. Create one in Tab Audio and pass Authorization: Bearer ta_...",
@@ -667,40 +711,52 @@ export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fe
     return openAIJson(toOpenAIModelObject(found));
   }
 
-  if (path === "/v1/chat/completions") {
-    if (request.method !== "POST") return openAIError("Method not allowed", 405, { headers: { Allow: "POST" } });
+  if (path === chatPath) {
+    let requestedModel = null;
+    let candidate;
+    const attempts = [];
+    const finish = async (response, error = null) => {
+      await logChatOutcome(env.DB, ctx, account, started, {
+        status: response.status, error, requestedModel, attempts,
+        provider: candidate?.provider ?? null, model: candidate?.id ?? null,
+      });
+      return response;
+    };
+    const reject = (message, status, options, loggedError = message) => finish(openAIError(message, status, options), loggedError);
+    if (request.method !== "POST") return reject("Method not allowed", 405, { headers: { Allow: "POST" } });
     const mediaType = request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-    if (mediaType !== "application/json") return openAIError("Use application/json", 415);
+    if (mediaType !== "application/json") return reject("Use application/json", 415);
     const raw = await readBody(request, maxRequestBytes);
-    if (!raw) return openAIError("Request body exceeds 8 MiB limit", 413);
+    if (!raw) return reject("Request body exceeds 8 MiB limit", 413);
     let body;
     try { body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)); }
-    catch { return openAIError("Invalid JSON body", 400); }
-    if (!isRecord(body)) return openAIError("Request body must be a JSON object", 400);
+    catch { return reject("Invalid JSON body", 400); }
+    if (!isRecord(body)) return reject("Request body must be a JSON object", 400);
     if (typeof body.model !== "string" || !body.model.trim()) {
-      return openAIError("Missing required string field: model", 400, { param: "model" });
+      return reject("Missing required string field: model", 400, { param: "model" });
     }
     if (!Array.isArray(body.messages) || !body.messages.length) {
-      return openAIError("Missing required non-empty array field: messages", 400, { param: "messages" });
+      return reject("Missing required non-empty array field: messages", 400, { param: "messages" });
     }
     for (const message of body.messages) {
       if (!isRecord(message) || typeof message.role !== "string" || !message.role) {
-        return openAIError("Each message must be an object with a string role", 400, { param: "messages" });
+        return reject("Each message must be an object with a string role", 400, { param: "messages" });
       }
     }
-    if (!models.length) return openAIError("No AI Gateway models are configured", 503);
-
     const requested = body.model.trim();
     const normalizedId = requested.startsWith(providerPrefix) ? requested.slice(providerPrefix.length) : requested;
-    let candidates;
     const isAuto = normalizedId === autoModelId;
+    const match = models.find(model => model.id === normalizedId);
+    requestedModel = isAuto ? autoModelId : match?.id ?? null;
+    if (!models.length) return reject("No AI Gateway models are configured", 503);
+
+    let candidates;
     if (isAuto) {
       candidates = hasImageMessages(body.messages)
         ? [...models.filter(model => model.vision), ...models.filter(model => !model.vision)]
         : models;
     } else {
-      const match = models.find(model => model.id === normalizedId);
-      if (!match) return openAIError(`Model not found: ${requested}`, 404, { param: "model", code: "model_not_found" });
+      if (!match) return reject(`Model not found: ${requested}`, 404, { param: "model", code: "model_not_found" }, "Model not found");
       candidates = [match];
     }
 
@@ -708,27 +764,38 @@ export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fe
     try {
       charged = await increment(env.DB, account, new Date());
     } catch {
-      return openAIError("Account service unavailable", 503);
+      return reject("Account service unavailable", 503);
     }
     if (!charged) {
-      return openAIError("Monthly Tab Audio AI allowance reached", 429, {
+      return reject("Monthly Tab Audio AI allowance reached", 429, {
         type: "rate_limit_error",
         code: "rate_limit_exceeded",
       });
     }
 
     let lastFailure = { status: 502, message: "Upstream model request failed" };
+    let secrets;
     for (let index = 0; index < candidates.length; index++) {
-      const candidate = candidates[index];
+      candidate = candidates[index];
       const result = candidate.type === "openai"
         ? await runOpenAICandidate(candidate, body, { fetcher, allowImageStrip: isAuto })
         : await runWorkersAICandidate(env, candidate, body);
-      if (result.ok) return result.response;
+      if (result.ok) return finish(result.response);
+      secrets ??= [
+        request.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1],
+        env.AI_GATEWAY_TOKEN?.trim(),
+        ...openAIProviders.map(({ secretKey }) => env[secretKey]?.trim()),
+      ].filter(Boolean).sort((a, b) => b.length - a.length);
+      const detail = typeof result.upstreamError === "string" ? result.upstreamError : result.message;
+      attempts.push({
+        provider: candidate.provider, model: candidate.id, status: result.status,
+        upstreamStatus: result.upstreamStatus ?? null, error: redactProviderError(detail, secrets),
+      });
       lastFailure = result;
       if (!result.retryable || index + 1 === candidates.length) break;
     }
     try { await refund(env.DB, charged, 1); } catch { /* Best-effort refund on upstream failure. */ }
-    return openAIError(lastFailure.message, lastFailure.status);
+    return reject(lastFailure.message, lastFailure.status, undefined, attempts.at(-1)?.error);
   }
 
   return openAIError("Not found", 404);
