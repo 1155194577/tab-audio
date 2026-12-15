@@ -1,0 +1,886 @@
+diff --git a/apps/web/src/components/editor/Timeline.tsx b/apps/web/src/components/editor/Timeline.tsx
+index 99990d8..63c21e3 100644
+--- a/apps/web/src/components/editor/Timeline.tsx
++++ b/apps/web/src/components/editor/Timeline.tsx
+@@ -1074,10 +1074,14 @@ export const Timeline: React.FC<{ onOpenMedia?: () => void }> = ({ onOpenMedia }
+     <DropdownMenuItem key={item.label} onSelect={() => void item.onClick()}>{item.icon}{t(item.label)}</DropdownMenuItem>,
+   );
+
++  const shortcutTitle = (label: string, id: string) => {
++    const shortcut = keyboardShortcuts.formatShortcut(id);
++    return shortcut ? `${label} (${shortcut})` : label;
++  };
+   const timelineToolbar = (
+       <div className="workspace-timeline-toolbar">
+-        <TLTool title={t("Selection tool (V)")} active={tool === "select"} onClick={() => useEditorWorkspaceStore.getState().setTimelineTool("select")}><MousePointer2 size={17} /></TLTool>
+-        <TLTool title={t("Blade tool (B)")} active={tool === "blade"} onClick={() => useEditorWorkspaceStore.getState().setTimelineTool("blade")}><Scissors size={16} /></TLTool>
++        <TLTool title={shortcutTitle(t("Selection tool"), "timeline.selectionTool")} active={tool === "select"} onClick={() => useEditorWorkspaceStore.getState().setTimelineTool("select")}><MousePointer2 size={17} /></TLTool>
++        <TLTool title={shortcutTitle(t("Blade tool"), "timeline.bladeTool")} active={tool === "blade"} onClick={() => useEditorWorkspaceStore.getState().setTimelineTool("blade")}><Scissors size={16} /></TLTool>
+         <TLTool title={t("Ripple trim (R)")} active={tool === "ripple"} onClick={() => useEditorWorkspaceStore.getState().setTimelineTool("ripple")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 3v18M8 8l-4 4 4 4M16 8l4 4-4 4" /></svg></TLTool>
+         <TLTool title={t("Slip (Y)")} active={tool === "slip"} onClick={() => useEditorWorkspaceStore.getState().setTimelineTool("slip")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M7.5 6h9A1.5 1.5 0 0 1 18 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 16.5v-9A1.5 1.5 0 0 1 7.5 6zM2 12h3M19 12h3" /></svg></TLTool>
+         <TLTool title={t("Rolling edit (Shift+N)")} active={tool === "roll"} onClick={() => useEditorWorkspaceStore.getState().setTimelineTool("roll")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 4v16M8 9l-4 3 4 3M16 9l4 3-4 3M4 12h16" /></svg></TLTool>
+@@ -1093,7 +1097,7 @@ export const Timeline: React.FC<{ onOpenMedia?: () => void }> = ({ onOpenMedia }
+         <TLTool title={scrubAudio ? t("Audio scrubbing on") : t("Audio scrubbing off")} active={scrubAudio} onClick={toggleScrubAudio}>{scrubAudio ? <Volume2 size={16} /> : <VolumeX size={16} />}</TLTool>
+         <TLTool title={t("Linked selection")} active={linkedSelection} onClick={() => useEditorWorkspaceStore.getState().setLinkedSelection(!linkedSelection)}><Link2 size={16} /></TLTool>
+         <TLTool title={t("Add marker (M)")} onClick={() => { void addMarkerAtPlayhead(); }}><Bookmark size={16} /></TLTool>
+-        <TLTool title={t("Split (S)")} onClick={handleSplit} disabled={splittableSelectedClipIds.length === 0}><Columns2 size={16} /></TLTool>
++        <TLTool title={shortcutTitle(t("Split"), "editing.split")} onClick={handleSplit} disabled={splittableSelectedClipIds.length === 0}><Columns2 size={16} /></TLTool>
+         <TLTool title={t("Delete (Del)")} onClick={handleDelete} disabled={editableClipIds.length===0}><Trash2 size={16} /></TLTool>
+         <EditPointTrimEntry />
+         <span className="workspace-toolbar-divider" />
+@@ -1117,7 +1121,7 @@ export const Timeline: React.FC<{ onOpenMedia?: () => void }> = ({ onOpenMedia }
+         <TLTool
+           onClick={handleSplit}
+           disabled={splittableSelectedClipIds.length === 0}
+-          title={t("Split (S)")}
++          title={shortcutTitle(t("Split"), "editing.split")}
+         >
+           <Scissors size={16} aria-hidden />
+         </TLTool>
+diff --git a/apps/web/src/components/editor/Toolbar.tsx b/apps/web/src/components/editor/Toolbar.tsx
+index b677518..ae37b9a 100644
+--- a/apps/web/src/components/editor/Toolbar.tsx
++++ b/apps/web/src/components/editor/Toolbar.tsx
+@@ -9,7 +9,7 @@ import { useAIConnectionStore } from "../../stores/ai-connection-store";
+ import { useEditorWorkspaceStore } from "../../stores/editor-workspace-store";
+ import { DesktopExportButton } from "../../desktop/editor/DesktopExportButton";
+ import { WindowControls } from "../../desktop/shell/WindowControls";
+-import { Button as ShadcnButton, Input } from "@openreel/ui";
++import { Button as ShadcnButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Input } from "@openreel/ui";
+ import { EditorHeaderIcon } from "./EditorHeaderIcon";
+ import { EditorExportControl } from "./EditorExportControl";
+ import { getQuickExportPresets, type QuickExportPresetId } from "../../services/quick-export-presets";
+@@ -308,6 +308,22 @@ export const Toolbar: React.FC = () => {
+     state={exportState} disabled={false} onOpen={openExportDialog}
+     onCancel={handleCancelExport} onDismissError={resetError} />;
+
++  const collaborationStatus = collabConnection === "live" ? t("Live") : collabConnection === "offline" ? t("Offline") : t("Joining…");
++  const projectSharing = (
++    <DropdownMenu modal={false}>
++      <DropdownMenuTrigger asChild>
++        <ShadcnButton variant="ghost" className="workspace-collab" data-connection={collabConnection}>
++          {t("Share & back up")}{collabConnection !== "off" && ` · ${collaborationStatus}`}
++        </ShadcnButton>
++      </DropdownMenuTrigger>
++      <DropdownMenuContent align="end">
++        <DropdownMenuItem data-testid="collab-button" onSelect={openCollabDialog}>{t("Collaborate live")}</DropdownMenuItem>
++        <DropdownMenuItem onSelect={() => setIsShareOpen(true)}>{t("Back up or restore project files")}</DropdownMenuItem>
++        <DropdownMenuItem data-testid="tab-audio-cloud-button" onSelect={() => setIsCloudOpen(true)}>{t("Sync with Tab Audio cloud")}</DropdownMenuItem>
++      </DropdownMenuContent>
++    </DropdownMenu>
++  );
++
+   return (
+     <header className={`${phone ? "mobile-editor-header" : "workspace-topbar flex items-center border-b border-border"} shrink-0 z-30 relative ${showAccount && !phone ? "workspace-topbar-tab-audio" : ""} ${isDesktop ? `workspace-native-${nativePlatform}` : ""}`} style={isDesktop ? { WebkitAppRegion: "drag" } as React.CSSProperties : undefined}>
+       {aiConnectionLatched && (
+@@ -323,7 +339,7 @@ export const Toolbar: React.FC = () => {
+         exportControl={isDesktop ? <span className="mobile-native-export"><DesktopExportButton compact /></span> : <EditorExportControl
+           state={exportState} disabled={false} compact onOpen={openExportDialog} onCancel={handleCancelExport} onDismissError={resetError} />}
+         accountControl={accountControl}
+-        menu={<EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)}/>}
++        menu={<><EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)}/>{projectSharing}</>}
+       /> : <><ProjectSwitcher trigger={<ShadcnButton variant="ghost" className="workspace-brand p-0 h-auto" aria-label={t("Project menu")}>
+         <img src="/favicon.svg" alt="" />Tab Audio
+       </ShadcnButton>} />
+@@ -348,11 +364,7 @@ export const Toolbar: React.FC = () => {
+         <ExportQueueButton className="workspace-queue h-7 w-7 text-fg-2" />
+         <CollaboratorAvatars compact />
+         <ConnectAgentButton />
+-        <ShadcnButton variant="ghost" className="workspace-collab" data-testid="collab-button" data-connection={collabConnection} aria-label={t("Collaborate")} title={t("Edit this project with other people")} onClick={openCollabDialog}>
+-          {collabConnection === "off" ? t("Collaborate") : collabConnection === "live" ? t("Live") : collabConnection === "offline" ? t("Offline") : t("Joining…")}
+-        </ShadcnButton>
+-        <ShadcnButton variant="secondary" className="workspace-share" title={t("Back up or package this project")} aria-label={t("Project backup")} onClick={() => setIsShareOpen(true)}>{t("Backup")}</ShadcnButton>
+-        <ShadcnButton variant="ghost" className="workspace-cloud" data-testid="tab-audio-cloud-button" title={t("Sync this project and its media to your Tab Audio cloud storage")} onClick={() => setIsCloudOpen(true)}>{t("Cloud")}</ShadcnButton>
++        {projectSharing}
+         {/* Export */}
+         {isDesktop ? <DesktopExportButton /> : showAccount
+           ? <div className="workspace-export-account">{webExportControl}{accountControl}</div>
+diff --git a/apps/web/src/components/editor/WorkspaceTextPanel.workflow.test.tsx b/apps/web/src/components/editor/WorkspaceTextPanel.workflow.test.tsx
+index 5735a6a..de7f063 100644
+--- a/apps/web/src/components/editor/WorkspaceTextPanel.workflow.test.tsx
++++ b/apps/web/src/components/editor/WorkspaceTextPanel.workflow.test.tsx
+@@ -1,7 +1,8 @@
+ import "../../test/install-local-storage-mock";
+ import { cleanup, fireEvent, render, waitFor, act } from "@testing-library/react";
+-import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { TitleEngine } from "@openreel/core";
++import { ColorPicker } from "@openreel/ui";
+ import { WorkspaceTextPanel } from "./WorkspaceTextPanel";
+ import { useProjectStore } from "../../stores/project-store";
+ import { useEngineStore } from "../../stores/engine-store";
+@@ -20,6 +21,27 @@ beforeEach(() => {
+ afterEach(() => { cleanup(); useProjectStore.getState().actionHistory.clear(); });
+
+ describe("authored title insertion", () => {
++  it("inserts plain text with a dark fill and a light outline", async () => {
++    const view = render(<WorkspaceTextPanel presets={[]} defaultStyle={{ fontSize: 96, fontWeight: 800 }} />);
++    fireEvent.click(view.getByRole("button", { name: "Add plain text" }));
++    await waitFor(() => expect(useProjectStore.getState().getAllTextClips()[0]?.style).toMatchObject({
++      color: "#111827", strokeColor: "#ffffff", strokeWidth: 6,
++    }));
++  });
++
++  it("does not commit a transparent color while typing opaque black", () => {
++    const onChange = vi.fn();
++    const view = render(<ColorPicker label="Text color" value="#ffffff" showAlpha onChange={onChange} />);
++    fireEvent.click(view.getByRole("button", { name: "Text color" }));
++    const field = view.getByRole("textbox", { name: "Text color value" });
++    fireEvent.change(field, { target: { value: "#0000" } });
++    expect(onChange).not.toHaveBeenCalled();
++    fireEvent.change(field, { target: { value: "#000000" } });
++    fireEvent.blur(field);
++    expect(onChange).toHaveBeenCalledOnce();
++    expect(onChange).toHaveBeenCalledWith("#000000");
++  });
++
+   it.each([
+     ["Chapter One", "Fraunces", 600, "#f2e6d0"],
+     ["Breaking", "Space Grotesk", 700, "#111111"],
+diff --git a/apps/web/src/components/editor/preview/text-inplace-edit.ts b/apps/web/src/components/editor/preview/text-inplace-edit.ts
+index 8e3fd1b..2431554 100644
+--- a/apps/web/src/components/editor/preview/text-inplace-edit.ts
++++ b/apps/web/src/components/editor/preview/text-inplace-edit.ts
+@@ -1,5 +1,5 @@
+ import type { CSSProperties } from "react";
+-import type { TextClip } from "@openreel/core";
++import { textFontStack, type TextClip } from "@openreel/core";
+
+ /**
+  * Pure helpers for editing a text clip in place on the Program monitor.
+@@ -39,7 +39,7 @@ export function inPlaceEditorStyle(
+   const { style, transform } = clip;
+   const scale = displayScale * Math.abs(transform.scale.y || 1);
+   return {
+-    fontFamily: `"${style.fontFamily}", sans-serif`,
++    fontFamily: textFontStack(style.fontFamily),
+     fontSize: style.fontSize * scale,
+     fontWeight: style.fontWeight,
+     fontStyle: style.fontStyle,
+diff --git a/apps/web/src/components/onboarding/learn/lesson-keys.test.ts b/apps/web/src/components/onboarding/learn/lesson-keys.test.ts
+index 7be63a7..245d90b 100644
+--- a/apps/web/src/components/onboarding/learn/lesson-keys.test.ts
++++ b/apps/web/src/components/onboarding/learn/lesson-keys.test.ts
+@@ -10,7 +10,7 @@ describe("lesson key names read the live binding", () => {
+   it("uses the default split and delete keys", () => {
+     const keys = resolveLessonKeys();
+     expect(keys.splitKey).toBe(keyboardShortcuts.formatShortcut("editing.split"));
+-    expect(keys.splitKey.toUpperCase()).toBe("S");
++    expect(keys.splitKey).toMatch(/^(Alt\+|⌥)S$/);
+     expect(keys.deleteKey).toBe(keyboardShortcuts.formatShortcut("editing.delete"));
+   });
+
+diff --git a/apps/web/src/hooks/useKeyboardShortcuts.test.tsx b/apps/web/src/hooks/useKeyboardShortcuts.test.tsx
+index f09e294..80506e2 100644
+--- a/apps/web/src/hooks/useKeyboardShortcuts.test.tsx
++++ b/apps/web/src/hooks/useKeyboardShortcuts.test.tsx
+@@ -195,7 +195,7 @@ describe("keyboard editing commands", () => {
+     expect(store.removeClip).toHaveBeenCalledTimes(1);
+     expect(store.endHistoryGroup).not.toHaveBeenCalled();
+     // A second edit must wait until the current transaction is finished.
+-    press("s");
++    press("s", { altKey: true });
+     expect(store.splitClip).not.toHaveBeenCalled();
+     await act(async () => release({ success: true }));
+     await waitFor(() => expect(store.endHistoryGroup).toHaveBeenCalledOnce());
+@@ -498,7 +498,7 @@ describe("linked keyboard selection", () => {
+     press("c", { ctrlKey: true });
+     expect(store.copyClips).toHaveBeenLastCalledWith(["a", "linked-audio"]);
+     act(() => useTimelineStore.setState({ playheadPosition: 1 }));
+-    press("s");
++    press("s", { altKey: true });
+     await waitFor(() => expect(store.endHistoryGroup).toHaveBeenCalledOnce());
+     expect(vi.mocked(store.splitClip).mock.calls.map(([id]) => id)).toEqual(["a", "linked-audio"]);
+     expect(ui.selectedItems.map((item) => item.id)).toEqual(["a"]);
+diff --git a/apps/web/src/hooks/useProjectFonts.ts b/apps/web/src/hooks/useProjectFonts.ts
+index ab4d480..2e44063 100644
+--- a/apps/web/src/hooks/useProjectFonts.ts
++++ b/apps/web/src/hooks/useProjectFonts.ts
+@@ -13,7 +13,13 @@ export function useProjectFonts(project: Pick<Project, "textClips" | "timeline"
+     let active = true;
+     const requests = JSON.parse(fonts) as ReturnType<typeof collectProjectFonts>;
+     if (!requests.length) return;
+-    Promise.all(requests.map((font) => ensureFontFamily(font.family, font.weight, font.sample))).then(() => {
++    Promise.all(requests.map(async (font) => {
++      try {
++        await ensureFontFamily(font.family, font.weight, font.sample);
++      } catch (error) {
++        if (!font.fallback) throw error;
++      }
++    })).then(() => {
+       if (active) setRevision((value) => value + 1);
+     }).catch((error: unknown) => {
+       if (active) toast.warning(translateNow("Font unavailable"), error instanceof Error ? error.message : translateNow("Choose another font or check your connection."));
+diff --git a/apps/web/src/services/export-runner.test.ts b/apps/web/src/services/export-runner.test.ts
+index e412344..8c36841 100644
+--- a/apps/web/src/services/export-runner.test.ts
++++ b/apps/web/src/services/export-runner.test.ts
+@@ -1,6 +1,7 @@
+ import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
+ import { renderHook, act } from "@testing-library/react";
+ import type { Project, VideoExportSettings, ExportResult } from "@openreel/core";
++import { toast } from "../stores/notification-store";
+ import {
+   useExportRunner,
+   extForFormat,
+@@ -430,6 +431,25 @@ describe("useExportRunner showSavePicker fallback", () => {
+     delete win.__openreelExportPath;
+   });
+
++  it("reports the downloaded filename and actual file size after saving", async () => {
++    const notify = vi.spyOn(toast, "success").mockReturnValue("toast");
++    mockEngine.exportVideo.mockImplementation(async function* (_project, _settings, writable) {
++      await writable.write(new Uint8Array(2048));
++      await writable.seek(0);
++      await writable.write(new Uint8Array(1024));
++      await writable.close();
++      return { success: true };
++    });
++    const { result, unmount } = renderHook(() => useExportRunner({ project: fakeProject() }));
++    await act(async () => {
++      const writable = await result.current.showSavePicker("My Movie.mp4", "mp4", { delivery: "download" });
++      result.current.beginExport(writable);
++      await result.current.runExport({}, "mp4", writable);
++    });
++    expect(notify).toHaveBeenCalledWith("Saved My Movie.mp4", "2 KB");
++    unmount();
++  });
++
+   it("falls back to an in-memory download when OPFS is unavailable and the picker is blocked", async () => {
+     const picker = vi.fn().mockRejectedValue(
+       new DOMException(
+diff --git a/apps/web/src/services/export-runner.ts b/apps/web/src/services/export-runner.ts
+index f932160..de6ea40 100644
+--- a/apps/web/src/services/export-runner.ts
++++ b/apps/web/src/services/export-runner.ts
+@@ -103,7 +103,7 @@ export async function runAudioExportToWritable(
+   settings: Partial<AudioExportSettings>,
+   writable: FileSystemWritableFileStream,
+   options: { assertNotCancelled: () => void; reportProgress: (progress: number, phase: string) => void },
+-): Promise<void> {
++): Promise<number> {
+   const engine = getExportEngine();
+   let generator: ReturnType<typeof engine.exportAudio> | undefined;
+   try {
+@@ -121,7 +121,7 @@ export async function runAudioExportToWritable(
+         await writeBlobToWritable(value.blob, writable);
+         options.assertNotCancelled();
+         reportExportLoudness(value.stats?.loudness);
+-        return;
++        return value.blob.size;
+       }
+       options.reportProgress(value.progress, value.phase);
+     }
+@@ -168,6 +168,21 @@ function triggerAnchorDownload(data: Blob, filename: string, onRelease?: () => v
+ const OPFS_TMP_PREFIX = ".openreel-export-";
+ const OPFS_TMP_TTL_MS = 60 * 60 * 1000;
+
++const browserExports = new WeakMap<object, { filename: string; bytes?: number; readSize?: () => Promise<number> }>();
++
++async function reportBrowserExport(writable: FileSystemWritableFileStream, fallbackBytes: number | undefined, assertCurrent: () => void): Promise<void> {
++  const output = browserExports.get(writable);
++  if (!output) return;
++  const bytes = output.bytes ?? await output.readSize?.().catch(() => undefined) ?? fallbackBytes;
++  assertCurrent();
++  const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
++  const size = bytes === undefined ? undefined
++    : bytes >= 1_048_576 ? `${format.format(bytes / 1_048_576)} MB`
++    : bytes >= 1024 ? `${format.format(bytes / 1024)} KB`
++    : `${format.format(bytes)} B`;
++  toast.success(translateNow("Saved {filename}", { filename: output.filename }), size);
++}
++
+ type OpfsWriteHandle = FileSystemFileHandle & {
+   createWritable?: (opts?: { keepExistingData?: boolean }) => Promise<FileSystemWritableFileStream>;
+ };
+@@ -230,7 +245,8 @@ async function createOpfsDownloadWritable(
+     return null;
+   }
+
+-  return {
++  const output = { filename, bytes: 0 };
++  const sink = {
+     async seek(position: number) {
+       await writable.seek(position);
+     },
+@@ -250,6 +266,7 @@ async function createOpfsDownloadWritable(
+       triggerAnchorDownload(file, filename, () => {
+         root.removeEntry(tmpName).catch(() => undefined);
+       });
++      output.bytes = file.size;
+     },
+     async abort() {
+       try {
+@@ -259,7 +276,9 @@ async function createOpfsDownloadWritable(
+       }
+       await root.removeEntry(tmpName).catch(() => undefined);
+     },
+-  } as unknown as FileSystemWritableFileStream;
++  };
++  browserExports.set(sink, output);
++  return sink as unknown as FileSystemWritableFileStream;
+ }
+
+ function createBufferedDownloadWritable(
+@@ -270,6 +289,7 @@ function createBufferedDownloadWritable(
+   let length = 0;
+   let cursor = 0;
+   let finished = false;
++  const output = { filename, bytes: 0 };
+   const checkOpen = () => { if (finished) throw new Error("Export destination is closed"); };
+   const validPosition = (value: number) => {
+     if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid export file position");
+@@ -306,6 +326,7 @@ function createBufferedDownloadWritable(
+       checkOpen();
+       if (!length) throw new Error("Export produced an empty file");
+       triggerAnchorDownload(new Blob([buffer.slice(0, length)], { type: mime }), filename);
++      output.bytes = length;
+       finished = true;
+       buffer = new Uint8Array(0);
+     },
+@@ -317,6 +338,7 @@ function createBufferedDownloadWritable(
+       cursor = Math.min(cursor, size);
+     },
+   };
++  browserExports.set(sink, output);
+   return sink as unknown as FileSystemWritableFileStream;
+ }
+
+@@ -396,7 +418,9 @@ export async function createDownloadWritable(
+       });
+       destinationChosen = true;
+       // A chosen destination that fails to open must be reported, not changed.
+-      return await handle.createWritable();
++      const writable = await handle.createWritable();
++      browserExports.set(writable, { filename: handle.name || filename, readSize: async () => (await handle.getFile()).size });
++      return writable;
+     } catch (error) {
+       if (destinationChosen) throw error;
+       const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+@@ -583,6 +607,7 @@ export function useExportRunner(options: ExportRunnerOptions): UseExportRunner {
+           const lightNote = lightLevel ? `Measured from the rendered frames: MaxCLL ${lightLevel.maxCll} nits, MaxFALL ${lightLevel.maxFall} nits.` : "";
+           const note = [smartRender?.summary, sourceMedia ? describeExportSource(sourceMedia, window.openreel?.platform === "desktop") : "", lightNote].filter(Boolean).join(" ");
+           if (note) toast.info(translateNow("Export finished"), note);
++          await reportBrowserExport(writableStream, finalResult.stats?.fileSize ?? finalResult.blob?.size, checkCurrent);
+           reportExportLoudness(finalResult.stats?.loudness);
+           activeWritable.current = null;
+           setState((prev) => ({ ...prev, isExporting: false, progress: 100, complete: true, phase: "Saved!" }));
+@@ -616,12 +641,14 @@ export function useExportRunner(options: ExportRunnerOptions): UseExportRunner {
+     running.current = true;
+     activeWritable.current = writable;
+     try {
+-      await runAudioExportToWritable(project, settings, writable, {
+-        assertNotCancelled: () => {
+-          if (cancelled.current || epoch.current !== startedEpoch) throw new DOMException("Export cancelled", "AbortError");
+-        },
++      const checkCurrent = () => {
++        if (cancelled.current || epoch.current !== startedEpoch) throw new DOMException("Export cancelled", "AbortError");
++      };
++      const bytes = await runAudioExportToWritable(project, settings, writable, {
++        assertNotCancelled: checkCurrent,
+         reportProgress,
+       });
++      await reportBrowserExport(writable, bytes, checkCurrent);
+     } finally {
+       running.current = false;
+       if (activeWritable.current === writable) activeWritable.current = null;
+diff --git a/apps/web/src/services/keyboard-shortcuts.presets.test.ts b/apps/web/src/services/keyboard-shortcuts.presets.test.ts
+index a0774ee..1418c28 100644
+--- a/apps/web/src/services/keyboard-shortcuts.presets.test.ts
++++ b/apps/web/src/services/keyboard-shortcuts.presets.test.ts
+@@ -25,7 +25,7 @@ describe("preset diff", () => {
+
+   it("does not touch the live bindings", () => {
+     keyboardShortcuts.presetDiff("premiere");
+-    expect(keyboardShortcuts.getShortcut("editing.split")?.currentKey).toBe("s");
++    expect(keyboardShortcuts.getShortcut("editing.split")?.currentKey).toBe("alt+s");
+     expect(keyboardShortcuts.getActivePreset()).toBe("openreel");
+   });
+
+@@ -51,7 +51,7 @@ describe("preset diff", () => {
+     expect(snap("premiere")).toMatchInlineSnapshot(`
+       [
+         "editing.duplicate: cmd+d -> alt+cmd+d (displaced)",
+-        "editing.split: s -> cmd+k",
++        "editing.split: alt+s -> cmd+k",
+         "editing.applyDefaultTransition: cmd+shift+d -> cmd+d",
+         "timeline.toggleSnap: n -> s",
+         "timeline.zoomIn: cmd+= -> =",
+@@ -66,7 +66,7 @@ describe("preset diff", () => {
+     expect(snap("davinci")).toMatchInlineSnapshot(`
+       [
+         "editing.rippleDelete: shift+delete -> shift+backspace",
+-        "editing.split: s -> cmd+\\",
++        "editing.split: alt+s -> cmd+\\",
+         "timeline.selectionTool: v -> a",
+         "timeline.slipTool: y -> alt+y (displaced)",
+         "timeline.trackSelectForwardTool: a -> y",
+@@ -77,7 +77,7 @@ describe("preset diff", () => {
+       [
+         "playback.prevClip: [ -> alt+[ (displaced)",
+         "playback.nextClip: ] -> alt+] (displaced)",
+-        "editing.split: s -> cmd+b",
++        "editing.split: alt+s -> cmd+b",
+         "editing.trimStart: q -> [",
+         "editing.trimEnd: w -> ]",
+         "editing.insert: , -> w",
+@@ -90,7 +90,7 @@ describe("preset diff", () => {
+     `);
+     expect(snap("capcut")).toMatchInlineSnapshot(`
+       [
+-        "editing.split: s -> ctrl+b",
++        "editing.split: alt+s -> ctrl+b",
+       ]
+     `);
+   });
+diff --git a/apps/web/src/services/keyboard-shortcuts.test.ts b/apps/web/src/services/keyboard-shortcuts.test.ts
+index d4ded05..47f6871 100644
+--- a/apps/web/src/services/keyboard-shortcuts.test.ts
++++ b/apps/web/src/services/keyboard-shortcuts.test.ts
+@@ -58,6 +58,20 @@ describe("editor keyboard shortcut dispatch", () => {
+     expect(keyboardShortcuts.findConflict("backspace")?.id).toBe("editing.delete");
+   });
+
++  it("dispatches B and V for timeline tools with a non-Latin layout", () => {
++    const blade = listen("timeline.bladeTool");
++    const selection = listen("timeline.selectionTool");
++    const split = listen("editing.split");
++    press("и", { code: "KeyB" });
++    press("м", { code: "KeyV" });
++    press("s", { code: "KeyS" });
++    expect(blade).toHaveBeenCalledOnce();
++    expect(selection).toHaveBeenCalledOnce();
++    expect(split).not.toHaveBeenCalled();
++    press("s", { code: "KeyS", altKey: true });
++    expect(split).toHaveBeenCalledOnce();
++  });
++
+   it.each([
+     '<input />', '<div contenteditable="true"><span>Caption text</span></div>',
+     '<div role="dialog"><button>Confirm</button></div>',
+@@ -65,7 +79,7 @@ describe("editor keyboard shortcut dispatch", () => {
+     const handler = listen("editing.split");
+     document.body.innerHTML = markup;
+     const target = document.body.querySelector("span, button") ?? document.body.firstElementChild!;
+-    expect(press("s", {}, target).defaultPrevented).toBe(false);
++    expect(press("s", { altKey: true }, target).defaultPrevented).toBe(false);
+     expect(handler).not.toHaveBeenCalled();
+   });
+
+@@ -100,8 +114,8 @@ describe("editor keyboard shortcut dispatch", () => {
+
+   it("does not intercept IME composition or handled events", () => {
+     const handler = listen("editing.split");
+-    press("s", { isComposing: true });
+-    const event = new KeyboardEvent("keydown", { key: "s", cancelable: true });
++    press("s", { isComposing: true, altKey: true });
++    const event = new KeyboardEvent("keydown", { key: "s", altKey: true, cancelable: true });
+     event.preventDefault();
+     window.dispatchEvent(event);
+     expect(handler).not.toHaveBeenCalled();
+@@ -112,7 +126,7 @@ describe("editor keyboard shortcut dispatch", () => {
+     const split = listen("editing.split");
+     const play = listen("playback.playPause");
+     press("ArrowRight", { repeat: true });
+-    press("s", { repeat: true });
++    press("s", { repeat: true, altKey: true });
+     press(" ", { code: "Space", repeat: true });
+     expect(step).toHaveBeenCalledOnce();
+     expect(split).not.toHaveBeenCalled();
+@@ -163,7 +177,7 @@ describe("shortcut initialization", () => {
+     localStorage.setItem("openreel_shortcuts", "{broken JSON");
+     vi.resetModules();
+     const loaded = await import("./keyboard-shortcuts");
+-    expect(loaded.keyboardShortcuts.getShortcut("editing.split")?.currentKey).toBe("s");
++    expect(loaded.keyboardShortcuts.getShortcut("editing.split")?.currentKey).toBe("alt+s");
+     localStorage.removeItem("openreel_shortcuts");
+   });
+ });
+diff --git a/apps/web/src/services/keyboard-shortcuts.ts b/apps/web/src/services/keyboard-shortcuts.ts
+index e53765d..b6bbf77 100644
+--- a/apps/web/src/services/keyboard-shortcuts.ts
++++ b/apps/web/src/services/keyboard-shortcuts.ts
+@@ -439,8 +439,8 @@ const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
+     name: "Split",
+     description: "Split clip at playhead",
+     category: "editing",
+-    defaultKey: "s",
+-    currentKey: "s",
++    defaultKey: "alt+s",
++    currentKey: "alt+s",
+     action: "editing.split",
+     enabled: true,
+   },
+@@ -1358,11 +1358,18 @@ class KeyboardShortcutsManager {
+
+   private findMatchingShortcut(e: KeyboardEvent): ShortcutDefinition | null {
+     for (const shortcut of this.shortcuts.values()) {
+-      if (!shortcut.enabled) continue;
++      if (!shortcut.enabled || !shortcut.currentKey) continue;
+
+       if (eventMatchesCombo(e, shortcut.currentKey)) return shortcut;
+     }
+
++    if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
++      const tool = e.code === "KeyB" ? ["timeline.bladeTool", "b"]
++        : e.code === "KeyV" ? ["timeline.selectionTool", "v"] : null;
++      const shortcut = tool && this.shortcuts.get(tool[0]);
++      if (shortcut?.enabled && shortcut.currentKey === tool?.[1]) return shortcut;
++    }
++
+     return null;
+   }
+
+diff --git a/apps/web/src/services/project-fonts.ts b/apps/web/src/services/project-fonts.ts
+index 8fcc445..c5875dc 100644
+--- a/apps/web/src/services/project-fonts.ts
++++ b/apps/web/src/services/project-fonts.ts
+@@ -3,7 +3,7 @@ import { GOOGLE_FONT_SPECS } from "./font-catalog";
+
+ const initialFamilies = new Set(["Geist", "Geist Mono", "Inter"]);
+ const pendingStylesheets = new Map<string, Promise<void>>();
+-interface ProjectFont { family: string; weight: string; sample: string }
++interface ProjectFont { family: string; weight: string; sample: string; fallback?: boolean }
+
+ /** Google Fonts stylesheet URL for a catalog family, or null when it is not a catalog font. */
+ export function googleFontStylesheetUrl(family: string): string | null {
+@@ -72,7 +72,27 @@ export function collectProjectFonts(project: Pick<Project, "textClips" | "timeli
+   for (const composition of project.motionCompositions ?? []) {
+     for (const layer of composition.layers) if (layer.type === "text") add(layer.style?.fontFamily, layer.style?.fontWeight, layer.text);
+   }
+-  return [...fonts.values()].map(({ family, weight, characters }) => ({ family, weight, sample: [...characters].join("") }));
++  const requests: ProjectFont[] = [...fonts.values()].map(({ family, weight, characters }) => ({
++    family, weight, sample: [...characters].join(""),
++  }));
++  const fallbacks = new Map<string, ProjectFont & { characters: Set<string> }>();
++  for (const { family, weight, sample } of requests) {
++    for (const character of sample) {
++      const fallback = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(character) ? "Noto Sans JP"
++        : /\p{Script=Hangul}/u.test(character) ? "Noto Sans KR"
++        : /\p{Script=Han}/u.test(character) ? "Noto Sans TC"
++        : null;
++      if (!fallback || family === fallback) continue;
++      const key = `${fallback}:${weight}`;
++      const request = fallbacks.get(key) ?? { family: fallback, weight, sample: "", fallback: true, characters: new Set<string>() };
++      request.characters.add(character);
++      fallbacks.set(key, request);
++    }
++  }
++  for (const { family, weight, characters } of fallbacks.values()) {
++    requests.push({ family, weight, sample: [...characters].join(""), fallback: true });
++  }
++  return requests;
+ }
+
+ export async function ensureProjectFonts(project: Pick<Project, "textClips" | "timeline" | "motionCompositions">): Promise<void> {
+diff --git a/packages/core/src/actions/action-executor.test.ts b/packages/core/src/actions/action-executor.test.ts
+index 7c0e2a9..1c06ac4 100644
+--- a/packages/core/src/actions/action-executor.test.ts
++++ b/packages/core/src/actions/action-executor.test.ts
+@@ -135,6 +135,23 @@ describe("ActionExecutor media/import undo", () => {
+ });
+
+ describe("ActionExecutor grouped generated IDs", () => {
++  it("reuses the first free track number without counting named or other tracks", async () => {
++    const executor = new ActionExecutor();
++    const project = makeProject();
++    const add = (id: string, params: Record<string, unknown>) =>
++      executor.execute({ id, type: "track/add", params: { trackId: id, ...params }, timestamp: 1 } as Action, project);
++    await add("named", { trackType: "video", mode: "standard", name: "Dialogue" });
++    await add("track3", { trackType: "video", mode: "standard", name: "Track 3" });
++    await add("video2", { trackType: "video", name: "Video 2" });
++    await add("first", { trackType: "video", mode: "standard" });
++    await add("second", { trackType: "video", mode: "standard" });
++    await add("video", { trackType: "video" });
++    await add("audio", { trackType: "audio" });
++    expect(Object.fromEntries(project.timeline.tracks.map(({ id, name }) => [id, name]))).toMatchObject({
++      named: "Dialogue", track3: "Track 3", first: "Track 1", second: "Track 2", video: "Video 1", audio: "Audio 1",
++    });
++  });
++
+   it("undoes every rapidly-added track in one history group", async () => {
+     const executor = new ActionExecutor();
+     const project = makeProject();
+diff --git a/packages/core/src/actions/action-executor.ts b/packages/core/src/actions/action-executor.ts
+index cafbac9..7e9143c 100644
+--- a/packages/core/src/actions/action-executor.ts
++++ b/packages/core/src/actions/action-executor.ts
+@@ -726,24 +726,16 @@ export class ActionExecutor {
+           text: "Text",
+           graphics: "Graphics",
+         };
+-        const trackCount =
+-          timeline.tracks.filter((track: MutableTrack) =>
+-            params.mode === "standard"
+-              ? track.mode === "standard"
+-              : track.type === params.trackType,
+-          ).length + 1;
++        const prefix = params.mode === "standard" ? "Track" : trackNames[params.trackType] || params.trackType;
++        const usedNames = new Set(timeline.tracks.map((track) => track.name));
++        let nextNumber = 1;
++        while (usedNames.has(`${prefix} ${nextNumber}`)) nextNumber++;
+         const newTrack: MutableTrack = {
+           id: params.trackId ?? this.genId("track-"),
+           type: params.trackType as Track["type"],
+           mode: params.mode,
+           role: params.role,
+-          name:
+-            params.name ??
+-            `${
+-              params.mode === "standard"
+-                ? "Track"
+-                : trackNames[params.trackType] || params.trackType
+-            } ${trackCount}`,
++          name: params.name ?? `${prefix} ${nextNumber}`,
+           clips: [],
+           transitions: [],
+           locked: false,
+diff --git a/packages/core/src/captions/caption-layout.ts b/packages/core/src/captions/caption-layout.ts
+index 5d5fe21..ce9a433 100644
+--- a/packages/core/src/captions/caption-layout.ts
++++ b/packages/core/src/captions/caption-layout.ts
+@@ -1,4 +1,5 @@
+ import type { CueSettings, Subtitle, SubtitleStyle } from "../types/timeline";
++import { textFontStack } from "../text/font-stack";
+
+ /**
+  * One layout for burned-in captions, shared by the preview canvas and the
+@@ -42,13 +43,9 @@ export const DEFAULT_CAPTION_STYLE: SubtitleStyle = {
+   position: "bottom",
+ };
+
+-const GENERIC_CSS_FAMILIES = new Set(["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui"]);
+-
+ /** CSS font shorthand for a caption. Generic families must not be quoted or the browser treats them as a missing font name (serif fallback). */
+ export function captionFont(fontSize: number, fontFamily: string | undefined): string {
+-  const family = (fontFamily || "Inter").trim();
+-  const css = GENERIC_CSS_FAMILIES.has(family.toLowerCase()) ? family.toLowerCase() : `"${family}"`;
+-  return `bold ${fontSize}px ${css}, sans-serif`;
++  return `bold ${fontSize}px ${textFontStack(fontFamily ?? "Inter")}`;
+ }
+ const LINE_HEIGHT_RATIO = 1.3;
+ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+diff --git a/packages/core/src/captions/sbv-ttml.test.ts b/packages/core/src/captions/sbv-ttml.test.ts
+index e2f19dd..ddcb0aa 100644
+--- a/packages/core/src/captions/sbv-ttml.test.ts
++++ b/packages/core/src/captions/sbv-ttml.test.ts
+@@ -248,7 +248,7 @@ describe("TTML fidelity", () => {
+   });
+
+   it("writes generic families unquoted for canvas", () => {
+-    expect(captionFont(24, "sans-serif")).toBe("bold 24px sans-serif, sans-serif");
+-    expect(captionFont(24, "Inter")).toBe('bold 24px "Inter", sans-serif');
++    expect(captionFont(24, "sans-serif")).toMatch(/^bold 24px sans-serif,.*sans-serif$/);
++    expect(captionFont(24, "Inter")).toMatch(/^bold 24px "Inter", "Noto Sans TC".*"PingFang TC".*sans-serif$/);
+   });
+ });
+diff --git a/packages/core/src/text/font-stack.ts b/packages/core/src/text/font-stack.ts
+new file mode 100644
+index 0000000..79b7a63
+--- /dev/null
++++ b/packages/core/src/text/font-stack.ts
+@@ -0,0 +1,10 @@
++const genericFamilies = new Set([
++  "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
++  "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "emoji", "math", "fangsong",
++]);
++
++export function textFontStack(family: string): string {
++  const name = family.trim() || "Inter";
++  const primary = genericFamilies.has(name.toLowerCase()) ? name.toLowerCase() : JSON.stringify(name);
++  return `${primary}, "Noto Sans TC", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR", "PingFang TC", "PingFang SC", "Microsoft JhengHei", "Microsoft YaHei", "Hiragino Sans", "Malgun Gothic", sans-serif`;
++}
+diff --git a/packages/core/src/text/index.ts b/packages/core/src/text/index.ts
+index 90c14eb..4de9024 100644
+--- a/packages/core/src/text/index.ts
++++ b/packages/core/src/text/index.ts
+@@ -1,4 +1,5 @@
+ export * from "./types";
++export { textFontStack } from "./font-stack";
+ export * from "./title-engine";
+ export * from "./rich-text";
+ export * from "./rich-text-layout";
+diff --git a/packages/core/src/text/rich-text-layout.test.ts b/packages/core/src/text/rich-text-layout.test.ts
+index 3b332f0..0ba9b5b 100644
+--- a/packages/core/src/text/rich-text-layout.test.ts
++++ b/packages/core/src/text/rich-text-layout.test.ts
+@@ -140,7 +140,7 @@ describe("draw order", () => {
+   it("paints the box, then strokes behind, the fill, then strokes over; only the first pass casts the shadow", () => {
+     const { ctx, log } = recordingCtx();
+     const style: TextStyle = {
+-      ...base, shadowColor: "#000000", shadowBlur: 4,
++      ...base, color: "#ffffff", shadowColor: "#000000", shadowBlur: 4,
+       backgroundBox: { color: "#222", paddingX: 8, paddingY: 4, radius: 0 },
+       strokes: [{ color: "#f00", width: 8 }, { color: "#00f", width: 3, position: "over" }, { color: "#0f0", width: 2 }],
+     };
+diff --git a/packages/core/src/text/rich-text-render.ts b/packages/core/src/text/rich-text-render.ts
+index fbdbc55..6cbf1f5 100644
+--- a/packages/core/src/text/rich-text-render.ts
++++ b/packages/core/src/text/rich-text-render.ts
+@@ -7,6 +7,7 @@ import {
+   type ResolvedRunStyle,
+ } from "./rich-text";
+ import type { TextFill, TextRun, TextStyle } from "./types";
++import { textFontStack } from "./font-stack";
+ import type { CharacterAnimationState as CharacterState } from "./text-animation";
+
+ type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+@@ -37,7 +38,7 @@ function chunkSegment(text: string, style: ResolvedRunStyle, ctx: Ctx): Chunk[]
+
+ function fontFor(style: ResolvedRunStyle, scale = 1): string {
+   const weight = typeof style.fontWeight === "number" ? String(style.fontWeight) : style.fontWeight;
+-  return `${style.fontStyle} ${weight} ${style.fontSize * scale}px "${style.fontFamily}"`;
++  return `${style.fontStyle} ${weight} ${style.fontSize * scale}px ${textFontStack(style.fontFamily)}`;
+ }
+
+ /** Set every canvas text property a run controls; `font` first because it resets the others. */
+diff --git a/packages/core/src/text/rich-text.test.ts b/packages/core/src/text/rich-text.test.ts
+index b4895fa..14f5d10 100644
+--- a/packages/core/src/text/rich-text.test.ts
++++ b/packages/core/src/text/rich-text.test.ts
+@@ -132,7 +132,7 @@ describe("serialization and lazy migration", () => {
+     expect(isRichTextClip(clip)).toBe(false);
+     expect(migrateTextClipRuns(clip)).toBe(clip);
+     expect(resolveRunStyle(DEFAULT_TEXT_STYLE, {})).toMatchObject({ fontFamily: "Inter", fontSize: 48, baselineShift: 0, ligatures: true });
+-    expect(resolveStrokes(DEFAULT_TEXT_STYLE)).toEqual([{ color: "#111827", width: 2 }]);
++    expect(resolveStrokes(DEFAULT_TEXT_STYLE)).toEqual([{ color: "#ffffff", width: 6 }]);
+     expect(resolveBackgroundBox(DEFAULT_TEXT_STYLE)).toBeUndefined();
+   });
+
+diff --git a/packages/core/src/text/title-engine.ts b/packages/core/src/text/title-engine.ts
+index bfe59ae..55c445c 100644
+--- a/packages/core/src/text/title-engine.ts
++++ b/packages/core/src/text/title-engine.ts
+@@ -9,6 +9,7 @@ import type {
+   TextLineMetrics,
+ } from "./types";
+ import { DEFAULT_TEXT_STYLE, DEFAULT_TEXT_TRANSFORM } from "./types";
++import { textFontStack } from "./font-stack";
+ import { overlayBlendAlpha } from "../graphics/blend-opacity";
+ import { computeScrollAnchor, scrollProgress } from "./text-scroll";
+ import { textAnimationEngine, type AnimatedTextState } from "./text-animation";
+@@ -603,7 +604,7 @@ export class TitleEngine {
+         ? style.fontWeight.toString()
+         : style.fontWeight;
+
+-    ctx.font = `${style.fontStyle} ${fontWeight} ${style.fontSize}px "${style.fontFamily}"`;
++    ctx.font = `${style.fontStyle} ${fontWeight} ${style.fontSize}px ${textFontStack(style.fontFamily)}`;
+     ctx.fillStyle = style.color;
+     ctx.textAlign = style.textAlign as CanvasTextAlign;
+     ctx.textBaseline = "middle";
+diff --git a/packages/core/src/text/types.ts b/packages/core/src/text/types.ts
+index a947d5c..2e9b612 100644
+--- a/packages/core/src/text/types.ts
++++ b/packages/core/src/text/types.ts
+@@ -281,9 +281,9 @@ export const DEFAULT_TEXT_STYLE: TextStyle = {
+   fontSize: 48,
+   fontWeight: "bold",
+   fontStyle: "normal",
+-  color: "#ffffff",
+-  strokeColor: "#111827",
+-  strokeWidth: 2,
++  color: "#111827",
++  strokeColor: "#ffffff",
++  strokeWidth: 6,
+   textAlign: "center",
+   verticalAlign: "middle",
+   lineHeight: 1.2,
+diff --git a/packages/core/src/video/overlay-three-renderer.ts b/packages/core/src/video/overlay-three-renderer.ts
+index 64d7b8d..82d66e7 100644
+--- a/packages/core/src/video/overlay-three-renderer.ts
++++ b/packages/core/src/video/overlay-three-renderer.ts
+@@ -2,6 +2,7 @@ import * as THREE from "three";
+ import { TextGeometry } from "three/examples/jsm/geometries/TextGeometry.js";
+ import { FontLoader, type Font } from "three/examples/jsm/loaders/FontLoader.js";
+ import type { TextClip } from "../text/types";
++import { textFontStack } from "../text/font-stack";
+ import type { Transform } from "../types/timeline";
+ import type { ShapeClip, SVGClip, StickerClip } from "../graphics/types";
+ import type { BlendMode } from "./types";
+@@ -210,7 +211,7 @@ export class ThreeJSLayerRenderer {
+           ? 700
+           : 400;
+
+-    ctx.font = `${style.fontStyle} ${fontWeight} ${style.fontSize}px "${style.fontFamily}"`;
++    ctx.font = `${style.fontStyle} ${fontWeight} ${style.fontSize}px ${textFontStack(style.fontFamily)}`;
+     ctx.fillStyle = style.color;
+     ctx.textAlign = style.textAlign as CanvasTextAlign;
+     ctx.textBaseline = "middle";
+@@ -366,7 +367,7 @@ export class ThreeJSLayerRenderer {
+       const measurement = this.textMeasurementContext ??= createOverlayCanvas(1, 1)
+         .getContext("2d") as OverlayContext2D;
+       const style = textClip.style;
+-      measurement.font = `${style.fontStyle} ${style.fontWeight} ${fontSize}px "${style.fontFamily}"`;
++      measurement.font = `${style.fontStyle} ${style.fontWeight} ${fontSize}px ${textFontStack(style.fontFamily)}`;
+       measurement.textAlign = style.textAlign as CanvasTextAlign;
+       measurement.textBaseline = "middle";
+       if ("letterSpacing" in measurement) measurement.letterSpacing = `${style.letterSpacing}px`;
+diff --git a/packages/ui/src/components/color-picker.tsx b/packages/ui/src/components/color-picker.tsx
+index 23dd0a5..eb24e27 100644
+--- a/packages/ui/src/components/color-picker.tsx
++++ b/packages/ui/src/components/color-picker.tsx
+@@ -239,10 +239,7 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
+     )
+
+     const handleTextChange = React.useCallback(
+-      (event: React.ChangeEvent<HTMLInputElement>) => {
+-        const nextValue = event.target.value
+-        setTextValue(nextValue)
+-
++      (nextValue: string) => {
+         if (allowTransparent && nextValue.trim().toLowerCase() === TRANSPARENT) {
+           onChange(TRANSPARENT)
+           return
+@@ -250,13 +247,15 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
+
+         const nextParsed = parseColor(nextValue)
+         const normalizedHex = normalizeHex(nextValue)
+-        const isRgbString = /^rgba?\(/i.test(nextValue.trim())
++        const isRgbString = /^rgba?\(.*\)$/i.test(nextValue.trim())
+
+         if (normalizedHex || isRgbString) {
+           onChange(formatColor(nextParsed.hex, nextParsed.alpha, showAlpha))
++        } else {
++          setTextValue(value)
+         }
+       },
+-      [allowTransparent, onChange, showAlpha],
++      [allowTransparent, onChange, showAlpha, value],
+     )
+
+     return (
+@@ -376,7 +375,14 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
+               aria-label={t("{label} value", { label })}
+               type="text"
+               value={textValue}
+-              onChange={handleTextChange}
++              onChange={(event) => setTextValue(event.target.value)}
++              onBlur={(event) => handleTextChange(event.target.value)}
++              onKeyDown={(event) => {
++                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
++                  event.preventDefault()
++                  event.currentTarget.blur()
++                }
++              }}
+               placeholder={allowTransparent ? t("#000000 or transparent") : "#000000"}
+               className="h-auto w-full rounded-md border border-border bg-background px-2 py-1.5 text-[11px] font-mono leading-[inherit] text-text-primary outline-none transition-colors focus:border-primary md:text-[11px]"
+             />
+diff --git a/apps/web/src/services/project-fonts.test.ts b/apps/web/src/services/project-fonts.test.ts
+index c9df3e8..ca854b6 100644
+--- a/apps/web/src/services/project-fonts.test.ts
++++ b/apps/web/src/services/project-fonts.test.ts
+@@ -48,5 +48,13 @@ describe("fonts on demand", () => {
+     const modified = { ...project, timeline: { ...project.timeline, subtitles: [{ id: "subtitle", text: "Olá 字幕", startTime: 0, endTime: 1, style: { fontFamily: "Inter", fontSize: 24, color: "white", backgroundColor: "black", position: "bottom" as const } }] } };
+-    expect(collectProjectFonts(modified)).toEqual([{ family: "Inter", weight: "700", sample: "Olá 字幕" }]);
++    expect(collectProjectFonts(modified)).toEqual([
++      { family: "Inter", weight: "700", sample: "Olá 字幕" },
++      { family: "Noto Sans TC", weight: "700", sample: "字幕", fallback: true },
++    ]);
++    Object.defineProperty(document, "fonts", { value: {
++      load,
++      *[Symbol.iterator]() { yield { family: "Noto Sans TC" }; },
++    }, configurable: true });
+     await ensureProjectFonts(modified);
+     expect(load).toHaveBeenCalledWith('700 48px "Inter"', "Olá 字幕");
++    expect(load).toHaveBeenCalledWith('700 48px "Noto Sans TC"', "字幕");
+   });
