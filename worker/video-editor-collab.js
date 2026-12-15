@@ -53,8 +53,8 @@ export async function handleVideoCollab(request, env, url) {
     if (!creating) return await room(roomId).fetch(post("https://room/ticket", { subject: await collaboratorId(roomId, user.sub) }));
 
     const id = `r_${random(16)}`;
-    const editorKey = random(24);
-    const viewerKey = random(24);
+    const editorKey = `editor_${random(24)}`;
+    const viewerKey = `viewer_${random(24)}`;
     const result = await room(id).fetch(post("https://room/init", {
       editorHash: await sha256(editorKey), viewerHash: await sha256(viewerKey), owner: await collaboratorId(id, user.sub),
     }));
@@ -158,10 +158,21 @@ export class VideoEditorRoom extends ProjectRoom {
     const text = typeof message === "string" ? message : new TextDecoder().decode(message);
     let msg;
     try { msg = JSON.parse(text); } catch { msg = null; }
+    const member = ws.deserializeAttachment();
+    if (member?.role === "viewer" && msg?.type !== "ping" && msg?.type !== "presence") {
+      if (msg?.type !== "hello" || msg.clientId !== member.clientId) return;
+      const meta = this.meta ?? await this.state.storage.get("meta");
+      if (!meta || await this.roleFor(msg.key, meta) !== "viewer") return;
+    }
     if (msg?.type !== "agent-result") return super.onMessage(ws, message);
     const pending = this.pending.get(msg.id);
     if (!pending || pending.editor !== ws || ws.deserializeAttachment()?.role !== "editor") return;
     this.pending.delete(msg.id);
     pending.reply(msg.ok ? { result: msg.result } : { error: msg.error ?? "The editor rejected this step.", status: 422 });
+  }
+
+  async roleFor(key, meta) {
+    const role = await super.roleFor(key, meta);
+    return role === "editor" && meta.editorHash === meta.viewerHash ? "viewer" : role;
   }
 }
