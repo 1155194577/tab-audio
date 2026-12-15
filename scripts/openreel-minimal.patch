@@ -11,7 +11,7 @@
  vi.mock("./EditorActionRail", () => ({ EditorActionRail: () => <nav>Tools</nav> }));
  vi.mock("./AssetsPanel", () => ({ AssetsPanel: () => <input aria-label="Media search" /> }));
  vi.mock("./InspectorPanel", () => ({ InspectorPanel: () => <input aria-label="Clip title" /> }));
-@@ -84,7 +86,28 @@
+@@ -84,7 +86,40 @@
      } });
      vi.spyOn(useProjectStore.getState(), "initializeAutoSave").mockResolvedValue();
    });
@@ -37,6 +37,18 @@
 +    expect(view.getByLabelText("Video preview")).toBe(preview);
 +    expect(useProjectStore.getState().project).toBe(project);
 +    expect(useTimelineStore.getState().playheadPosition).toBe(2.5);
++  });
++
++  it("returns to a usable Studio panel on a tablet with AI hidden", async () => {
++    vi.stubEnv("BASE_URL", "/video/editor/");
++    resize(900);
++    const view = render(<EditorInterface />);
++    await view.findByLabelText("AI message");
++    expect(view.container.querySelector(".editor-compact")).toBeInTheDocument();
++    fireEvent.click(view.getByRole("button", { name: "Studio" }));
++    expect(view.getByLabelText("Timeline")).not.toHaveAttribute("hidden");
++    expect(view.container.querySelector(".editor-shell")).toHaveAttribute("data-compact-panel", "timeline");
++    expect(useUIStore.getState().panels.agentChat.visible).toBe(false);
 +  });
  
    it("keeps playback and local relinking but removes editing controls for a collaboration viewer", async () => {
@@ -243,6 +255,30 @@
      </div>
    );
  };
+--- a/apps/web/src/components/editor/Toolbar.quick-export.test.tsx
++++ b/apps/web/src/components/editor/Toolbar.quick-export.test.tsx
+@@ -60,6 +60,21 @@
+ }
+ 
+ describe("shared header export and retained quick presets", () => {
++  it("cancels a running export from the minimal header", () => {
++    Object.assign(runner.state, { isExporting: true, progress: 42 });
++    render(<Toolbar minimal />);
++    fireEvent.click(screen.getByRole("button", { name: "Cancel export" }));
++    expect(runner.cancel).toHaveBeenCalledOnce();
++    expect(screen.queryByRole("dialog")).toBeNull();
++  });
++  it("explains a failed minimal export and lets the user retry", async () => {
++    runner.state.error = "Not enough storage to save the video";
++    render(<Toolbar minimal />);
++    expect(screen.getByRole("alert")).toHaveTextContent("Not enough storage to save the video");
++    fireEvent.click(screen.getByRole("button", { name: "Retry export" }));
++    expect(runner.resetError).toHaveBeenCalledOnce();
++    expect(await screen.findByRole("dialog")).toHaveTextContent("Export settings");
++  });
+   it("opens settings from one main Export button and preserves quick video settings in File", async () => {
+     render(<Toolbar />);
+     expect(screen.queryByRole("button", { name: "Export options" })).toBeNull();
 --- a/apps/web/src/components/editor/Toolbar.tsx
 +++ b/apps/web/src/components/editor/Toolbar.tsx
 @@ -1,4 +1,5 @@
