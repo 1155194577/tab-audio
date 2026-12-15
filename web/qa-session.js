@@ -23,6 +23,17 @@ export function clearQASession(storage) {
   storage.removeItem(storageKey);
 }
 
+export async function restoreQASession(session, loadUsage, clear, now = Date.now() / 1000) {
+  if (!session) return null;
+  if (session.expiresAt > now) {
+    const response = await loadUsage(session);
+    if (response.ok) return { profile: { name: "QA tester", qa: true }, initialUsage: await response.json() };
+    if (response.status !== 401) return { failed: true };
+  }
+  clear();
+  return null;
+}
+
 export function qaAccountRequest(origin, path, options, session) {
   const url = new URL(path, origin);
   if (url.origin !== origin) throw new Error("QA credentials are only for Tab Audio");
