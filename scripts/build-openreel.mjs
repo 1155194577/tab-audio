@@ -47,7 +47,8 @@ const shellBridge = "web/video-editor-shell.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
   "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
   "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch",
-  "openreel-tab-audio-comfy.patch", "openreel-tab-audio-timeline-drop.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-comfy.patch", "openreel-tab-audio-timeline-drop.patch",
+  "openreel-tab-audio-text-ux.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
