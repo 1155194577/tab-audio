@@ -716,6 +716,7 @@ export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fe
     let candidate;
     const attempts = [];
     const finish = async (response, error = null) => {
+      if (response.status >= 400 && response.status < 500 && !attempts.length) return response;
       await logChatOutcome(env.DB, ctx, account, started, {
         status: response.status, error, requestedModel, attempts,
         provider: candidate?.provider ?? null, model: candidate?.id ?? null,
@@ -756,7 +757,7 @@ export async function handleOpenAIV1(request, env, url, readBody, { fetcher = fe
         ? [...models.filter(model => model.vision), ...models.filter(model => !model.vision)]
         : models;
     } else {
-      if (!match) return reject(`Model not found: ${requested}`, 404, { param: "model", code: "model_not_found" }, "Model not found");
+      if (!match) return reject(`Model not found: ${requested}`, 404, { param: "model", code: "model_not_found" });
       candidates = [match];
     }
 

@@ -404,6 +404,7 @@ test("POST /v1/chat/completions enforces monthly quota and refunds failed upstre
   const exhaustedRes = await handleOpenAIV1(exhaustedReq, { ...gatewayEnv, DB: exhaustedDb }, new URL(exhaustedReq.url), readBody);
   assert.equal(exhaustedRes.status, 429);
   assert.equal((await exhaustedRes.json()).error.code, "rate_limit_exceeded");
+  assert.deepEqual(exhaustedDb.events, []);
 
   const refundDb = await mockDb(validKey, { used: 2, limit: 50 });
   const failReq = new Request("https://tab-audio.example/v1/chat/completions", {
@@ -422,6 +423,28 @@ test("POST /v1/chat/completions enforces monthly quota and refunds failed upstre
   assert.equal(logged.data.error, "Vaaya: upstream down");
   assert.deepEqual(logged.data.attempts, [{
     provider: "vaaya", model: "vaaya/free", status: 503, upstreamStatus: 503, error: "Vaaya: upstream down",
+  }]);
+});
+
+test("OpenAI v1 skips local 4xx logs but logs upstream 4xx failures", async () => {
+  const DB = await mockDb();
+  const env = { ...gatewayEnv, DB };
+  const send = (model) => {
+    const req = new Request("https://tab-audio.example/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${validKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "Hi" }] }),
+    });
+    return handleOpenAIV1(req, env, new URL(req.url), readBody, {
+      fetcher: async () => Response.json({ error: { message: "Unsupported parameter" } }, { status: 400 }),
+    });
+  };
+  assert.equal((await send("unknown-model")).status, 404);
+  assert.deepEqual(DB.events, []);
+  assert.equal((await send("vaaya/free")).status, 400);
+  assert.equal(DB.events.length, 1);
+  assert.deepEqual(DB.events[0].data.attempts, [{
+    provider: "vaaya", model: "vaaya/free", status: 400, upstreamStatus: 400, error: "Vaaya: Unsupported parameter",
   }]);
 });
 
