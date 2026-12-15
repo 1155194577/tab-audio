@@ -4,13 +4,14 @@ import { Box, Button, IconButton, InputBase, Slider } from "@mui/material";
 const buttonStyle = { color: "inherit", textTransform: "none", fontSize: 12, minWidth: 0, px: 1.5, borderRadius: 2 };
 
 /** Small MUI controls; editing and playback remain owned by OpenReel. */
-export function MinimalHeader({ name, onNameChange, onNameCommit, onNameKeyDown, onExport, exportLabel, exportTitle, exportDisabled, exportError, onShare, onStudio }) {
+export function MinimalHeader({ name, onNameChange, onNameCommit, onNameKeyDown, onExport, exportLabel, exportTitle, exportDisabled, exportError, onShare, onStudio, accountControl }) {
   return <Box className="minimal-topbar" sx={{ display: "flex", alignItems: "center", gap: 1, width: "100%", px: 2, minHeight: 48, color: "var(--fg)", bgcolor: "var(--bg-1)" }}>
     <InputBase value={name} onChange={event => onNameChange(event.target.value)} onBlur={onNameCommit} onKeyDown={onNameKeyDown}
       inputProps={{ "aria-label": "Project name" }} sx={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600, color: "inherit" }}/>
     <Button sx={buttonStyle} onClick={onExport} title={exportTitle} aria-label={exportTitle} disabled={exportDisabled}>{exportLabel}</Button>
     <Button sx={buttonStyle} onClick={onShare}>Share</Button>
     <Button sx={{ ...buttonStyle, border: "1px solid var(--border)" }} onClick={onStudio} aria-label="Switch to Studio">Studio</Button>
+    {accountControl}
     {exportError && <Box role="alert" sx={{ position: "absolute", top: "100%", right: 8, zIndex: 50, maxWidth: "min(400px, 90vw)", p: 1.5, fontSize: 12, color: "var(--fg)", bgcolor: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 1 }}>{exportError}</Box>}
   </Box>;
 }

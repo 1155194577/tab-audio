@@ -259,39 +259,6 @@
 +.workspace-preview-meta > span:last-child {
 +  font-family: ui-monospace, "Noto Sans TC", "Noto Sans JP", monospace;
 +}
---- a/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
-+++ b/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
-@@ -28 +28,3 @@
-+import { TabAudioAIButton } from "../../TabAudioAIButton";
-+import { tabAudioEditor } from "../../../services/tab-audio-ai";
- import {
-@@ -191,4 +193,6 @@
--          <DialogTitle>{t("Connect your AI")}</DialogTitle>
-+          <DialogTitle>{tabAudioEditor ? t("Connect to Tab Audio AI") : t("Connect your AI")}</DialogTitle>
-           <DialogDescription>
--            {t("AI assist edits your timeline for you. Connect the provider you already use, or run a model on your device.")}
-+            {tabAudioEditor
-+              ? t("Use your included monthly credits to ask questions and edit your timeline.")
-+              : t("AI assist edits your timeline for you. Connect the provider you already use, or run a model on your device.")}
-           </DialogDescription>
-@@ -201 +205,6 @@
--      <ToggleGroup type="single" value="provider" role="radiogroup" aria-label={t("How to power AI assist")} className="workspace-ai-plans">
-+      {tabAudioEditor ? <TabAudioAIButton onConnect={() => {
-+        useSettingsStore.getState().setAgentDryRun(dryRun);
-+        useUIStore.getState().setPanelVisible("agentChat", true);
-+        onClose();
-+      }} /> : (
-+      <ToggleGroup type="single" value="provider" role="radiogroup" aria-label={t("How to power AI assist")} className="workspace-ai-plans">
-@@ -210,0 +220 @@
-+      )}
---- a/apps/web/src/components/onboarding/ai/ConnectModel.tsx
-+++ b/apps/web/src/components/onboarding/ai/ConnectModel.tsx
-@@ -14 +14,3 @@
-+import { TabAudioAIButton } from "../../TabAudioAIButton";
-+import { tabAudioEditor } from "../../../services/tab-audio-ai";
- import { detectOllama } from "../../../services/ollama-detect";
-@@ -166,0 +169 @@
-+      {tabAudioEditor && <TabAudioAIButton onConnect={onContinue} />}
 --- a/apps/web/src/services/agent/direct-llm-transport.ts
 +++ b/apps/web/src/services/agent/direct-llm-transport.ts
 @@ -3,0 +4 @@
