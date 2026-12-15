@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 
 import modal
-from modal.exception import FunctionTimeoutError, OutputExpiredError
+from modal.exception import FunctionTimeoutError, OutputExpiredError, TimeoutError as ModalTimeoutError
 
 
 app = modal.App("tab-audio-comfyui")
@@ -53,6 +53,13 @@ def comfy_request(path, payload=None):
 
 
 def generate(kind, graph, job_folder):
+    try:
+        return generate_media(kind, graph, job_folder)
+    except (TimeoutError, ModalTimeoutError) as error:
+        raise RuntimeError("ComfyUI generation timed out.") from error
+
+
+def generate_media(kind, graph, job_folder):
     from workflow import summarize_node_errors
 
     with tempfile.TemporaryDirectory() as working:

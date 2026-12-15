@@ -3,10 +3,24 @@ from unittest.mock import patch
 
 from modal.exception import FunctionTimeoutError, OutputExpiredError
 
-from app import poll_job
+from app import generate, poll_job
 
 
 class JobTests(unittest.TestCase):
+    @patch("app.subprocess.Popen")
+    @patch("app.comfy_request")
+    @patch("app.modal.FunctionCall.from_id")
+    def test_gpu_http_read_timeout_is_a_failed_job(self, from_id, request, popen):
+        popen.return_value.poll.return_value = None
+        for responses in (({}, TimeoutError), ({}, {"prompt_id": "prompt"}, TimeoutError)):
+            with self.subTest(responses=responses):
+                request.side_effect = responses
+                with self.assertRaisesRegex(RuntimeError, "ComfyUI generation timed out") as timeout:
+                    generate("image", {}, "job")
+                self.assertIsInstance(timeout.exception.__cause__, TimeoutError)
+                from_id.return_value.get.side_effect = timeout.exception
+                self.assertEqual(poll_job("fc-failed")["status"], "failed")
+
     @patch("app.modal.FunctionCall.from_id")
     def test_pending_call_is_not_a_failed_job(self, from_id):
         get = from_id.return_value.get
