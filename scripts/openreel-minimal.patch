@@ -1,0 +1,518 @@
+--- a/apps/web/src/components/editor/EditorInterface.responsive.test.tsx
++++ b/apps/web/src/components/editor/EditorInterface.responsive.test.tsx
+@@ -18,7 +18,9 @@
+ vi.mock("../../hooks/useKeyboardShortcuts", () => ({
+   useKeyboardShortcuts: () => ({ showShortcutsOverlay: false, setShowShortcutsOverlay: vi.fn() }),
+ }));
+-vi.mock("./Toolbar", () => ({ Toolbar: () => <header>Toolbar</header> }));
++vi.mock("./Toolbar", () => ({ Toolbar: ({ minimal, onToggleMinimal }: { minimal?: boolean; onToggleMinimal?: () => void }) =>
++  <header>Toolbar<button onClick={onToggleMinimal}>{minimal ? "Studio" : "Minimal"}</button></header>,
++}));
+ vi.mock("./EditorActionRail", () => ({ EditorActionRail: () => <nav>Tools</nav> }));
+ vi.mock("./AssetsPanel", () => ({ AssetsPanel: () => <input aria-label="Media search" /> }));
+ vi.mock("./InspectorPanel", () => ({ InspectorPanel: () => <input aria-label="Clip title" /> }));
+@@ -84,7 +86,40 @@
+     } });
+     vi.spyOn(useProjectStore.getState(), "initializeAutoSave").mockResolvedValue();
+   });
+-  afterEach(() => { cleanup(); mediaListeners.clear(); vi.restoreAllMocks(); resize(originalWidth); });
++  afterEach(() => { cleanup(); mediaListeners.clear(); vi.restoreAllMocks(); vi.unstubAllEnvs(); resize(originalWidth); });
++
++  it("opens the hosted editor in minimal mode and preserves the live project, chat draft and playback across Studio switches", async () => {
++    vi.stubEnv("BASE_URL", "/video/editor/");
++    resize(1440);
++    const project = useProjectStore.getState().project;
++    useTimelineStore.setState({ playheadPosition: 2.5 });
++    const view = render(<EditorInterface />);
++    expect(view.container.querySelector(".editor-minimal")).toBeInTheDocument();
++    const chat = await view.findByLabelText("AI message");
++    const preview = view.getByLabelText("Video preview");
++    fireEvent.change(chat, { target: { value: "Make this warmer" } });
++    fireEvent.click(view.getByRole("button", { name: "Studio" }));
++    expect(view.container.querySelector(".editor-minimal")).toBeNull();
++    fireEvent.click(view.getByRole("button", { name: "Minimal" }));
++    expect(view.container.querySelector(".editor-minimal")).toBeInTheDocument();
++    expect(view.getByLabelText("AI message")).toBe(chat);
++    expect(chat).toHaveValue("Make this warmer");
++    expect(view.getByLabelText("Video preview")).toBe(preview);
++    expect(useProjectStore.getState().project).toBe(project);
++    expect(useTimelineStore.getState().playheadPosition).toBe(2.5);
++  });
++
++  it("returns to a usable Studio panel on a tablet with AI hidden", async () => {
++    vi.stubEnv("BASE_URL", "/video/editor/");
++    resize(900);
++    const view = render(<EditorInterface />);
++    await view.findByLabelText("AI message");
++    fireEvent.click(view.getByRole("button", { name: "Studio" }));
++    expect(view.container.querySelector(".editor-compact")).toBeInTheDocument();
++    expect(view.container.querySelector("#editor-panel-timeline")).not.toHaveAttribute("hidden");
++    expect(view.container.querySelector(".editor-shell")).toHaveAttribute("data-compact-panel", "timeline");
++    expect(useUIStore.getState().panels.agentChat.visible).toBe(false);
++  });
+ 
+   it("keeps playback and local relinking but removes editing controls for a collaboration viewer", async () => {
+     useCollabStore.getState().setSnapshot({ status: "live", role: "viewer", clientId: "viewer", confirmedSeq: 0, pending: 0, peers: [], locks: [] });
+--- a/apps/web/src/components/editor/EditorInterface.tsx
++++ b/apps/web/src/components/editor/EditorInterface.tsx
+@@ -2,6 +2,7 @@
+ import { InterchangeExportReportDialog } from "./InterchangeExportReportDialog";
+ import { InterchangeExportDialog } from "./InterchangeExportDialog";
+ import "./reference-workspace.css";
++import "./tab-audio-minimal.css";
+ import React, { useEffect, useState, useRef, useCallback } from "react";
+ import { Button, Button as ShadcnButton, Dialog, DialogContent, DialogTitle, ScrollArea } from "@openreel/ui";
+ 
+@@ -176,6 +177,12 @@
+ 
+ export const EditorInterface: React.FC = () => {
+   const t = useT();
++  const [minimal, setMinimal] = useState(() => import.meta.env.BASE_URL === "/video/editor/" && window.openreel?.platform !== "desktop");
++  const toggleMinimal = () => {
++    closeChatPip();
++    if (minimal && useHiddenChrome.getState().hidden.includes("toolbar")) useHiddenChrome.getState().toggle("toolbar");
++    setMinimal(value => !value);
++  };
+   const viewer = useCollabStore((state) => state.snapshot?.role === "viewer");
+   const openCollabDialog = useCollabStore((state) => state.openDialog);
+   const [viewerCloudOpen, setViewerCloudOpen] = useState(false);
+@@ -189,7 +196,7 @@
+     useEditorInitialization();
+ 
+   const { showShortcutsOverlay, setShowShortcutsOverlay } =
+-    useKeyboardShortcuts(!viewer);
++    useKeyboardShortcuts(!viewer && !minimal);
+   const shortcutsOverlayLatched = useLatch(showShortcutsOverlay);
+   useAutoSave();
+   useAudioOutputDevice();
+@@ -405,16 +412,16 @@
+   const hiddenChrome = useHiddenChrome((state) => state.hidden);
+   const isHidden = (region: ChromeRegion) => hiddenChrome.includes(region);
+   const chatDetached = useChatPip((state) => state.window !== null);
+-  const chatInGrid = chatVisible && !chatDetached;
++  const chatInGrid = minimal || (chatVisible && !chatDetached);
+   useEffect(() => {
+     if (!chatVisible && chatDetached) closeChatPip();
+   }, [chatVisible, chatDetached]);
+   useEffect(() => {
+-    if (chatVisible) {
++    if (chatVisible || minimal) {
+       setHasOpenedChat(true);
+-      if (compact) setCompactPanel(phone ? "timeline" : "chat");
+     }
+-  }, [chatVisible, compact, phone]);
++    if (chatVisible && !minimal && compact) setCompactPanel(phone ? "timeline" : "chat");
++  }, [chatVisible, compact, phone, minimal]);
+   useEffect(() => {
+     if (handledInspectorRequest.current === inspectorRequest) return;
+     handledInspectorRequest.current = inspectorRequest;
+@@ -621,13 +628,13 @@
+       ref={rootRef}
+       data-compact-panel={compact ? compactPanel : undefined}
+       data-platform={phone ? /Android/i.test(navigator.userAgent) ? "android" : "ios" : undefined}
+-      className={`editor-shell w-full h-full bg-bg text-fg overflow-hidden font-sans select-none relative z-20 flex flex-col ${compact ? "editor-compact" : ""} ${phone ? "editor-phone" : ""}`}
++      className={`editor-shell w-full h-full bg-bg text-fg overflow-hidden font-sans select-none relative z-20 flex flex-col ${!minimal && compact ? "editor-compact" : ""} ${!minimal && phone ? "editor-phone" : ""} ${minimal ? "editor-minimal" : ""}`}
+     >
+-      <div hidden={isHidden("toolbar")} className="contents"><Toolbar /></div>
++      <div hidden={!minimal && isHidden("toolbar")} className="contents"><Toolbar minimal={minimal} onToggleMinimal={toggleMinimal} /></div>
+       <ProjectLockBanner />
+       <MissingFontsBanner />
+ 
+-      {phone && compactPanel !== "timeline" && <div className="mobile-panel-heading">
++      {!minimal && phone && compactPanel !== "timeline" && <div className="mobile-panel-heading">
+         <ShadcnButton variant="ghost" onClick={() => openCompactPanel("timeline")}>{t("Back to timeline")}</ShadcnButton>
+         <span>{compactPanel === "media" ? t("Library") : compactPanel === "chat" ? t("AI assist") : t("Clip controls")}</span>
+       </div>}
+@@ -673,9 +680,9 @@
+           hidden={isHidden("stage")}
+         >
+           <PanelErrorBoundary name="Stage">
+-            <Preview />
+-            {sourceTab === "source" && <SourceMonitor />}
+-            {sourceTab === "multicam" && (
++            <Preview readOnly={minimal} minimal={minimal} />
++            {!minimal && sourceTab === "source" && <SourceMonitor />}
++            {!minimal && sourceTab === "multicam" && (
+               <React.Suspense fallback={null}>
+                 <MulticamMonitor />
+               </React.Suspense>
+@@ -722,7 +729,7 @@
+ 
+             <div
+               id="editor-panel-chat"
+-              hidden={phone || !leftVisible || !chatInGrid || (compact && compactPanel !== "chat")}
++              hidden={!minimal && (phone || !leftVisible || !chatInGrid || (compact && compactPanel !== "chat"))}
+               className="editor-panel bg-bg-1 min-w-0 min-h-0 overflow-hidden workspace-surface"
+               style={{ gridArea: "chat" }}
+             >
+@@ -735,6 +742,7 @@
+                   }
+                 >
+                   <ChatPanel
++                    minimal={minimal}
+                     onClose={() => { setPanelVisible("agentChat", false); if (compact) setCompactPanel("timeline"); }}
+                   />
+                 </React.Suspense>
+@@ -806,7 +814,7 @@
+         </footer>
+       )}
+ 
+-      {phone && <React.Suspense fallback={<div style={{ height: 66, flexShrink: 0 }} role="status" aria-label={t("Loading mobile tools")}/>}><MobileEditorTools onPanel={openCompactPanel}/></React.Suspense>}
++      {!minimal && phone && <React.Suspense fallback={<div style={{ height: 66, flexShrink: 0 }} role="status" aria-label={t("Loading mobile tools")}/>}><MobileEditorTools onPanel={openCompactPanel}/></React.Suspense>}
+       {compact && !phone && (
+         <nav aria-label={t("Editor workspace")} className="editor-workspace-tabs">
+           {([
+@@ -870,8 +878,8 @@
+ 
+       <WorkspaceSaveDialog />
+       <ClipSpeedDialog />
+-      {tourHostWanted ? <React.Suspense fallback={null}><TourHost /></React.Suspense> : null}
+-      <ChromeLayoutMenu />
++      {!minimal && tourHostWanted ? <React.Suspense fallback={null}><TourHost /></React.Suspense> : null}
++      {!minimal && <ChromeLayoutMenu />}
+     </div>
+   );
+ };
+--- a/apps/web/src/components/editor/Preview.tsx
++++ b/apps/web/src/components/editor/Preview.tsx
+@@ -6,6 +6,7 @@
+ import { masksForStabilizedFrame } from "./preview/stabilized-masks";
+ import { usePhoneEditor } from "../../hooks/usePhoneEditor";
+ import { MobilePreviewTransport } from "./mobile/MobilePreviewTransport";
++import { MinimalTransport } from "../../services/tab-audio-minimal-ui.js";
+ import { Button as ShadcnButton, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuCheckboxItem, DropdownMenuSeparator, DropdownMenuLabel, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "@openreel/ui";
+ import { EmptyProjectStart } from "./EmptyProjectStart";
+ import { registerPreviewCanvas } from "./scopes/preview-canvas-registry";
+@@ -851,7 +852,7 @@
+   isPlaceholder?: boolean;
+ }
+ 
+-export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
++export const Preview: React.FC<{ readOnly?: boolean; minimal?: boolean }> = ({ readOnly = false, minimal = false }) => {
+   const t = useT();
+   const phone = usePhoneEditor();
+   const canvasRef = useRef<HTMLCanvasElement>(null);
+@@ -8908,7 +8909,7 @@
+       data-tour="preview"
+       tabIndex={0}
+       aria-label={t("Preview canvas")}
+-      onKeyDown={readOnly ? undefined : handlePreviewKeyDown}
++      onKeyDown={minimal ? event => { if (event.code === "Space" && event.target === event.currentTarget) { event.preventDefault(); togglePlayback(); } } : readOnly ? undefined : handlePreviewKeyDown}
+       onPointerDownCapture={(event) => {
+         const target = event.target as HTMLElement;
+         if (!target.closest("input, textarea, select, button")) {
+@@ -8951,8 +8952,8 @@
+         onMouseUp={handleMouseUp}
+       >
+         <div className="workspace-preview-meta"><span>{settings.width}×{settings.height} · {Math.round(previewFrameSize.width / programWidth * 100)}%</span><span>{previewLabelAt(previewLabelIndex, playheadPosition)}</span></div>
+-        <EmptyProjectStart />
+-        {scopesVisible && (
++        {!minimal && <EmptyProjectStart />}
++        {!minimal && scopesVisible && (
+           <React.Suspense fallback={null}>
+             <ScopesPanel />
+           </React.Suspense>
+@@ -8992,7 +8993,7 @@
+             }}
+           />
+ 
+-          <ProgramMonitorOverlays />
++          {!minimal && <><ProgramMonitorOverlays />
+           {vrViewOn ? (
+             <React.Suspense fallback={null}>
+               <VrMonitorOverlay />
+@@ -9020,6 +9021,7 @@
+             </React.Suspense>
+           )}
+ 
++          </>}
+           {decoderLimitHit && (
+             <div role="status" aria-live="polite" data-testid="decoder-limit-notice" className="absolute left-1/2 top-3 z-30 w-max max-w-[min(92%,34rem)] -translate-x-1/2 rounded-md border border-border bg-bg-2 px-2.5 py-1.5 text-[11px] text-fg-2 shadow-sm">
+               {decoderLimitMessage(decoderFallback)}
+@@ -9027,7 +9029,7 @@
+           )}
+           <PreviewFrameStatus busy={previewFramePending} failed={previewFrameFailed} reason={previewFailureReason} onRetry={() => requestPausedFrame(useTimelineStore.getState().playheadPosition)} />
+ 
+-          {showCompositionGrid && !cropMode ? (
++          <div style={{ display: minimal ? "none" : "contents" }}>{showCompositionGrid && !cropMode ? (
+             <div
+               aria-label={t("Composition grid")}
+               className="pointer-events-none absolute inset-0 z-20"
+@@ -9097,8 +9099,8 @@
+           )}
+ 
+           {/* Mask pen tool: draw / edit Bezier masks directly on the frame */}
+-          {!cropMode && <MaskPenOverlay disabled={isPlaying} />}
+-          {!cropMode && <ObjectMaskOverlay disabled={isPlaying} />}
++          {!cropMode && <MaskPenOverlay disabled={isPlaying} suspended={minimal} />}
++          {!cropMode && <ObjectMaskOverlay disabled={isPlaying} suspended={minimal} />}
+ 
+           {/* Resize/Transform Overlay */}
+           {!cropMode && showResizeHandles && clipBounds && (
+@@ -9221,12 +9223,14 @@
+                   </div>
+                 </div>
+               );
+-            })}
++            })}</div>
+         </div>
+         {exportState.isExporting && <ExportProgressOverlay progress={exportState.progress} phase={exportState.phase} width={videoAreaSize.width} height={videoAreaSize.height} />}
+       </div>
+ 
+-      {phone ? <MobilePreviewTransport position={playheadPosition} duration={actualEndTime} playing={isPlaying} lockedReason={playbackLockedReason ?? null} onTogglePlayback={() => { togglePlayback(); }} onFullscreen={handleFullscreen}>{transportControls}{!readOnly && previewHeader}</MobilePreviewTransport> : transportControls}
++      {minimal ? <MinimalTransport position={playheadPosition} duration={actualEndTime} playing={isPlaying}
++        disabled={Boolean(playbackLockedReason) || exportState.isExporting} onToggle={togglePlayback} onSeek={seekTo}/>
++        : phone ? <MobilePreviewTransport position={playheadPosition} duration={actualEndTime} playing={isPlaying} lockedReason={playbackLockedReason ?? null} onTogglePlayback={() => { togglePlayback(); }} onFullscreen={handleFullscreen}>{transportControls}{!readOnly && previewHeader}</MobilePreviewTransport> : transportControls}
+     </div>
+   );
+ };
+--- a/apps/web/src/components/editor/Toolbar.quick-export.test.tsx
++++ b/apps/web/src/components/editor/Toolbar.quick-export.test.tsx
+@@ -60,6 +60,21 @@
+ }
+ 
+ describe("shared header export and retained quick presets", () => {
++  it("cancels a running export from the minimal header", () => {
++    Object.assign(runner.state, { isExporting: true, progress: 42 });
++    render(<Toolbar minimal />);
++    fireEvent.click(screen.getByRole("button", { name: "Cancel export" }));
++    expect(runner.cancel).toHaveBeenCalledOnce();
++    expect(screen.queryByRole("dialog")).toBeNull();
++  });
++  it("explains a failed minimal export and lets the user retry", async () => {
++    runner.state.error = "Not enough storage to save the video";
++    render(<Toolbar minimal />);
++    expect(screen.getByRole("alert")).toHaveTextContent("Not enough storage to save the video");
++    fireEvent.click(screen.getByRole("button", { name: "Retry export" }));
++    expect(runner.resetError).toHaveBeenCalledOnce();
++    expect(await screen.findByRole("dialog")).toHaveTextContent("Export settings");
++  });
+   it("opens settings from one main Export button and preserves quick video settings in File", async () => {
+     render(<Toolbar />);
+     expect(screen.queryByRole("button", { name: "Export options" })).toBeNull();
+--- a/apps/web/src/components/editor/Toolbar.tsx
++++ b/apps/web/src/components/editor/Toolbar.tsx
+@@ -1,4 +1,5 @@
+ import { useLatch } from "./use-latch";
++import { MinimalHeader } from "../../services/tab-audio-minimal-ui.js";
+ import { usePhoneEditor } from "../../hooks/usePhoneEditor";
+ import { MobileEditorHeader } from "./mobile/MobileEditorHeader";
+ import { autoSaveManager } from "../../services/auto-save";
+@@ -54,7 +55,7 @@
+ const TabAudioCloudDialog = lazy(() => import("../TabAudioCloudDialog").then((m) => ({ default: m.TabAudioCloudDialog })));
+ 
+ 
+-export const Toolbar: React.FC = () => {
++export const Toolbar: React.FC<{ minimal?: boolean; onToggleMinimal?: () => void }> = ({ minimal = false, onToggleMinimal }) => {
+   const t = useT();
+   const phone = usePhoneEditor();
+   const isDesktop = typeof window !== "undefined" && window.openreel?.platform === "desktop";
+@@ -325,13 +326,19 @@
+   );
+ 
+   return (
+-    <header className={`${phone ? "mobile-editor-header" : "workspace-topbar flex items-center border-b border-border"} shrink-0 z-30 relative ${showAccount && !phone ? "workspace-topbar-tab-audio" : ""} ${isDesktop ? `workspace-native-${nativePlatform}` : ""}`} style={isDesktop ? { WebkitAppRegion: "drag" } as React.CSSProperties : undefined}>
++    <header className={`${minimal ? "border-b border-border" : phone ? "mobile-editor-header" : "workspace-topbar flex items-center border-b border-border"} shrink-0 z-30 relative ${!minimal && showAccount && !phone ? "workspace-topbar-tab-audio" : ""} ${isDesktop ? `workspace-native-${nativePlatform}` : ""}`} style={isDesktop ? { WebkitAppRegion: "drag" } as React.CSSProperties : undefined}>
+       {aiConnectionLatched && (
+         <Suspense fallback={null}>
+           <AIConnectionDialog />
+         </Suspense>
+       )}
+-      {phone ? <MobileEditorHeader
++      {minimal ? <MinimalHeader name={projectNameDraft} onNameChange={setProjectNameDraft} onNameCommit={commitProjectName}
++        onNameKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => { if (event.key === "Enter") event.currentTarget.blur(); }}
++        onExport={() => { if (exportState.isExporting) handleCancelExport(); else { if (exportState.error) resetError(); openExportDialog(); } }}
++        exportLabel={exportState.isExporting ? `Cancel · ${Math.round(exportState.progress)}%` : exportState.error ? "Retry export" : exportState.complete ? "Saved" : "Export"}
++        exportTitle={exportState.isExporting ? "Cancel export" : exportState.error ? "Retry export" : "Export"}
++        exportDisabled={exportState.complete} exportError={exportState.error}
++        onShare={openCollabDialog} onStudio={onToggleMinimal} /> : phone ? <><ShadcnButton className="shrink-0" onClick={onToggleMinimal}>Minimal</ShadcnButton><MobileEditorHeader
+         onAI={() => useUIStore.getState().setPanelVisible("agentChat", true)}
+         onExport={() => { if (exportState.isExporting) handleCancelExport(); else { if (exportState.error) resetError(); openExportDialog(); } }}
+         exportLabel={exportState.isExporting ? `${Math.round(exportState.progress)}%` : exportState.error ? "Retry" : exportState.complete ? "Saved" : "Export"}
+@@ -340,7 +347,7 @@
+           state={exportState} disabled={false} compact onOpen={openExportDialog} onCancel={handleCancelExport} onDismissError={resetError} />}
+         accountControl={accountControl}
+         menu={<><EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)}/>{projectSharing}</>}
+-      /> : <><ProjectSwitcher trigger={<ShadcnButton variant="ghost" className="workspace-brand p-0 h-auto" aria-label={t("Project menu")}>
++      /></> : <><ProjectSwitcher trigger={<ShadcnButton variant="ghost" className="workspace-brand p-0 h-auto" aria-label={t("Project menu")}>
+         <img src="/favicon.svg" alt="" />Tab Audio
+       </ShadcnButton>} />
+       <EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)} />
+@@ -353,6 +360,7 @@
+         <WorkspaceSaveStatus />
+       </div>
+       <div className="workspace-actions">
++        {onToggleMinimal && <ShadcnButton variant="ghost" onClick={onToggleMinimal} aria-label="Switch to minimal editor">Minimal</ShadcnButton>}
+         <div role="group" aria-label={t("Editing mode")} className="workspace-mode">
+           <ShadcnButton variant="ghost" aria-pressed={!aiMode} onClick={() => useUIStore.getState().setPanelVisible("agentChat", false)}>{t("Manual")}</ShadcnButton>
+           <ShadcnButton variant="ghost" aria-pressed={aiMode} onClick={() => { const c = useAIConnectionStore.getState(); if (!c.model.trim() || (!c.apiKey && c.provider !== "compatible")) useEditorWorkspaceStore.getState().setAIConnectionOpen(true); else useUIStore.getState().setPanelVisible("agentChat", true); }}><EditorHeaderIcon kind="ai" /> {t("AI assist")}</ShadcnButton>
+--- a/apps/web/src/components/editor/chat/ChatComposer.tsx
++++ b/apps/web/src/components/editor/chat/ChatComposer.tsx
+@@ -9,7 +9,7 @@
+ import { useMediaMentions } from "./MediaMentions";
+ import { useChatAttachments } from "./ChatAttachments";
+ 
+-export function ChatComposer({ text, onTextChange: setText }: { text: string; onTextChange: Dispatch<SetStateAction<string>> }): JSX.Element {
++export function ChatComposer({ text, onTextChange: setText, minimal = false, mediaAttach }: { text: string; onTextChange: Dispatch<SetStateAction<string>>; minimal?: boolean; mediaAttach?: React.ReactNode }): JSX.Element {
+   const t = useT();
+   const status = useChatStore((s) => s.status);
+   const send = useChatStore((s) => s.send);
+@@ -61,7 +61,7 @@
+           </Button>
+         ))}
+       </div>
+-      <div className="workspace-chat-input" onDragOver={attachments.onDragOver} onDrop={attachments.onDrop}>
++      <div className="workspace-chat-input" onDragOver={minimal ? undefined : attachments.onDragOver} onDrop={minimal ? undefined : attachments.onDrop}>
+         {mentions.suggestions}
+         {attachments.previews}
+         <Textarea
+@@ -73,7 +73,7 @@
+           onKeyDown={onKeyDown}
+           onPaste={attachments.onPaste}
+           rows={2}
+-          placeholder={t("Describe an edit… e.g. “make a 9:16 version with captions”")}
++          placeholder={minimal ? "Ask for a change…" : t("Describe an edit… e.g. “make a 9:16 version with captions”")}
+           className="block w-full resize-none bg-transparent p-0 text-fg outline-none placeholder:text-fg-muted"
+         />
+         <div className="workspace-chat-input-footer">
+@@ -81,7 +81,7 @@
+             <span>{t("@Timeline 1")}</span>
+             <span>{t("Project context")}</span>
+           </div>
+-          {attachments.button}
++          {minimal ? mediaAttach : attachments.button}
+           {busy ? (
+             <Button
+               type="button"
+--- a/apps/web/src/components/editor/chat/ChatPanel.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.tsx
+@@ -1,4 +1,5 @@
+ import type { JSX } from "react";
++import { useMinimalMedia } from "../../../services/tab-audio-minimal-media";
+ import { lazy, Suspense, useEffect, useRef, useState } from "react";
+ import { createPortal } from "react-dom";
+ import {
+@@ -112,7 +113,8 @@
+   );
+ }
+ 
+-export function ChatPanel({ onClose }: { onClose?: () => void }): JSX.Element {
++export function ChatPanel({ onClose, minimal = false }: { onClose?: () => void; minimal?: boolean }): JSX.Element {
++  const media = useMinimalMedia();
+   const t = useT();
+   useEffect(observeAIHistory, []);
+   const phone = usePhoneEditor();
+@@ -260,7 +262,7 @@
+             </DropdownMenuContent>
+   );
+   const conversation = <>
+-    {messages.length === 0 ? <EmptyState hasOpenProject={hasOpenProject} compact={phone}/> : messages.map((message, index) =>
++    {messages.length === 0 ? minimal ? <div className="flex h-full flex-col justify-center text-left"><p className="text-sm font-medium">What would you like to make?</p><p className="mt-2 text-xs leading-relaxed text-fg-muted">Drop your media here, then tell me how you want your video to look.</p></div> : <EmptyState hasOpenProject={hasOpenProject} compact={phone}/> : messages.map((message, index) =>
+       phone && message.editSummary ? <MobileAIResultCard key={message.id} message={message}
+         isLatest={index === messages.length - 1} kept={keptTurn === message.id} onKeep={() => setKeptTurn(message.id)}/>
+       : <ChatMessage key={message.id} message={message} pending={busy && index === messages.length - 1 && message.role === "assistant"}/>
+@@ -276,14 +278,15 @@
+   </>;
+   const configured = isConnectionReady(connection);
+   const providerName = aiProviderLabel(connection.provider, connection.baseUrl);
+-  if (phone) return <Suspense fallback={null}><MobileAISheet open={open && !connectionOpen} onOpenChange={next => { if (!next) { if (onClose) onClose(); else useUIStore.getState().setPanelVisible("agentChat", false); } }}
++  if (phone && !minimal) return <Suspense fallback={null}><MobileAISheet open={open && !connectionOpen} onOpenChange={next => { if (!next) { if (onClose) onClose(); else useUIStore.getState().setPanelVisible("agentChat", false); } }}
+     draft={draft} onDraftChange={setDraft} activity={messages} error={error} pendingConfirm={pendingConfirm}
+     provider={<DropdownMenu><DropdownMenuTrigger asChild><ShadcnButton variant="ghost" className="mobile-ai-provider" aria-label={t("AI connection and conversation actions")}>
+       <span className={configured ? "is-configured" : ""} aria-hidden/><span>{configured ? `${providerName} · ${aiModelLabel(connection.provider, connection.model)}` : t("Connect a model")}</span>
+     </ShadcnButton></DropdownMenuTrigger>{actionMenu}</DropdownMenu>}
+     auxiliary={auxiliary}>{conversation}</MobileAISheet></Suspense>;
+   const chatPanel = (
+-    <div className="workspace-chat relative flex h-full flex-col bg-bg-1 text-fg" data-tour="ai-chat">
++    <div className="workspace-chat relative flex h-full flex-col bg-bg-1 text-fg" data-tour="ai-chat"
++      onDragOver={minimal ? media.onDragOver : undefined} onDrop={minimal ? media.onDrop : undefined}>
+       <header className="workspace-chat-header">
+         <span className="shrink-0 text-[13px] font-semibold text-fg">
+           {t("Assistant")}
+@@ -360,10 +363,10 @@
+         <div className="workspace-chat-log-content">{conversation}</div>
+       </ScrollArea>
+ 
+-      <ChatComposer text={draft} onTextChange={setDraft}/>
+-      <Suspense fallback={null}><CoachMarks/></Suspense>
++      {minimal && media.status}
++      <ChatComposer text={draft} onTextChange={setDraft} minimal={minimal} mediaAttach={media.button}/>
++      {!minimal && <Suspense fallback={null}><CoachMarks/></Suspense>}
+     </div>
+   );
+   return pipWindow ? createPortal(chatPanel, pipWindow.document.body) : chatPanel;
+ }
+-
+--- a/apps/web/src/components/editor/preview/MaskPenOverlay.tsx
++++ b/apps/web/src/components/editor/preview/MaskPenOverlay.tsx
+@@ -76,14 +76,14 @@
+  * Each gesture is one undo step; on a keyframed mask the edit becomes a path
+  * keyframe at the playhead.
+  */
+-export function MaskPenOverlay({ disabled = false }: { disabled?: boolean }) {
++export function MaskPenOverlay({ disabled = false, suspended = false }: { disabled?: boolean; suspended?: boolean }) {
+   // The armed overlay follows the playhead; keep that subscription (a re-render
+   // per playback tick) out of the editor entirely while the pen is off.
+   const armed = useMaskPenStore((s) => s.active);
+-  return armed ? <MaskPenOverlayArmed disabled={disabled} /> : null;
++  return armed ? <MaskPenOverlayArmed disabled={disabled} suspended={suspended} /> : null;
+ }
+ 
+-function MaskPenOverlayArmed({ disabled = false }: { disabled?: boolean }) {
++function MaskPenOverlayArmed({ disabled = false, suspended = false }: { disabled?: boolean; suspended?: boolean }) {
+   const t = useT();
+   const { active, clipId, maskId, vertex } = useMaskPenStore(
+     useShallow((s) => ({ active: s.active, clipId: s.clipId, maskId: s.maskId, vertex: s.vertex })),
+@@ -309,7 +309,7 @@
+ 
+   // ---- keyboard ------------------------------------------------------------
+   useEffect(() => {
+-    if (!active) return;
++    if (!active || suspended) return;
+     const onKey = (e: KeyboardEvent) => {
+       const el = e.target as HTMLElement | null;
+       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+@@ -337,7 +337,7 @@
+     };
+     window.addEventListener("keydown", onKey, true);
+     return () => window.removeEventListener("keydown", onKey, true);
+-  }, [active, disabled, finishDraft, setDraftBoth]);
++  }, [active, disabled, suspended, finishDraft, setDraftBoth]);
+ 
+   if (!active || !clipId) return null;
+ 
+--- a/apps/web/src/components/editor/preview/ObjectMaskOverlay.tsx
++++ b/apps/web/src/components/editor/preview/ObjectMaskOverlay.tsx
+@@ -27,12 +27,12 @@
+  * mask it (Alt-click removes what the cut leaked into, a further click adds what it missed); in brush mode paint
+  * over the object instead (Alt-brush paints what is not the object). Each result is one undo step.
+  */
+-export function ObjectMaskOverlay({ disabled = false }: { disabled?: boolean }) {
++export function ObjectMaskOverlay({ disabled = false, suspended = false }: { disabled?: boolean; suspended?: boolean }) {
+   const armed = useObjectMaskStore((s) => s.active);
+-  return armed ? <ObjectMaskOverlayArmed disabled={disabled} /> : null;
++  return armed ? <ObjectMaskOverlayArmed disabled={disabled} suspended={suspended} /> : null;
+ }
+ 
+-function ObjectMaskOverlayArmed({ disabled }: { disabled: boolean }) {
++function ObjectMaskOverlayArmed({ disabled, suspended }: { disabled: boolean; suspended: boolean }) {
+   const t = useT();
+   const { clipId, mode, maskId, busy, error, prompt } = useObjectMaskStore(
+     useShallow((s) => ({ clipId: s.clipId, mode: s.mode, maskId: s.maskId, busy: s.busy, error: s.error, prompt: s.prompt })),
+@@ -64,6 +64,7 @@
+ 
+   const disarm = useCallback(() => useObjectMaskStore.getState().disarm(), []);
+   useEffect(() => {
++    if (suspended) return;
+     const onKey = (e: KeyboardEvent) => {
+       if (e.key === "Escape" || e.key === "Enter") {
+         e.stopPropagation();
+@@ -72,7 +73,7 @@
+     };
+     window.addEventListener("keydown", onKey, true);
+     return () => window.removeEventListener("keydown", onKey, true);
+-  }, [disarm]);
++  }, [disarm, suspended]);
+ 
+   const run = useCallback(async () => {
+     const state = useObjectMaskStore.getState();
