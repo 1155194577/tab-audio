@@ -238,6 +238,17 @@
              <div
                aria-label={t("Composition grid")}
                className="pointer-events-none absolute inset-0 z-20"
+@@ -9097,8 +9099,8 @@
+           )}
+ 
+           {/* Mask pen tool: draw / edit Bezier masks directly on the frame */}
+-          {!cropMode && <MaskPenOverlay disabled={isPlaying} />}
+-          {!cropMode && <ObjectMaskOverlay disabled={isPlaying} />}
++          {!cropMode && <MaskPenOverlay disabled={isPlaying} suspended={minimal} />}
++          {!cropMode && <ObjectMaskOverlay disabled={isPlaying} suspended={minimal} />}
+ 
+           {/* Resize/Transform Overlay */}
+           {!cropMode && showResizeHandles && clipBounds && (
 @@ -9221,12 +9223,14 @@
                    </div>
                  </div>
@@ -432,3 +443,76 @@
    return pipWindow ? createPortal(chatPanel, pipWindow.document.body) : chatPanel;
  }
 -
+--- a/apps/web/src/components/editor/preview/MaskPenOverlay.tsx
++++ b/apps/web/src/components/editor/preview/MaskPenOverlay.tsx
+@@ -76,14 +76,14 @@
+  * Each gesture is one undo step; on a keyframed mask the edit becomes a path
+  * keyframe at the playhead.
+  */
+-export function MaskPenOverlay({ disabled = false }: { disabled?: boolean }) {
++export function MaskPenOverlay({ disabled = false, suspended = false }: { disabled?: boolean; suspended?: boolean }) {
+   // The armed overlay follows the playhead; keep that subscription (a re-render
+   // per playback tick) out of the editor entirely while the pen is off.
+   const armed = useMaskPenStore((s) => s.active);
+-  return armed ? <MaskPenOverlayArmed disabled={disabled} /> : null;
++  return armed ? <MaskPenOverlayArmed disabled={disabled} suspended={suspended} /> : null;
+ }
+ 
+-function MaskPenOverlayArmed({ disabled = false }: { disabled?: boolean }) {
++function MaskPenOverlayArmed({ disabled = false, suspended = false }: { disabled?: boolean; suspended?: boolean }) {
+   const t = useT();
+   const { active, clipId, maskId, vertex } = useMaskPenStore(
+     useShallow((s) => ({ active: s.active, clipId: s.clipId, maskId: s.maskId, vertex: s.vertex })),
+@@ -309,7 +309,7 @@
+ 
+   // ---- keyboard ------------------------------------------------------------
+   useEffect(() => {
+-    if (!active) return;
++    if (!active || suspended) return;
+     const onKey = (e: KeyboardEvent) => {
+       const el = e.target as HTMLElement | null;
+       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+@@ -337,7 +337,7 @@
+     };
+     window.addEventListener("keydown", onKey, true);
+     return () => window.removeEventListener("keydown", onKey, true);
+-  }, [active, disabled, finishDraft, setDraftBoth]);
++  }, [active, disabled, suspended, finishDraft, setDraftBoth]);
+ 
+   if (!active || !clipId) return null;
+ 
+--- a/apps/web/src/components/editor/preview/ObjectMaskOverlay.tsx
++++ b/apps/web/src/components/editor/preview/ObjectMaskOverlay.tsx
+@@ -27,12 +27,12 @@
+  * mask it (Alt-click removes what the cut leaked into, a further click adds what it missed); in brush mode paint
+  * over the object instead (Alt-brush paints what is not the object). Each result is one undo step.
+  */
+-export function ObjectMaskOverlay({ disabled = false }: { disabled?: boolean }) {
++export function ObjectMaskOverlay({ disabled = false, suspended = false }: { disabled?: boolean; suspended?: boolean }) {
+   const armed = useObjectMaskStore((s) => s.active);
+-  return armed ? <ObjectMaskOverlayArmed disabled={disabled} /> : null;
++  return armed ? <ObjectMaskOverlayArmed disabled={disabled} suspended={suspended} /> : null;
+ }
+ 
+-function ObjectMaskOverlayArmed({ disabled }: { disabled: boolean }) {
++function ObjectMaskOverlayArmed({ disabled, suspended }: { disabled: boolean; suspended: boolean }) {
+   const t = useT();
+   const { clipId, mode, maskId, busy, error, prompt } = useObjectMaskStore(
+     useShallow((s) => ({ clipId: s.clipId, mode: s.mode, maskId: s.maskId, busy: s.busy, error: s.error, prompt: s.prompt })),
+@@ -64,6 +64,7 @@
+ 
+   const disarm = useCallback(() => useObjectMaskStore.getState().disarm(), []);
+   useEffect(() => {
++    if (suspended) return;
+     const onKey = (e: KeyboardEvent) => {
+       if (e.key === "Escape" || e.key === "Enter") {
+         e.stopPropagation();
+@@ -72,7 +73,7 @@
+     };
+     window.addEventListener("keydown", onKey, true);
+     return () => window.removeEventListener("keydown", onKey, true);
+-  }, [disarm]);
++  }, [disarm, suspended]);
+ 
+   const run = useCallback(async () => {
+     const state = useObjectMaskStore.getState();
