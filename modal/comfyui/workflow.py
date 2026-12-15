@@ -14,6 +14,15 @@ MODEL_INPUTS = {"ckpt_name", "unet_name", "clip_name", "clip_name1", "clip_name2
 OUTPUT_NODES = {"image": "SaveImage", "video": "SaveVideo"}
 
 
+def summarize_node_errors(response):
+    summaries = []
+    for node_id, error in response.get("node_errors", {}).items():
+        skipped = ", ".join(sorted(set(error["dependent_outputs"])))
+        messages = "; ".join(dict.fromkeys(reason["message"][:240] for reason in error["errors"]))
+        summaries.append(f"Skipped output nodes {skipped} (node {node_id}: {messages}).")
+    return summaries
+
+
 def workflow_for_run(kind, graph):
     if kind not in OUTPUT_NODES or not isinstance(graph, dict) or not 1 <= len(graph) <= 100:
         raise ValueError("Provide a ComfyUI API-format workflow with 1–100 nodes.")

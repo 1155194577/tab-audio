@@ -38,6 +38,7 @@ gpu_image = (
     )
     .pip_install("torch==2.10.0", "torchvision==0.25.0", index_url="https://download.pytorch.org/whl/cu128")
     .run_commands(f"pip install -r {comfy_dir}/requirements.txt && rm -rf {comfy_dir}/models")
+    .add_local_python_source("workflow")
 )
 
 
@@ -52,6 +53,8 @@ def comfy_request(path, payload=None):
 
 
 def generate(kind, graph, job_folder):
+    from workflow import summarize_node_errors
+
     with tempfile.TemporaryDirectory() as working:
         work = Path(working)
         with (work / "comfy.log").open("wb") as log:
@@ -75,15 +78,21 @@ def generate(kind, graph, job_folder):
                 try:
                     queued = comfy_request("/prompt", {"prompt": graph})
                 except urllib.error.HTTPError as error:
-                    if error.code == 400:
-                        return {"status": "failed", "error": "ComfyUI rejected the workflow. Check node inputs and installed models."}
-                    raise
-                prompt_id = queued["prompt_id"]
+                    if error.code != 400:
+                        raise
+                    with error:
+                        queued = json.load(error)
+                node_errors = summarize_node_errors(queued)
+                prompt_id = queued.get("prompt_id")
+                if not prompt_id:
+                    return {"status": "failed", "error": "ComfyUI rejected the workflow. Check node inputs and installed models.",
+                            "node_errors": node_errors}
                 while process.poll() is None:
                     result = comfy_request(f"/history/{prompt_id}").get(prompt_id)
                     if result:
                         if result.get("status", {}).get("status_str") != "success":
-                            return {"status": "failed", "error": "ComfyUI could not run the workflow. Check models and try smaller settings."}
+                            return {"status": "failed", "error": "ComfyUI could not run the workflow. Check models and try smaller settings.",
+                                    "node_errors": node_errors}
                         break
                     time.sleep(1)
                 else:
@@ -96,7 +105,7 @@ def generate(kind, graph, job_folder):
         pattern, mime = content_types[kind]
         files = sorted((work / "output").glob(pattern))
         if not 1 <= len(files) <= 8 or sum(p.stat().st_size for p in files) > cutoff:
-            return {"status": "failed", "error": "Generate 1–8 outputs totaling at most 100 MiB."}
+            return {"status": "failed", "error": "Generate 1–8 outputs totaling at most 100 MiB.", "node_errors": node_errors}
         destination = output_dir / job_folder
         destination.mkdir()
         media = []
@@ -104,7 +113,7 @@ def generate(kind, graph, job_folder):
             shutil.copyfile(source, destination / str(index))
             media.append({"name": source.name, "type": mime})
         outputs.commit()
-        return {"status": "completed", "folder": job_folder, "outputs": media}
+        return {"status": "completed", "folder": job_folder, "outputs": media, "node_errors": node_errors}
 
 
 gpu_options = dict(image=gpu_image, cpu=1, min_containers=0, max_containers=2, scaledown_window=2,

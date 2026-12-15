@@ -57,6 +57,7 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
     active.current = controller;
     const { signal } = controller;
     let added = 0;
+    let warnings = [];
     setReport(null);
     setBusy("Submitting workflow…");
     try {
@@ -64,17 +65,21 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
       const timeline = captureTimeline();
       const fetch = await connect(signal);
       setBusy("Waiting for Modal to generate…");
-      const { job, outputs } = await runComfyWorkflow(fetch, kind, workflow, signal);
+      const { job, outputs, warnings: skipped } = await runComfyWorkflow(fetch, kind, workflow, signal);
+      warnings = skipped;
       for (const [index, output] of outputs.entries()) {
         setBusy(`Adding output ${index + 1} of ${outputs.length} to the timeline…`);
         const file = await comfyOutput(fetch, job, index, output, signal);
         await timeline.add(file, signal);
         added++;
       }
-      setReport({ severity: "success", text: `Added ${added} ${added === 1 ? "clip" : "clips"} at the playhead.` });
+      setReport({
+        severity: warnings.length ? "warning" : "success",
+        text: [`Added ${added} ${added === 1 ? "clip" : "clips"} at the playhead.`, ...warnings].join(" "),
+      });
     } catch (error) {
       if (!signal.aborted) setReport({
-        severity: "error", text: (added ? `Added ${added} before an error. ` : "") + error.message,
+        severity: "error", text: [(added ? `Added ${added} before an error. ` : "") + error.message, ...warnings].join(" "),
       });
     } finally {
       active.current = null;

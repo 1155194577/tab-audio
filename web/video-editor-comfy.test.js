@@ -12,6 +12,21 @@ test("the workflow editor accepts API graphs and rejects normal canvas exports",
   assert.throws(() => parseComfyWorkflow('{"nodes":[],"links":[]}'), /API Format/);
 });
 
+test("partial and rejected workflows report skipped output nodes", async () => {
+  const warning = "Skipped output nodes 7 (node 2: Invalid model selection).";
+  const { signal } = new AbortController();
+  const outputs = [{ name: "ComfyUI.png", type: "image/png" }];
+  const run = result => runComfyWorkflow(async (_path, options) => Response.json(
+    options.method === "POST" ? { job: "fc-MOCK.1234567890.sig" } : { ...result, node_errors: [warning] },
+  ), "image", comfyExamples.image, signal, 0);
+  const partial = await run({ status: "completed", outputs });
+  assert.deepEqual(partial.outputs, outputs);
+  assert.deepEqual(partial.warnings, [warning]);
+  await assert.rejects(run({ status: "failed", error: "ComfyUI rejected the workflow." }), {
+    message: "ComfyUI rejected the workflow. " + warning,
+  });
+});
+
 test("signed-in workflow goes from submit to polling to an importable media File via the Worker", async t => {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());

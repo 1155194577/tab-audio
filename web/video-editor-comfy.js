@@ -73,10 +73,13 @@ export async function runComfyWorkflow(fetch, kind, workflow, signal, interval =
   while (Date.now() < deadline) {
     await pause(interval, signal);
     const result = await (await request(fetch, "/" + job, signal)).json();
+    const warnings = Array.isArray(result.node_errors) ? result.node_errors.filter(error => typeof error === "string") : [];
     if (result.status === "completed" && Array.isArray(result.outputs) && result.outputs.length > 0 && result.outputs.length <= 8) {
-      return { job, outputs: result.outputs };
+      return { job, outputs: result.outputs, warnings };
     }
-    if (result.status === "failed") throw new Error(result.error || "ComfyUI generation failed.");
+    if (result.status === "failed") {
+      throw new Error([result.error || "ComfyUI generation failed.", ...warnings].join(" "));
+    }
     if (result.status !== "running") throw new Error("ComfyUI returned an invalid status.");
   }
   throw new Error("ComfyUI did not finish in time.");

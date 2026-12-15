@@ -1,9 +1,16 @@
 import unittest
 
-from workflow import workflow_for_run
+from workflow import summarize_node_errors, workflow_for_run
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_reports_skipped_output_ids_without_internal_error_details(self):
+        self.assertEqual(summarize_node_errors({"node_errors": {"2": {
+            "dependent_outputs": ["9", "7", "9"],
+            "errors": [{"message": "Invalid model selection", "details": "private path"}],
+        }}}), ["Skipped output nodes 7, 9 (node 2: Invalid model selection)."])
+        self.assertEqual(summarize_node_errors({"node_errors": {}}), [])
+
     def test_image_saves_inside_output_directory(self):
         graph = {
             "1": {"class_type": "VAEDecode", "inputs": {}},
