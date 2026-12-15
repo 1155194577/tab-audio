@@ -86,9 +86,10 @@
 -    if (chatVisible) {
 +    if (chatVisible || minimal) {
        setHasOpenedChat(true);
-       if (compact) setCompactPanel(phone ? "timeline" : "chat");
+-      if (compact) setCompactPanel(phone ? "timeline" : "chat");
      }
 -  }, [chatVisible, compact, phone]);
++    if (chatVisible && !minimal && compact) setCompactPanel(phone ? "timeline" : "chat");
 +  }, [chatVisible, compact, phone, minimal]);
    useEffect(() => {
      if (handledInspectorRequest.current === inspectorRequest) return;
