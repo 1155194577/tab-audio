@@ -32,10 +32,10 @@ export async function tabAudioCompletion(body: unknown, signal?: AbortSignal): P
   });
   if (result.status === 401) throw new Error("Sign in to Tab Audio using the account button in the editor toolbar.");
   if (result.status === 429) throw new Error("Your monthly Tab Audio AI allowance has been used.");
-  if (result.status === 503) {
+  if (!result.ok) {
     const body = await result.json().catch(() => null);
-    if (body?.code === "daily_ai_capacity") throw new Error(body.error);
+    const detail = typeof body?.error === "string" ? body.error : `Tab Audio AI request failed (HTTP ${result.status}).`;
+    throw new Error(`${detail} ${result.status === 413 ? "Try a shorter request in this chat." : "Try again in this chat to continue."}`);
   }
-  if (!result.ok) throw new Error("Tab Audio AI could not complete this turn. Try a shorter request or start a new chat.");
   return result.json();
 }

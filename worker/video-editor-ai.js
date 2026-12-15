@@ -1,5 +1,5 @@
 import {
-  editorAIContextBudget, editorAIImageBytes, editorAIImageLimit, editorAIImageTypes, editorAIRequestLimit,
+  editorAIContextBudget, editorAIImageBytes, editorAIImageLimit, editorAIImageTypes, editorAIMessageLimit, editorAIRequestLimit,
   editorAIResponseTokens, imageBytes, imageCount, isImagePart,
 } from "../web/video-editor-ai.js";
 import { withoutMediaMentionContext } from "../web/video-editor-mentions.js";
@@ -86,7 +86,7 @@ export async function logEditorTurn(db, subject, { started, status, error, upstr
 }
 
 export function editorAIInput(input) {
-  if (!Array.isArray(input?.messages) || !input.messages.length || input.messages.length > 128 ||
+  if (!Array.isArray(input?.messages) || !input.messages.length || input.messages.length > editorAIMessageLimit ||
       !Array.isArray(input.tools) || input.tools.length > 64) return null;
   const messages = [{ role: "system", content: editorAISystem }];
   for (const message of input.messages) {
