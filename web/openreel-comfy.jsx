@@ -235,9 +235,19 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
               const next = connectComfyNodes(currentGraph, fromId, fromSlot, drag.nodeId, drag.inputKey);
               if (next !== currentGraph) commitGraph(next);
             }
-          } else if (drag.hadLink) {
-            const next = disconnectComfyInput(currentGraph, drag.nodeId, drag.inputKey);
-            if (next !== currentGraph) commitGraph(next);
+          } else if (drag.hadLink && event.type !== "pointercancel") {
+            const moved = Math.hypot(
+              event.clientX - drag.startClientX,
+              event.clientY - drag.startClientY,
+            );
+            const sameSocket = target?.closest("[data-comfy-input]");
+            const releasedOnSameSocket = sameSocket
+              && sameSocket.getAttribute("data-node-id") === drag.nodeId
+              && sameSocket.getAttribute("data-input-key") === drag.inputKey;
+            if (moved >= 8 && !releasedOnSameSocket) {
+              const next = disconnectComfyInput(currentGraph, drag.nodeId, drag.inputKey);
+              if (next !== currentGraph) commitGraph(next);
+            }
           }
         }
       }
@@ -294,7 +304,15 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline }) {
     event.stopPropagation();
     setSelected(nodeId);
     setSelectedEdgeId(null);
-    dragRef.current = { mode: "wire", direction: "input", nodeId, inputKey, hadLink };
+    dragRef.current = {
+      mode: "wire",
+      direction: "input",
+      nodeId,
+      inputKey,
+      hadLink,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+    };
     setWireDraft({ direction: "input", startX, startY, cursorX: startX, cursorY: startY, type });
   }
 
