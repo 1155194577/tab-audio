@@ -1491,7 +1491,7 @@
 +
 +  return (
 +    <section className="max-h-32 shrink-0 space-y-1 overflow-y-auto border-t border-border px-3 py-2 text-sm" aria-label={t("Offline media")}>
-+      <p>{t("Choose local files for offline media. The files stay on this device.")}</p>
++      <p>{t("Choose local files for offline media. Files are only linked for this viewing session.")}</p>
 +      {missing.map((item) => (
 +        <label key={item.id} className="flex flex-wrap items-center gap-2">
 +          <span>{item.name}</span>
@@ -1510,3 +1510,79 @@
 +    </section>
 +  );
 +}
+--- a/apps/web/src/services/project-lock.ts
++++ b/apps/web/src/services/project-lock.ts
+@@ -50,1 +50,5 @@
+-let externalReadOnly: string | null = null;
++let externalReadOnly: string | null = null;
++
++export function isExternallyReadOnly(): boolean {
++  return externalReadOnly !== null;
++}
+--- a/apps/web/src/stores/project/media-slice.ts
++++ b/apps/web/src/stores/project/media-slice.ts
+@@ -8,1 +8,2 @@
+-import { saveMediaBlob, deleteMediaBlob } from "../../services/media-storage";
++import { saveMediaBlob, deleteMediaBlob } from "../../services/media-storage";
++import { isExternallyReadOnly } from "../../services/project-lock";
+@@ -377,2 +378,3 @@
+       const { project, actionExecutor } = get();
+-      const replacementKey = `${project.id}:${mediaId}`;
++      const replacementKey = `${project.id}:${mediaId}`;
++      const keepInMemory = isExternallyReadOnly();
+@@ -551,14 +553,16 @@
+-        try {
+-          await saveMediaBlob(
+-            currentProject.id,
+-            updatedItem.id,
+-            file,
+-            updatedItem.metadata,
+-          );
+-        } catch (error) {
+-          console.error("[ProjectStore] Failed to persist replacement media:", error);
+-          toast.warning(
+-            translateNow("Replacement media could not be saved in browser storage"),
+-            translateNow("Keep the original {name} so you can relink it after reloading.", { name: String(file.name) }),
+-          );
++        if (!keepInMemory && !isExternallyReadOnly()) {
++          try {
++            await saveMediaBlob(
++              currentProject.id,
++              updatedItem.id,
++              file,
++              updatedItem.metadata,
++            );
++          } catch (error) {
++            console.error("[ProjectStore] Failed to persist replacement media:", error);
++            toast.warning(
++              translateNow("Replacement media could not be saved in browser storage"),
++              translateNow("Keep the original {name} so you can relink it after reloading.", { name: String(file.name) }),
++            );
++          }
+         }
+--- a/apps/web/src/stores/project/media-slice.test.ts
++++ b/apps/web/src/stores/project/media-slice.test.ts
+@@ -6,1 +6,2 @@
+-import { createMediaSlice } from "./media-slice";
++import { createMediaSlice } from "./media-slice";
++import { setExternalReadOnly } from "../../services/project-lock";
+@@ -159,1 +160,18 @@
+-  it("persists replacement media and retains edits made while relinking", async () => {
++  it("relinks viewer footage in memory without replacing the cached original", async () => {
++    bridge.importFile.mockResolvedValueOnce(decodedAudio());
++    const initial = createEmptyProject("View-only relink");
++    initial.mediaLibrary.items.push({ ...originalMedia(), isPlaceholder: true });
++    const store = createMediaStore(initial);
++    const file = new File(["viewing copy"], "relinked.wav");
++    setExternalReadOnly("Joined as viewer");
++    try {
++      const result = await store.getState().replaceMediaAsset("existing-media", file, undefined, { restorePlaceholder: true });
++      expect(result.success).toBe(true);
++      expect(store.getState().project.mediaLibrary.items[0]).toMatchObject({ blob: file, isPlaceholder: false });
++      expect(saveMediaBlob).not.toHaveBeenCalled();
++    } finally {
++      setExternalReadOnly(null);
++    }
++  });
++
++  it("persists replacement media and retains edits made while relinking", async () => {
