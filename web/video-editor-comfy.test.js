@@ -160,4 +160,11 @@ test("graph mutations connect, disconnect, add, update, and delete nodes while k
   assert.match(bezierWirePath(10, 20, 200, 80), /^M 10 20 C .+ 200 80$/);
   assert.ok(Object.keys(COMFY_NODE_SPECS).includes("KSampler"));
   assert.ok(Object.keys(COMFY_NODE_SPECS).includes("WanImageToVideo"));
+  const tiled = addComfyNode(base, "VAEDecodeTiled");
+  assert.deepEqual(tiled.graph[tiled.id].inputs, {
+    tile_size: 512,
+    overlap: 64,
+    temporal_size: 64,
+    temporal_overlap: 8,
+  });
 });

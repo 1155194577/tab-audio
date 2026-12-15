@@ -148,6 +148,8 @@ export const COMFY_NODE_SPECS = {
   VAEDecodeTiled: spec("Output", [{ name: "IMAGE", type: "IMAGE" }], ["samples", "vae"], {
     tile_size: 512,
     overlap: 64,
+    temporal_size: 64,
+    temporal_overlap: 8,
   }),
   CreateVideo: spec("Output", [{ name: "VIDEO", type: "VIDEO" }], ["images"], { fps: 16 }),
   SaveImage: spec("Output", [], ["images"], { filename_prefix: "ComfyUI" }),
