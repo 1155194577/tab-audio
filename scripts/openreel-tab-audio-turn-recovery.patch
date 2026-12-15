@@ -148,15 +148,33 @@ diff --git a/packages/agent/src/loop.test.ts b/packages/agent/src/loop.test.ts
 diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.ts
 --- a/apps/web/src/stores/chat-store.ts
 +++ b/apps/web/src/stores/chat-store.ts
-@@ -53,6 +53,7 @@
+@@ -31,6 +31,7 @@
+ /** Every "I stopped early" notice contains this phrase; the chat panel matches it to offer "Keep going". */
+ export const CONTINUE_NOTICE_PHRASE = "Ask me to continue";
+ export const CONTINUE_NOTICE_PATTERN = new RegExp(CONTINUE_NOTICE_PHRASE, "i");
++export const CONTINUE_PROMPT = "Continue where you left off.";
+
+ type ChatStatus = "idle" | "running" | "awaiting_confirm" | "error";
+
+@@ -53,6 +54,8 @@
    readonly images?: readonly LoopImage[];
    readonly toolCalls: ToolCallView[];
    readonly notice?: string;
 +  readonly recoveryContext?: string;
++  readonly recoveryRequest?: string;
    readonly editSummary?: {
      readonly beforeDuration: number;
      readonly afterDuration: number;
-@@ -117,13 +118,25 @@
+@@ -103,6 +106,8 @@
+   (globalThis as unknown as { crypto?: { randomUUID?: () => string } }).crypto
+     ?.randomUUID?.() ?? `m-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
++const recoveryExcerpt = (text: string, limit: number) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
++
+ // Monotonic turn id: a completion whose seq is stale (reset/superseded) must not
+ // write back into the store.
+ let activeSeq = 0;
+@@ -117,13 +122,25 @@
 
  function conversationFromMessages(messages: ChatMessage[]): LoopMessage[] {
    return messages.flatMap((message): LoopMessage[] => {
@@ -185,9 +203,13 @@ diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.
  /** Tool history keeps the measurements and IDs. Do not resend old footage
   * on every turn or to a different provider after a model switch. */
  export function withoutFrameImages(messages: LoopMessage[]): LoopMessage[] {
-@@ -306,6 +319,25 @@
+@@ -305,7 +322,29 @@
+     };
 
      const tabAudioAI = isTabAudioAI(baseUrl);
++    const previousAnswer = active.messages.at(-1);
++    const continuing = tabAudioAI && trimmed === CONTINUE_PROMPT && previousAnswer?.recoveryContext;
++    const recoveryRequest = recoveryExcerpt(continuing ? previousAnswer?.recoveryRequest ?? active.messages.at(-2)?.text ?? trimmed : trimmed, 4000);
      const host = new EditingSession(controller.signal);
 +    const failBeforeResult = (error: unknown) => {
 +      if (activeSeq !== seq) return;
@@ -211,7 +233,7 @@ diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.
      let llm;
      try { llm = makeDirectBYOKClient({
        provider,
-@@ -314,7 +346,8 @@
+@@ -314,7 +353,8 @@
        apiKey,
        signal: controller.signal,
      }); } catch (error) {
@@ -221,7 +243,24 @@ diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.
        return;
      }
      const definitions = editingToolDefs(provider === "anthropic" ? "anthropic" : "openai");
-@@ -354,6 +387,7 @@
+@@ -337,6 +377,7 @@
+         throw new Error("The workspace media or captions changed before the AI request. Try again.");
+       }
+       const conversation = get().conversation;
++      const request = continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
+       return runTurn({
+         host,
+         llm,
+@@ -346,7 +387,7 @@
+           : useSettingsStore.getState().agentFrameImages === false
+           ? EDITING_SYSTEM + " Images are disabled. Use numerical inspection results and never claim to see the frames."
+           : EDITING_SYSTEM,
+-        messages: [...conversation.slice(0, -1), { role: "user", content, ...(images.length ? { images } : {}) }],
++        messages: [...conversation.slice(0, -1), { role: "user", content: request, ...(images.length ? { images } : {}) }],
+         execute: tabAudioAI ? (name, args, editingHost) => {
+           assertTabAudioTool(name);
+           return executeEditingTool(name, args, editingHost);
+@@ -354,6 +395,7 @@
          readOnly: editingToolReadOnly,
          requiresConfirmation: editingToolRequiresConfirm,
          atomic: true,
@@ -229,7 +268,7 @@ diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.
          signal: controller.signal,
          dryRun,
          confirmGate: autoConfirm
-@@ -369,14 +403,14 @@
+@@ -369,14 +411,14 @@
      },
      );
      } catch (error) {
@@ -247,7 +286,7 @@ diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.
      const stopNotice =
        result.stoppedReason === "max_steps"
          ? `I stopped after reaching this turn's step limit. ${CONTINUE_NOTICE_PHRASE} if more work is needed.`
-@@ -386,10 +420,16 @@
+@@ -386,10 +428,16 @@
              ? `The model stopped at its response or token limit. ${CONTINUE_NOTICE_PHRASE}, or increase the model's output limit.`
              : undefined;
      const committedCheckpoint = result.committed && host.committed ? aiUndoCheckpoint(useProjectStore.getState()) : null;
@@ -265,14 +304,14 @@ diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.
          const emptyNotice =
            !finalText && result.stoppedReason === "end_turn"
              ? message.toolCalls.length > 0
-@@ -399,16 +439,17 @@
+@@ -399,16 +447,17 @@
          return {
            ...message,
            text: finalText,
 -          notice: stopNotice ?? emptyNotice,
 +          notice: stopNotice ?? (recovered && failure ? `${failure} ${CONTINUE_NOTICE_PHRASE} when you're ready to retry.` : emptyNotice),
-+          ...(recovery ? { recoveryContext: [recovery, ...message.toolCalls.flatMap(call => call.result
-+            ? [`${call.name}: ${call.result.summary.slice(0, 300)}`] : [])].join("\n") } : {}),
++          ...(recovery ? { recoveryRequest, recoveryContext: recoveryExcerpt([recovery, ...message.toolCalls.slice(-9).flatMap(call => call.result
++            ? [`${call.name}: ${call.result.summary.slice(0, 300)}`] : []), ...(continuing ? [continuing] : [])].join("\n"), 3000) } : {}),
            ...(result.committed && host.committed && Number.isFinite(beforeDuration) && Number.isFinite(useProjectStore.getState().project.timeline?.duration)
              ? { editSummary: { beforeDuration, afterDuration: useProjectStore.getState().project.timeline.duration,
                  ...(committedCheckpoint?.actionId && currentProjectId ? { checkpoint: { projectId: currentProjectId, actionId: committedCheckpoint.actionId, undoSize: committedCheckpoint.size } } : {}) } } : {}),
@@ -300,7 +339,16 @@ diff --git a/apps/web/src/stores/chat-store.test.ts b/apps/web/src/stores/chat-s
 
  vi.mock("./settings-store", () => ({
    useSettingsStore: {
-@@ -122,6 +125,42 @@
+@@ -80,6 +83,8 @@
+
+ import { useChatStore, withoutFrameImages } from "./chat-store";
+ import { useChatHistoryStore } from "./chat-history-store";
++import { buildOpenAIBody } from "@openreel/agent/llm";
++import { serializeTabAudioCompletion } from "../services/video-editor-ai.js";
+
+ type RunTurnImpl = (input: RunTurnInput) => Promise<RunTurnResult>;
+ type RunTurnImplLoose = (
+@@ -122,6 +127,48 @@
      h.selectToolsForPrompt.mockReturnValue([]);
    });
 
@@ -315,7 +363,7 @@ diff --git a/apps/web/src/stores/chat-store.test.ts b/apps/web/src/stores/chat-s
 +      onEvent?.({ type: "tool_result", call, result });
 +      onEvent?.({ type: "error", error: { code: "LOOP_ERROR", message: failure } });
 +      return { text: "", messages: [...messages, {
-+        role: "assistant", content: "", toolUses: [{ id: call.id, name: call.name, input: call.args }],
++        role: "assistant", content: "", toolUses: [{ id: call.id, name: call.name, input: { ...call.args, longArgument: "x".repeat(61_000) } }],
 +      }, {
 +        role: "tool", results: [{ toolUseId: call.id, content: JSON.stringify(result), isError: false }],
 +      }], toolCalls: 1, stoppedReason: "error", committed: true };
@@ -330,10 +378,16 @@ diff --git a/apps/web/src/stores/chat-store.test.ts b/apps/web/src/stores/chat-s
 +      expect(messages.slice(0, -1)).toEqual(live);
 +      expect(messages.at(-3)).toMatchObject({ role: "tool", results: [{ toolUseId: "import" }] });
 +      expect(messages.at(-2)).toMatchObject({ role: "assistant", content: expect.stringContaining(failure) });
++      const payload = JSON.parse(serializeTabAudioCompletion(buildOpenAIBody({ messages, tools: [] }, "test")));
++      expect(payload.messages).toHaveLength(1);
++      expect(payload.messages[0].content).toContain("Make the video");
++      expect(payload.messages[0].content).toContain("Imported bg.mp4");
++      expect(payload.messages[0].content).toContain(failure);
 +      return { text: "Continuing", messages, toolCalls: 0, stoppedReason: "end_turn", committed: true };
 +    }));
-+    await store().send("Continue");
++    await store().send("Continue where you left off.");
 +    expect(h.runTurn).toHaveBeenCalledTimes(2);
++    expect(store().status).not.toBe("error");
 +    store().newChat();
 +    store().openConversation(savedId);
 +    expect(store().conversation[1]).toMatchObject({ role: "assistant", content: expect.stringContaining(failure) });
@@ -346,6 +400,15 @@ diff --git a/apps/web/src/stores/chat-store.test.ts b/apps/web/src/stores/chat-s
 diff --git a/apps/web/src/components/editor/chat/ChatPanel.tsx b/apps/web/src/components/editor/chat/ChatPanel.tsx
 --- a/apps/web/src/components/editor/chat/ChatPanel.tsx
 +++ b/apps/web/src/components/editor/chat/ChatPanel.tsx
+@@ -26,7 +26,7 @@
+ import { usePhoneEditor } from "../../../hooks/usePhoneEditor";
+ import { useUIStore } from "../../../stores/ui-store";
+ import { MobileAIResultCard } from "../mobile/MobileAIResultCard";
+-import { useChatStore, CONTINUE_NOTICE_PATTERN } from "../../../stores/chat-store";
++import { useChatStore, CONTINUE_NOTICE_PATTERN, CONTINUE_PROMPT } from "../../../stores/chat-store";
+ import { useOnboardingDraft } from "../../onboarding/ai/draft-store";
+ import { useAgentReference } from "../../../services/tab-audio-agent-ui";
+ import { useProjectStore } from "../../../stores/project-store";
 @@ -146,7 +146,7 @@
 
    const lastMessage = messages[messages.length - 1];
@@ -355,6 +418,15 @@ diff --git a/apps/web/src/components/editor/chat/ChatPanel.tsx b/apps/web/src/co
      lastMessage?.role === "assistant" &&
      typeof lastMessage.notice === "string" &&
      CONTINUE_NOTICE_PATTERN.test(lastMessage.notice);
+@@ -267,7 +267,7 @@
+         isLatest={index === messages.length - 1} kept={keptTurn === message.id} onKeep={() => setKeptTurn(message.id)}/>
+       : <ChatMessage key={message.id} message={message} pending={busy && index === messages.length - 1 && message.role === "assistant"}/>
+     )}
+-    {keepGoing && <ShadcnButton type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void useChatStore.getState().send("Continue where you left off.")}
++    {keepGoing && <ShadcnButton type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void useChatStore.getState().send(CONTINUE_PROMPT)}
+       className="mt-2 h-7 rounded-[7px] border border-border bg-bg-2 px-2.5 text-[12px] font-semibold text-fg-2 hover:bg-bg-3 hover:text-fg">{t("Keep going")}</ShadcnButton>}
+     {pendingConfirm && <InlineConfirmCard call={pendingConfirm.call}/>}
+     {error && <ChatErrorCard error={error} onDismiss={clearError} onOpenSettings={openSettings} onNewChat={() => { newChat(); setDraft(""); setHistoryOpen(false); }}/>}
 diff --git a/apps/web/src/components/editor/chat/ChatPanel.test.tsx b/apps/web/src/components/editor/chat/ChatPanel.test.tsx
 --- a/apps/web/src/components/editor/chat/ChatPanel.test.tsx
 +++ b/apps/web/src/components/editor/chat/ChatPanel.test.tsx
