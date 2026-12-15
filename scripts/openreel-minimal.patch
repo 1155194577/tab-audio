@@ -200,7 +200,39 @@
            <React.Suspense fallback={null}>
              <ScopesPanel />
            </React.Suspense>
-@@ -9226,7 +9227,9 @@
+@@ -8992,7 +8993,7 @@
+             }}
+           />
+ 
+-          <ProgramMonitorOverlays />
++          {!minimal && <><ProgramMonitorOverlays />
+           {vrViewOn ? (
+             <React.Suspense fallback={null}>
+               <VrMonitorOverlay />
+@@ -9020,6 +9021,7 @@
+             </React.Suspense>
+           )}
+ 
++          </>}
+           {decoderLimitHit && (
+             <div role="status" aria-live="polite" data-testid="decoder-limit-notice" className="absolute left-1/2 top-3 z-30 w-max max-w-[min(92%,34rem)] -translate-x-1/2 rounded-md border border-border bg-bg-2 px-2.5 py-1.5 text-[11px] text-fg-2 shadow-sm">
+               {decoderLimitMessage(decoderFallback)}
+@@ -9027,7 +9029,7 @@
+           )}
+           <PreviewFrameStatus busy={previewFramePending} failed={previewFrameFailed} reason={previewFailureReason} onRetry={() => requestPausedFrame(useTimelineStore.getState().playheadPosition)} />
+ 
+-          {showCompositionGrid && !cropMode ? (
++          {!minimal && <>{showCompositionGrid && !cropMode ? (
+             <div
+               aria-label={t("Composition grid")}
+               className="pointer-events-none absolute inset-0 z-20"
+@@ -9221,12 +9223,14 @@
+                   </div>
+                 </div>
+               );
+-            })}
++            })}</>}
+         </div>
          {exportState.isExporting && <ExportProgressOverlay progress={exportState.progress} phase={exportState.phase} width={videoAreaSize.width} height={videoAreaSize.height} />}
        </div>
  
