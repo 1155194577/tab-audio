@@ -110,13 +110,18 @@ function splitToolBatches(messages) {
   return split;
 }
 
+function startsUserTurn(message, index, messages) {
+  return message.role === "user" && !(messages[index - 1]?.role === "tool" &&
+    Array.isArray(message.content) && message.content.every(isImagePart));
+}
+
 export function serializeTabAudioCompletion(input) {
   const compactResults = messages => messages.map(message => message.role === "tool" ?
     { ...message, content: omittedResult } : message);
   let messagesToSend = splitToolBatches(input.messages);
   while (messagesToSend.length > editorAIMessageLimit ||
       jsonBytes({ ...input, messages: compactResults(messagesToSend) }) - imageBytes(messagesToSend) > editorAIRequestLimit) {
-    const nextTurn = messagesToSend.findIndex((message, index) => index > 0 && message.role === "user");
+    const nextTurn = messagesToSend.findIndex((message, index, messages) => index > 0 && startsUserTurn(message, index, messages));
     if (nextTurn < 0) throw new Error(oversizedRequest);
     messagesToSend = messagesToSend.slice(nextTurn);
   }

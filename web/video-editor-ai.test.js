@@ -347,6 +347,24 @@ test("hosted AI splits an oversized recovery batch without losing or orphaning t
   assert.deepEqual(parsed.messages.slice(-2), messages.slice(-2));
 });
 
+test("hosted AI does not trim to frames produced by a tool as if they were a new user turn", () => {
+  const frames = [{ type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }];
+  const currentTurn = { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AQ==" } }] };
+  const oldTurn = [
+    { role: "user", content: "Inspect the opening frame" },
+    { role: "assistant", content: null, tool_calls: [
+      { id: "inspect", type: "function", function: { name: "inspect_frames", arguments: JSON.stringify({ mediaId: "x".repeat(editorAIRequestLimit) }) } },
+    ] },
+    { role: "tool", tool_call_id: "inspect", content: "Frame at 0 seconds" },
+    { role: "user", content: frames },
+  ];
+  assert.throws(() => serializeTabAudioCompletion({ messages: oldTurn, tools: [] }), /Send a shorter request in this chat/);
+  const messages = [...oldTurn, { role: "assistant", content: "Frame inspected" }, currentTurn];
+  const parsed = JSON.parse(serializeTabAudioCompletion({ messages, tools: [] }));
+  assert.ok(editorAIInput(parsed));
+  assert.deepEqual(parsed.messages, [currentTurn]);
+});
+
 test("hosted AI retains a large latest reply in full unless it alone exceeds the request budget", () => {
   const toolResult = { role: "tool", tool_call_id: "call_0", content: "📼\n".repeat(9000) };
   const input = { messages: [{ role: "user", content: "List text clips" }, toolResult], tools: [] };
