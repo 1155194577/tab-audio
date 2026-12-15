@@ -16,6 +16,7 @@ import { collabPath, handleVideoCollab } from "./video-editor-collab.js";
 import { consumeVoiceJobs, downloadVoice } from "./voice-service.js";
 import { handleTickets, ticketsPath } from "./tickets.js";
 import { handleEditorShell, shellPath } from "./video-editor-shell.js";
+import { comfyPath, handleEditorComfy } from "./video-editor-comfy.js";
 import { handleQASignIn } from "./qa-sign-in.js";
 import { handleOpenAIV1, openAIPath } from "./openai-v1.js";
 
@@ -84,6 +85,7 @@ export default {
     if (path === "/api/video-editor-ai/transcribe") return transcribeClip(request, env);
     if (path === "/api/video-editor-ai/chat/completions") return editorCompletion(request, env, ctx);
     if (path.startsWith(shellPath + "/")) return handleEditorShell(request, env, url);
+    if (path.startsWith(comfyPath + "/")) return handleEditorComfy(request, env, url, readBody);
     if (path === collabPath || path.startsWith(collabPath + "/")) return handleVideoCollab(request, env, url);
     if (path === "/api/edit-log" || path === exportPath) return handleEditLog(request, env, path, readBody);
     if (path === ticketsPath || path.startsWith(ticketsPath + "/")) return handleTickets(request, env, url, readBody);

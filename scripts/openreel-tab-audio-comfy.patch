@@ -1,0 +1,23 @@
+--- a/apps/web/src/components/editor/EditorMenuBar.tsx
++++ b/apps/web/src/components/editor/EditorMenuBar.tsx
+@@ -69,1 +69,3 @@
+ const AboutDialog = lazy(() => import("./AboutDialog").then((m) => ({ default: m.AboutDialog })));
++const TabAudioComfy = lazy(() => import("../TabAudioComfy").then((m) => ({ default: m.TabAudioComfy })));
++const tabAudioEditor = import.meta.env.BASE_URL === "/video/editor/";
+@@ -89,2 +91,3 @@
+   const [aboutOpen, setAboutOpen] = useState(false);
++  const [comfy, setComfy] = useState<"unused" | "open" | "closed">("unused");
+   const compactContent = useRef<HTMLDivElement>(null);
+@@ -324,2 +327,3 @@
+     Effects: [
++      ...(tabAudioEditor ? [{ label: "ComfyUI workflows…", action: () => setComfy("open") }] : []),
+       { label: t("Video effects"), action: section("effects") },
+@@ -513,3 +517,8 @@
++      {comfy !== "unused" && (
++        <Suspense fallback={null}>
++          <TabAudioComfy open={comfy === "open"} onClose={() => setComfy("closed")} />
++        </Suspense>
++      )}
+       {aboutOpen && (
+         <Suspense fallback={null}>
+           <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
