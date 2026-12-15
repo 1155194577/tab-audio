@@ -1362,7 +1362,7 @@
    const { showShortcutsOverlay, setShowShortcutsOverlay } =
 -    useKeyboardShortcuts();
 +    useKeyboardShortcuts(!viewer);
-@@ -539,1 +542,23 @@
+@@ -539,1 +542,24 @@
 -  // ── Render ───────────────────────────────────────────────────────
 +  if (viewer) {
 +    return (
@@ -1375,6 +1375,7 @@
 +        <div className="min-h-0 flex-1">
 +          <Preview readOnly />
 +        </div>
++        <ViewerMediaRelink />
 +        <div inert className="h-[28vh] shrink-0 overflow-hidden" aria-label={t("Timeline")}>
 +          <Timeline />
 +        </div>
@@ -1389,9 +1390,10 @@
 +  // ── Render ───────────────────────────────────────────────────────
 --- a/apps/web/src/components/editor/EditorInterface.tsx
 +++ b/apps/web/src/components/editor/EditorInterface.tsx
-@@ -29,1 +29,2 @@
+@@ -29,1 +29,3 @@
 -import { ProjectLockBanner } from "./ProjectLockBanner";
 +import { ProjectLockBanner } from "./ProjectLockBanner";
++import { ViewerMediaRelink } from "./ViewerMediaRelink";
 +import { useCollabStore } from "../../services/collab/collab-store";
 @@ -50,1 +51,4 @@
 -// Spotlight tours: loaded on the web build (first-run auto-start) or when a tour is requested; never on the desktop first-paint path.
@@ -1437,12 +1439,18 @@
 @@ -3,1 +3,2 @@
  import { EditorInterface } from "./EditorInterface";
 +import { useCollabStore } from "../../services/collab/collab-store";
-@@ -81,1 +82,15 @@
+@@ -81,1 +82,28 @@
 -  afterEach(() => { cleanup(); mediaListeners.clear(); vi.restoreAllMocks(); resize(originalWidth); });
 +  afterEach(() => { cleanup(); mediaListeners.clear(); vi.restoreAllMocks(); resize(originalWidth); });
 +
-+  it("keeps playback but removes editing controls for a collaboration viewer", () => {
++  it("keeps playback and local relinking but removes editing controls for a collaboration viewer", async () => {
 +    useCollabStore.getState().setSnapshot({ status: "live", role: "viewer", clientId: "viewer", confirmedSeq: 0, pending: 0, peers: [], locks: [] });
++    const { project } = useProjectStore.getState();
++    useProjectStore.setState({ project: { ...project, mediaLibrary: { items: [
++      { id: "offline", name: "Missing footage", isPlaceholder: true },
++      { id: "online", name: "Available footage", isPlaceholder: false },
++    ] as typeof project.mediaLibrary.items } } });
++    const replace = vi.spyOn(useProjectStore.getState(), "replaceMediaAsset").mockResolvedValue({ success: true });
 +    try {
 +      const view = render(<EditorInterface />);
 +      expect(view.getByTestId("collab-viewer-workspace")).toBeInTheDocument();
@@ -1450,7 +1458,55 @@
 +      expect(view.getByLabelText("Timeline")).toHaveAttribute("inert");
 +      expect(view.queryByText("Toolbar")).not.toBeInTheDocument();
 +      expect(view.queryByLabelText("Clip title")).not.toBeInTheDocument();
++      expect(view.queryByLabelText("Relink Available footage")).not.toBeInTheDocument();
++      const file = new File(["local"], "source.mov");
++      await act(async () => {
++        fireEvent.change(view.getByLabelText("Relink Missing footage"), { target: { files: [file] } });
++      });
++      expect(replace).toHaveBeenCalledWith("offline", file, undefined, { restorePlaceholder: true });
 +    } finally {
 +      useCollabStore.getState().setSnapshot(null);
++      useProjectStore.setState({ project });
 +    }
 +  });
+--- /dev/null
++++ b/apps/web/src/components/editor/ViewerMediaRelink.tsx
+@@ -0,0 +1,38 @@
++import { useState } from "react";
++import { useT } from "@openreel/i18n/react";
++import { useProjectStore } from "../../stores/project-store";
++
++export function ViewerMediaRelink() {
++  const t = useT();
++  const items = useProjectStore((state) => state.project.mediaLibrary.items);
++  const [error, setError] = useState("");
++  const missing = items.filter((item) => item.isPlaceholder);
++  if (!missing.length) return null;
++
++  async function relink(id: string, file: File) {
++    setError("");
++    const result = await useProjectStore.getState().replaceMediaAsset(id, file, undefined, { restorePlaceholder: true });
++    if (!result.success) setError(result.error?.message || t("Could not replace media"));
++  }
++
++  return (
++    <section className="max-h-32 shrink-0 space-y-1 overflow-y-auto border-t border-border px-3 py-2 text-sm" aria-label={t("Offline media")}>
++      <p>{t("Choose local files for offline media. The files stay on this device.")}</p>
++      {missing.map((item) => (
++        <label key={item.id} className="flex flex-wrap items-center gap-2">
++          <span>{item.name}</span>
++          <input
++            type="file"
++            aria-label={t("Relink {name}", { name: item.name })}
++            onChange={(event) => {
++              const file = event.currentTarget.files?.[0];
++              event.currentTarget.value = "";
++              if (file) void relink(item.id, file);
++            }}
++          />
++        </label>
++      ))}
++      {error && <p role="alert">{error}</p>}
++    </section>
++  );
++}
