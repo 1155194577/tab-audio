@@ -460,7 +460,7 @@ index a0774ee..1418c28 100644
      `);
    });
 diff --git a/apps/web/src/services/keyboard-shortcuts.test.ts b/apps/web/src/services/keyboard-shortcuts.test.ts
-index d4ded05..c3c4113 100644
+index d4ded05..ea7ec3c 100644
 --- a/apps/web/src/services/keyboard-shortcuts.test.ts
 +++ b/apps/web/src/services/keyboard-shortcuts.test.ts
 @@ -58,6 +58,20 @@ describe("editor keyboard shortcut dispatch", () => {
@@ -513,7 +513,7 @@ index d4ded05..c3c4113 100644
      press(" ", { code: "Space", repeat: true });
      expect(step).toHaveBeenCalledOnce();
      expect(split).not.toHaveBeenCalled();
-@@ -159,11 +173,27 @@ describe("editor keyboard shortcut dispatch", () => {
+@@ -159,11 +173,41 @@ describe("editor keyboard shortcut dispatch", () => {
  });
 
  describe("shortcut initialization", () => {
@@ -533,6 +533,20 @@ index d4ded05..c3c4113 100644
 +    localStorage.removeItem("openreel_shortcuts");
 +  });
 +
++  it("restores the automatic Split default on reload after Alt+S is freed", async () => {
++    localStorage.setItem("openreel_shortcuts", JSON.stringify({ "playback.playPause": "alt+s" }));
++    vi.resetModules();
++    const { keyboardShortcuts: loaded } = await import("./keyboard-shortcuts");
++    expect(loaded.getShortcut("editing.split")?.currentKey).toBe("");
++    expect(loaded.setShortcut("editing.undo", "alt+b")).toBe(true);
++    expect(JSON.parse(localStorage.getItem("openreel_shortcuts")!)).not.toHaveProperty(["editing.split"]);
++    expect(loaded.resetShortcut("playback.playPause")).toBe(true);
++    vi.resetModules();
++    const { keyboardShortcuts: reloaded } = await import("./keyboard-shortcuts");
++    expect(reloaded.getShortcut("editing.split")?.currentKey).toBe("alt+s");
++    localStorage.removeItem("openreel_shortcuts");
++  });
++
    it("recovers from malformed stored preferences", async () => {
      localStorage.setItem("openreel_shortcuts", "{broken JSON");
      vi.resetModules();
@@ -543,7 +557,7 @@ index d4ded05..c3c4113 100644
    });
  });
 diff --git a/apps/web/src/services/keyboard-shortcuts.ts b/apps/web/src/services/keyboard-shortcuts.ts
-index e53765d..ae5f46b 100644
+index e53765d..5007a4a 100644
 --- a/apps/web/src/services/keyboard-shortcuts.ts
 +++ b/apps/web/src/services/keyboard-shortcuts.ts
 @@ -439,8 +439,8 @@ const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
@@ -557,7 +571,15 @@ index e53765d..ae5f46b 100644
      action: "editing.split",
      enabled: true,
    },
-@@ -1283,11 +1283,21 @@ class KeyboardShortcutsManager {
+@@ -1263,6 +1263,7 @@ class KeyboardShortcutsManager {
+   private handlers: Map<string, Set<ShortcutHandler>> = new Map();
+   private activePreset: string = "openreel";
+   private isListening: boolean = false;
++  private automaticallyUnboundSplit: boolean = false;
+
+   constructor() {
+     this.loadShortcuts();
+@@ -1283,11 +1284,22 @@ class KeyboardShortcutsManager {
 
      DEFAULT_SHORTCUTS.forEach((shortcut) => {
        const customKey = customizations[shortcut.id];
@@ -571,6 +593,7 @@ index e53765d..ae5f46b 100644
 +            comboIdentity(savedKey) === comboIdentity(shortcut.defaultKey);
 +        })) {
 +          currentKey = "";
++          this.automaticallyUnboundSplit = true;
 +        }
 +      }
        this.shortcuts.set(shortcut.id, {
@@ -582,7 +605,15 @@ index e53765d..ae5f46b 100644
        });
      });
    }
-@@ -1358,11 +1368,18 @@ class KeyboardShortcutsManager {
+@@ -1302,6 +1314,7 @@ class KeyboardShortcutsManager {
+   private saveShortcuts(): void {
+     const customizations: Record<string, string> = {};
+     this.shortcuts.forEach((shortcut, id) => {
++      if (id === "editing.split" && this.automaticallyUnboundSplit) return;
+       if (shortcut.currentKey !== shortcut.defaultKey) {
+         customizations[id] = shortcut.currentKey;
+       }
+@@ -1358,11 +1371,18 @@ class KeyboardShortcutsManager {
 
    private findMatchingShortcut(e: KeyboardEvent): ShortcutDefinition | null {
      for (const shortcut of this.shortcuts.values()) {
@@ -602,6 +633,30 @@ index e53765d..ae5f46b 100644
      return null;
    }
 
+@@ -1446,6 +1466,7 @@ class KeyboardShortcutsManager {
+     if (conflict) return false;
+
+     this.shortcuts.set(id, { ...shortcut, currentKey: key });
++    if (id === "editing.split") this.automaticallyUnboundSplit = false;
+     this.saveShortcuts();
+     return true;
+   }
+@@ -1455,6 +1476,7 @@ class KeyboardShortcutsManager {
+     if (shortcut) {
+       if (this.findConflict(shortcut.defaultKey, id)) return false;
+       this.shortcuts.set(id, { ...shortcut, currentKey: shortcut.defaultKey });
++      if (id === "editing.split") this.automaticallyUnboundSplit = false;
+       this.saveShortcuts();
+       return true;
+     }
+@@ -1462,6 +1484,7 @@ class KeyboardShortcutsManager {
+   }
+
+   resetAllShortcuts(): void {
++    this.automaticallyUnboundSplit = false;
+     this.shortcuts.forEach((shortcut, id) => {
+       this.shortcuts.set(id, { ...shortcut, currentKey: shortcut.defaultKey });
+     });
 diff --git a/apps/web/src/services/project-fonts.ts b/apps/web/src/services/project-fonts.ts
 index 8fcc445..c5875dc 100644
 --- a/apps/web/src/services/project-fonts.ts
