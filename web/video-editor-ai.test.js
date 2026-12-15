@@ -304,7 +304,65 @@ test("hosted AI leaves short transcripts unchanged and reports a request that ca
   assert.deepEqual(JSON.parse(serializeTabAudioCompletion(input)), input);
   assert.throws(() => serializeTabAudioCompletion({
     ...input, messages: [{ role: "user", content: "字幕".repeat(24_000) }],
-  }), /Start a new chat/);
+  }), /Send a shorter request in this chat/);
+});
+
+test("hosted AI drops old whole turns to fit a long recovery conversation", () => {
+  const oldTurns = Array.from({ length: 45 }, (_, index) => [
+    { role: "user", content: `Old turn ${index}` },
+    { role: "assistant", content: null, tool_calls: [
+      { id: `call_${index}`, type: "function", function: { name: "list_media", arguments: "{}" } },
+    ] },
+    { role: "tool", tool_call_id: `call_${index}`, content: "Media listed" },
+  ]).flat();
+  const recovery = [
+    { role: "user", content: "Make six sections" },
+    { role: "assistant", content: "The provider failed. Completed edits were saved." },
+    { role: "user", content: "Continue" },
+  ];
+  const payload = JSON.parse(serializeTabAudioCompletion({ messages: [...oldTurns, ...recovery], tools: [] }));
+  assert.ok(editorAIInput(payload));
+  assert.equal(payload.messages[0].role, "user");
+  assert.equal(payload.messages[0].content, "Old turn 4");
+  assert.deepEqual(payload.messages.slice(-recovery.length), recovery);
+});
+
+test("hosted AI splits an oversized recovery batch without losing or orphaning tool results", () => {
+  const calls = Array.from({ length: 33 }, (_, index) =>
+    ({ id: `call_${index}`, type: "function", function: { name: "list_media", arguments: "{}" } }));
+  const results = calls.map(call => ({ role: "tool", tool_call_id: call.id, content: "Media listed" }));
+  const messages = [
+    { role: "user", content: "Inspect media" },
+    { role: "assistant", content: "Checking the media library", tool_calls: calls },
+    ...results,
+    { role: "assistant", content: "The provider failed after inspection." },
+    { role: "user", content: "Continue" },
+  ];
+  const parsed = JSON.parse(serializeTabAudioCompletion({ messages, tools: [] }));
+  assert.ok(editorAIInput(parsed));
+  assert.deepEqual(parsed.messages[1].tool_calls, calls.slice(0, 32));
+  assert.deepEqual(parsed.messages.slice(2, 34), results.slice(0, 32));
+  assert.deepEqual(parsed.messages[34], { role: "assistant", content: null, tool_calls: calls.slice(32) });
+  assert.deepEqual(parsed.messages[35], results[32]);
+  assert.deepEqual(parsed.messages.slice(-2), messages.slice(-2));
+});
+
+test("hosted AI does not trim to frames produced by a tool as if they were a new user turn", () => {
+  const frames = [{ type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }];
+  const currentTurn = { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AQ==" } }] };
+  const oldTurn = [
+    { role: "user", content: "Inspect the opening frame" },
+    { role: "assistant", content: null, tool_calls: [
+      { id: "inspect", type: "function", function: { name: "inspect_frames", arguments: JSON.stringify({ mediaId: "x".repeat(editorAIRequestLimit) }) } },
+    ] },
+    { role: "tool", tool_call_id: "inspect", content: "Frame at 0 seconds" },
+    { role: "user", content: frames },
+  ];
+  assert.throws(() => serializeTabAudioCompletion({ messages: oldTurn, tools: [] }), /Send a shorter request in this chat/);
+  const messages = [...oldTurn, { role: "assistant", content: "Frame inspected" }, currentTurn];
+  const parsed = JSON.parse(serializeTabAudioCompletion({ messages, tools: [] }));
+  assert.ok(editorAIInput(parsed));
+  assert.deepEqual(parsed.messages, [currentTurn]);
 });
 
 test("hosted AI retains a large latest reply in full unless it alone exceeds the request budget", () => {
@@ -321,6 +379,16 @@ test("hosted AI retains a large latest reply in full unless it alone exceeds the
   assert.equal(latest.tool_call_id, "call_0");
   assert.match(latest.content, /Tool result truncated.*offset.*limit/);
   assert.equal(latest.content, latest.content.toWellFormed());
+});
+
+test("hosted AI omits a tool result when there is no room even for a preview", () => {
+  const user = { role: "user", content: "" };
+  const omitted = "[Earlier tool result omitted to fit the AI request.]";
+  const tool = { role: "tool", tool_call_id: "call_0", content: omitted };
+  const body = { messages: [user, tool], tools: [] };
+  user.content = "a".repeat(editorAIRequestLimit - Buffer.byteLength(JSON.stringify(body)));
+  const payload = serializeTabAudioCompletion({ ...body, messages: [user, { ...tool, content: "b".repeat(1000) }] });
+  assert.deepEqual(JSON.parse(payload), body);
 });
 
 test("text clip paging can retrieve captions beyond the first page", () => {

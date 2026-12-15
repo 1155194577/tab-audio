@@ -1,6 +1,6 @@
 import {
-  editorAIContextBudget, editorAIImageBytes, editorAIImageLimit, editorAIImageTypes, editorAIRequestLimit,
-  editorAIResponseTokens, imageBytes, imageCount, isImagePart,
+  editorAIContextBudget, editorAIImageBytes, editorAIImageLimit, editorAIImageTypes, editorAIMessageLimit, editorAIRequestLimit,
+  editorAIResponseTokens, editorAIToolBatchLimit, imageBytes, imageCount, isImagePart,
 } from "../web/video-editor-ai.js";
 import { withoutMediaMentionContext } from "../web/video-editor-mentions.js";
 import { runWorkersAI } from "./ai-gateway.js";
@@ -86,7 +86,7 @@ export async function logEditorTurn(db, subject, { started, status, error, upstr
 }
 
 export function editorAIInput(input) {
-  if (!Array.isArray(input?.messages) || !input.messages.length || input.messages.length > 128 ||
+  if (!Array.isArray(input?.messages) || !input.messages.length || input.messages.length > editorAIMessageLimit ||
       !Array.isArray(input.tools) || input.tools.length > 64) return null;
   const messages = [{ role: "system", content: editorAISystem }];
   for (const message of input.messages) {
@@ -95,7 +95,7 @@ export function editorAIInput(input) {
       if (tool_calls === undefined) {
         messages.push({ role, content: content ?? "" });
       } else {
-        if (!Array.isArray(tool_calls) || !tool_calls.length || tool_calls.length > 32) return null;
+        if (!Array.isArray(tool_calls) || !tool_calls.length || tool_calls.length > editorAIToolBatchLimit) return null;
         const calls = [];
         for (const call of tool_calls) {
           const { id, function: fn } = call ?? {};

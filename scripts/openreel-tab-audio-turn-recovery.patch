@@ -1,0 +1,447 @@
+diff --git a/packages/agent/src/loop.ts b/packages/agent/src/loop.ts
+--- a/packages/agent/src/loop.ts
++++ b/packages/agent/src/loop.ts
+@@ -33,6 +33,7 @@
+   readonly readOnly?: (name: string) => boolean;
+   readonly requiresConfirmation?: (name: string) => boolean;
+   readonly atomic?: boolean;
++  readonly preserveCompletedEdits?: boolean;
+   readonly signal?: AbortSignal;
+ }
+
+@@ -139,7 +140,7 @@
+         maxTokens !== undefined &&
+         usage.inputTokens + usage.outputTokens >= maxTokens
+       ) {
+-        if (input.atomic) throw new Error("Token budget reached; pending changes were discarded.");
++        if (input.atomic && !input.preserveCompletedEdits) throw new Error("Token budget reached; pending changes were discarded.");
+         await commit();
+         return {
+           text: lastText,
+@@ -150,8 +151,24 @@
+           usage,
+         };
+       }
+-      const response = await llm.complete({ system, messages, tools });
++      let response;
++      try {
++        response = await llm.complete({ system, messages, tools });
++      } catch (error) {
++        if (!input.preserveCompletedEdits || !toolCalls || pendingCorrections.size || input.signal?.aborted) throw error;
++        await commit();
++        emit({ type: "error", error: { code: "LOOP_ERROR", message: error instanceof Error ? error.message : "AI request failed" } });
++        return { text: "", messages, toolCalls, stoppedReason: "error", committed: true, usage };
++      }
+       checkCancelled();
++      if (input.preserveCompletedEdits && response.stopReason === "max_tokens") {
++        if (response.usage) {
++          usage.inputTokens += response.usage.inputTokens;
++          usage.outputTokens += response.usage.outputTokens;
++        }
++        await commit();
++        return { text: "", messages, toolCalls, stoppedReason: "budget", committed: true, usage };
++      }
+       lastText = response.text;
+       if (input.atomic && response.stopReason === "max_tokens") throw new Error("The model response was truncated; pending changes were discarded.");
+       if (response.usage) {
+@@ -181,6 +198,7 @@
+       });
+
+       const results: LoopToolResult[] = [];
++      messages.push({ role: "tool", results });
+       let hitToolCallLimit = false;
+       for (let ti = 0; ti < response.toolUses.length; ti++) {
+         checkCancelled();
+@@ -269,22 +287,20 @@
+           pendingCorrections.set(call.id, { call, result, previousCallIds: correction ? [...correction.previousCallIds, correction.call.id] : [] });
+         }
+         emit({ type: "tool_result", call, result });
+-        if (input.atomic && !result.ok && !pendingCorrections.has(call.id)) throw new Error(`${call.name}: ${result.error?.message ?? result.summary}. Pending changes were discarded.`);
+-        if (input.atomic && result.ok && correction && typeof retryOf === "string") {
+-          pendingCorrections.delete(retryOf);
+-          emit({ type: "tool_recovered", callIds: [...correction.previousCallIds, correction.call.id], repairedBy: call.id });
+-        }
+         results.push({
+           toolUseId: call.id,
+           content: buildToolResultContent(result),
+           isError: !result.ok,
+         });
++        if (input.atomic && !result.ok && !pendingCorrections.has(call.id)) throw new Error(`${call.name}: ${result.error?.message ?? result.summary}. Pending changes were discarded.`);
++        if (input.atomic && result.ok && correction && typeof retryOf === "string") {
++          pendingCorrections.delete(retryOf);
++          emit({ type: "tool_recovered", callIds: [...correction.previousCallIds, correction.call.id], repairedBy: call.id });
++        }
+       }
+
+-      messages.push({ role: "tool", results });
+-
+       if (hitToolCallLimit) {
+-        if (input.atomic) throw new Error("Tool-call budget reached; pending changes were discarded.");
++        if (input.atomic && !input.preserveCompletedEdits) throw new Error("Tool-call budget reached; pending changes were discarded.");
+         await commit();
+         return {
+           text: lastText,
+@@ -297,7 +313,7 @@
+       }
+     }
+
+-    if (input.atomic) throw new Error("Step limit reached; pending changes were discarded.");
++    if (input.atomic && !input.preserveCompletedEdits) throw new Error("Step limit reached; pending changes were discarded.");
+     await commit();
+     return {
+       text: lastText,
+diff --git a/packages/agent/src/loop.test.ts b/packages/agent/src/loop.test.ts
+--- a/packages/agent/src/loop.test.ts
++++ b/packages/agent/src/loop.test.ts
+@@ -64,6 +64,51 @@
+     expect(host.getProject().timeline.tracks[0].clips[0].speed ?? 1).toBe(1);
+   });
+
++  it.each(["step limit", "provider failure"])("keeps completed media and timeline edits after a %s", async (reason) => {
++    const project = makeProjectWithClip();
++    project.timeline.tracks[0].clips.splice(0);
++    const host = new HeadlessHost(project);
++    const batches = Array.from({ length: 12 }, (_, index): LLMResponse => ({
++      text: "", stopReason: "tool_use",
++      toolUses: [{
++        id: `call-${index}`,
++        name: index === 9 ? "import_shell_file" : index === 10 ? "add_clip" : "run_shell",
++        input: index === 10 ? { trackId: "t1", mediaId: "m1", startTime: 0 } : {},
++      }],
++    }));
++    const llm: LLMClient = { complete: vi.fn(async () => {
++      const next = batches.shift();
++      if (!next) throw new Error("Provider unavailable");
++      return next;
++    }) };
++    const events: AgentEvent[] = [];
++    const result = await runTurn({
++      host, llm, tools, messages: userMsg("Import and place footage"),
++      atomic: true, preserveCompletedEdits: true,
++      limits: { maxSteps: reason === "step limit" ? 12 : 13 },
++      execute: async (name, args, editingHost) => {
++        if (name === "add_clip") return executeTool(name, args, editingHost);
++        if (name === "import_shell_file") {
++          editingHost.getProject().mediaLibrary.items.push({
++            id: "m1", name: "bg.mp4", type: "video", blob: null, fileHandle: null,
++            metadata: { duration: 5, width: 1920, height: 1080, frameRate: 30, codec: "", sampleRate: 0, channels: 0, fileSize: 1 },
++            thumbnailUrl: null, waveformData: null,
++          });
++        }
++        return { ok: true, summary: name + " completed" };
++      },
++      onEvent: event => events.push(event),
++    });
++    expect(result.committed).toBe(true);
++    expect(result.stoppedReason).toBe(reason === "step limit" ? "max_steps" : "error");
++    expect(host.getProject().mediaLibrary.items.map(item => item.id)).toEqual(["m1"]);
++    expect(host.getProject().timeline.tracks[0].clips.map(clip => clip.mediaId)).toEqual(["m1"]);
++    expect(result.messages.filter(message => message.role === "tool")).toHaveLength(12);
++    if (reason === "provider failure") {
++      expect(events.at(-1)).toEqual({ type: "error", error: { code: "LOOP_ERROR", message: "Provider unavailable" } });
++    }
++  });
++
+   it("allows explicitly referenced mutation-free corrections before an atomic commit", async () => {
+     const host = new HeadlessHost(makeProjectWithClip());
+     const events: AgentEvent[] = [];
+diff --git a/apps/web/src/stores/chat-store.ts b/apps/web/src/stores/chat-store.ts
+--- a/apps/web/src/stores/chat-store.ts
++++ b/apps/web/src/stores/chat-store.ts
+@@ -31,6 +31,7 @@
+ /** Every "I stopped early" notice contains this phrase; the chat panel matches it to offer "Keep going". */
+ export const CONTINUE_NOTICE_PHRASE = "Ask me to continue";
+ export const CONTINUE_NOTICE_PATTERN = new RegExp(CONTINUE_NOTICE_PHRASE, "i");
++export const CONTINUE_PROMPT = "Continue where you left off.";
+
+ type ChatStatus = "idle" | "running" | "awaiting_confirm" | "error";
+
+@@ -53,6 +54,8 @@
+   readonly images?: readonly LoopImage[];
+   readonly toolCalls: ToolCallView[];
+   readonly notice?: string;
++  readonly recoveryContext?: string;
++  readonly recoveryRequest?: string;
+   readonly editSummary?: {
+     readonly beforeDuration: number;
+     readonly afterDuration: number;
+@@ -103,6 +106,8 @@
+   (globalThis as unknown as { crypto?: { randomUUID?: () => string } }).crypto
+     ?.randomUUID?.() ?? `m-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
++const recoveryExcerpt = (text: string, limit: number) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
++
+ // Monotonic turn id: a completion whose seq is stale (reset/superseded) must not
+ // write back into the store.
+ let activeSeq = 0;
+@@ -117,13 +122,25 @@
+
+ function conversationFromMessages(messages: ChatMessage[]): LoopMessage[] {
+   return messages.flatMap((message): LoopMessage[] => {
+-    if (!message.text.trim()) return [];
++    const content = [message.text, message.recoveryContext].filter(Boolean).join("\n");
++    if (!content.trim()) return [];
+     return message.role === "user"
+-      ? [{ role: "user", content: message.text }]
+-      : [{ role: "assistant", content: message.text, toolUses: [] }];
++      ? [{ role: "user", content }]
++      : [{ role: "assistant", content, toolUses: [] }];
+   });
+ }
+
++function recoverConversation(messages: LoopMessage[], explanation: string): LoopMessage[] {
++  const complete = messages.flatMap((message, index): LoopMessage[] => {
++    if (message.role !== "assistant" || !message.toolUses.length) return [message];
++    const results = messages[index + 1];
++    const answered = new Set(results?.role === "tool" ? results.results.map(result => result.toolUseId) : []);
++    const toolUses = message.toolUses.filter(call => answered.has(call.id));
++    return toolUses.length || message.content ? [{ ...message, toolUses }] : [];
++  }).filter(message => message.role !== "tool" || message.results.length);
++  return [...complete, { role: "assistant", content: explanation, toolUses: [] }];
++}
++
+ /** Tool history keeps the measurements and IDs. Do not resend old footage
+  * on every turn or to a different provider after a model switch. */
+ export function withoutFrameImages(messages: LoopMessage[]): LoopMessage[] {
+@@ -305,7 +322,29 @@
+     };
+
+     const tabAudioAI = isTabAudioAI(baseUrl);
++    const previousAnswer = active.messages.at(-1);
++    const continuing = tabAudioAI && trimmed === CONTINUE_PROMPT && previousAnswer?.recoveryContext;
++    const recoveryRequest = recoveryExcerpt(continuing ? previousAnswer?.recoveryRequest ?? active.messages.at(-2)?.text ?? trimmed : trimmed, 4000);
+     const host = new EditingSession(controller.signal);
++    const failBeforeResult = (error: unknown) => {
++      if (activeSeq !== seq) return;
++      const cancelled = controller.signal.aborted;
++      const detail = error instanceof Error ? error.message : "The AI turn failed.";
++      const recoveryContext = `Turn failed: ${detail} No edits from this turn were applied.`;
++      set((state) => ({
++        status: cancelled ? "idle" : "error",
++        error: cancelled ? null : detail,
++        abortController: null,
++        pendingConfirm: null,
++        ...(tabAudioAI ? {
++          messages: state.messages.map(message => message.id === assistantId
++            ? { ...message, ...(cancelled ? { text: "Cancelled." } : { text: recoveryContext }) }
++            : message),
++          conversation: cancelled ? active.conversation : withoutFrameImages(recoverConversation(state.conversation, recoveryContext)),
++        } : { conversation: [] }),
++      }));
++      saveConversationSnapshot(get());
++    };
+     let llm;
+     try { llm = makeDirectBYOKClient({
+       provider,
+@@ -314,7 +353,8 @@
+       apiKey,
+       signal: controller.signal,
+     }); } catch (error) {
+-      set({ status: "error", error: error instanceof Error ? error.message : "Invalid connection settings", abortController: null });
++      if (tabAudioAI) failBeforeResult(error);
++      else set({ status: "error", error: error instanceof Error ? error.message : "Invalid connection settings", abortController: null });
+       return;
+     }
+     const definitions = editingToolDefs(provider === "anthropic" ? "anthropic" : "openai");
+@@ -337,6 +377,7 @@
+         throw new Error("The workspace media or captions changed before the AI request. Try again.");
+       }
+       const conversation = get().conversation;
++      const request = continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
+       return runTurn({
+         host,
+         llm,
+@@ -346,7 +387,7 @@
+           : useSettingsStore.getState().agentFrameImages === false
+           ? EDITING_SYSTEM + " Images are disabled. Use numerical inspection results and never claim to see the frames."
+           : EDITING_SYSTEM,
+-        messages: [...conversation.slice(0, -1), { role: "user", content, ...(images.length ? { images } : {}) }],
++        messages: [...conversation.slice(0, -1), { role: "user", content: request, ...(images.length ? { images } : {}) }],
+         execute: tabAudioAI ? (name, args, editingHost) => {
+           assertTabAudioTool(name);
+           return executeEditingTool(name, args, editingHost);
+@@ -354,6 +395,7 @@
+         readOnly: editingToolReadOnly,
+         requiresConfirmation: editingToolRequiresConfirm,
+         atomic: true,
++        preserveCompletedEdits: tabAudioAI,
+         signal: controller.signal,
+         dryRun,
+         confirmGate: autoConfirm
+@@ -369,14 +411,14 @@
+     },
+     );
+     } catch (error) {
+-      if (activeSeq !== seq) return;
+-      set({ status: controller.signal.aborted ? "idle" : "error", error: controller.signal.aborted ? null : error instanceof Error ? error.message : "The AI turn failed.", abortController: null, pendingConfirm: null, conversation: [] });
+-      saveConversationSnapshot(get()); return;
++      failBeforeResult(error);
++      return;
+     }
+
+     // A reset() (or a newer turn) during the run supersedes this completion.
+     if (activeSeq !== seq) return;
+     const wasAborted = controller.signal.aborted;
++    const failure = result.stoppedReason === "error" ? get().error ?? "The AI turn failed." : null;
+     const stopNotice =
+       result.stoppedReason === "max_steps"
+         ? `I stopped after reaching this turn's step limit. ${CONTINUE_NOTICE_PHRASE} if more work is needed.`
+@@ -386,10 +428,16 @@
+             ? `The model stopped at its response or token limit. ${CONTINUE_NOTICE_PHRASE}, or increase the model's output limit.`
+             : undefined;
+     const committedCheckpoint = result.committed && host.committed ? aiUndoCheckpoint(useProjectStore.getState()) : null;
++    const recovered = tabAudioAI && !wasAborted && Boolean(failure || stopNotice);
++    const progress = result.committed && host.committed ? "Completed edits from this turn were saved." : "No edits from this turn were applied.";
++    const recovery = recovered ? `${failure ? `Turn failed: ${failure}` : stopNotice} ${progress} Inspect the timeline and media library before continuing.` : undefined;
++    const turnMessages = result.messages.map((message, index) =>
++      index === active.conversation.length && message.role === "user" ? { ...message, content: trimmed } : message,
++    );
+     set((state) => ({
+       messages: state.messages.map((message) => {
+         if (message.id !== assistantId) return message;
+-        const finalText = wasAborted ? "Cancelled. Pending edits were discarded." : !result.committed ? "The turn failed. No edits were applied." : result.text || message.text;
++        const finalText = wasAborted ? "Cancelled. Pending edits were discarded." : recovered ? progress : !result.committed ? "The turn failed. No edits were applied." : result.text || message.text;
+         const emptyNotice =
+           !finalText && result.stoppedReason === "end_turn"
+             ? message.toolCalls.length > 0
+@@ -399,16 +447,17 @@
+         return {
+           ...message,
+           text: finalText,
+-          notice: stopNotice ?? emptyNotice,
++          notice: stopNotice ?? (recovered && failure ? `${failure} ${CONTINUE_NOTICE_PHRASE} when you're ready to retry.` : emptyNotice),
++          ...(recovery ? { recoveryRequest, recoveryContext: recoveryExcerpt([recovery, ...message.toolCalls.slice(-9).flatMap(call => call.result
++            ? [`${call.name}: ${call.result.summary.slice(0, 300)}`] : []), ...(continuing ? [continuing] : [])].join("\n"), 3000) } : {}),
+           ...(result.committed && host.committed && Number.isFinite(beforeDuration) && Number.isFinite(useProjectStore.getState().project.timeline?.duration)
+             ? { editSummary: { beforeDuration, afterDuration: useProjectStore.getState().project.timeline.duration,
+                 ...(committedCheckpoint?.actionId && currentProjectId ? { checkpoint: { projectId: currentProjectId, actionId: committedCheckpoint.actionId, undoSize: committedCheckpoint.size } } : {}) } } : {}),
+           toolCalls: message.toolCalls.map((tc) => !result.committed && tc.status === "retrying" ? { ...tc, status: "error" } : tc),
+         };
+       }),
+-      conversation: result.committed ? withoutFrameImages(result.messages.map((message, index) =>
+-        index === active.conversation.length && message.role === "user" ? { ...message, content: trimmed } : message,
+-      )) : [],
++      conversation: recovery ? withoutFrameImages(recoverConversation(turnMessages, recovery)) :
++        result.committed ? withoutFrameImages(turnMessages) : tabAudioAI ? active.conversation : [],
+       status: wasAborted
+         ? "idle"
+         : result.stoppedReason === "error"
+diff --git a/apps/web/src/stores/chat-store.test.ts b/apps/web/src/stores/chat-store.test.ts
+--- a/apps/web/src/stores/chat-store.test.ts
++++ b/apps/web/src/stores/chat-store.test.ts
+@@ -50,6 +50,9 @@
+ } }));
+ vi.mock("../services/agent/editing-tools", () => ({ editingToolDefs: () => [], editingToolReadOnly: () => false, editingToolRequiresConfirm: () => false, executeEditingTool: vi.fn(), EDITING_SYSTEM: "system" }));
+ vi.mock("./ai-connection-store", () => ({ useAIConnectionStore: { getState: () => h.connection } }));
++vi.mock("../services/tab-audio-ai", () => ({
++  isTabAudioAI: (url: string) => url === "https://tab-audio.example/api/video-editor-ai",
++}));
+
+ vi.mock("./settings-store", () => ({
+   useSettingsStore: {
+@@ -80,6 +83,8 @@
+
+ import { useChatStore, withoutFrameImages } from "./chat-store";
+ import { useChatHistoryStore } from "./chat-history-store";
++import { buildOpenAIBody } from "@openreel/agent/llm";
++import { serializeTabAudioCompletion } from "../services/video-editor-ai.js";
+
+ type RunTurnImpl = (input: RunTurnInput) => Promise<RunTurnResult>;
+ type RunTurnImplLoose = (
+@@ -122,6 +127,48 @@
+     h.selectToolsForPrompt.mockReturnValue([]);
+   });
+
++  it("keeps completed tool results and the error for same-chat retries and after reopening", async () => {
++    h.connection.baseUrl = "https://tab-audio.example/api/video-editor-ai";
++    const call = { id: "import", name: "import_shell_file", args: { path: "bg.mp4" } };
++    const result = { ok: true as const, summary: "Imported bg.mp4" };
++    const failure = "Tab Audio AI request failed (HTTP 502).";
++    h.runTurn.mockImplementationOnce(impl(async ({ messages, onEvent, preserveCompletedEdits }) => {
++      expect(preserveCompletedEdits).toBe(true);
++      onEvent?.({ type: "tool_call", call });
++      onEvent?.({ type: "tool_result", call, result });
++      onEvent?.({ type: "error", error: { code: "LOOP_ERROR", message: failure } });
++      return { text: "", messages: [...messages, {
++        role: "assistant", content: "", toolUses: [{ id: call.id, name: call.name, input: { ...call.args, longArgument: "x".repeat(61_000) } }],
++      }, {
++        role: "tool", results: [{ toolUseId: call.id, content: JSON.stringify(result), isError: false }],
++      }], toolCalls: 1, stoppedReason: "error", committed: true };
++    }));
++    await store().send("Make the video");
++    expect(store().error).toBe(failure);
++    expect(store().messages.at(-1)?.text).toMatch(/completed edits.*saved/i);
++    expect(store().messages.at(-1)?.notice).toContain("Ask me to continue");
++    const savedId = useChatHistoryStore.getState().conversations[0].id;
++    const live = store().conversation;
++    h.runTurn.mockImplementationOnce(impl(async ({ messages }) => {
++      expect(messages.slice(0, -1)).toEqual(live);
++      expect(messages.at(-3)).toMatchObject({ role: "tool", results: [{ toolUseId: "import" }] });
++      expect(messages.at(-2)).toMatchObject({ role: "assistant", content: expect.stringContaining(failure) });
++      const payload = JSON.parse(serializeTabAudioCompletion(buildOpenAIBody({ messages, tools: [] }, "test")));
++      expect(payload.messages).toHaveLength(1);
++      expect(payload.messages[0].content).toContain("Make the video");
++      expect(payload.messages[0].content).toContain("Imported bg.mp4");
++      expect(payload.messages[0].content).toContain(failure);
++      return { text: "Continuing", messages, toolCalls: 0, stoppedReason: "end_turn", committed: true };
++    }));
++    await store().send("Continue where you left off.");
++    expect(h.runTurn).toHaveBeenCalledTimes(2);
++    expect(store().status).not.toBe("error");
++    store().newChat();
++    store().openConversation(savedId);
++    expect(store().conversation[1]).toMatchObject({ role: "assistant", content: expect.stringContaining(failure) });
++    expect(store().conversation[1]).toMatchObject({ content: expect.stringContaining(result.summary) });
++  });
++
+   it("refuses to run without an open project", async () => {
+     h.projectState.hasOpenProject = false;
+     await store().send("hello");
+diff --git a/apps/web/src/components/editor/chat/ChatPanel.tsx b/apps/web/src/components/editor/chat/ChatPanel.tsx
+--- a/apps/web/src/components/editor/chat/ChatPanel.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.tsx
+@@ -26,7 +26,7 @@
+ import { usePhoneEditor } from "../../../hooks/usePhoneEditor";
+ import { useUIStore } from "../../../stores/ui-store";
+ import { MobileAIResultCard } from "../mobile/MobileAIResultCard";
+-import { useChatStore, CONTINUE_NOTICE_PATTERN } from "../../../stores/chat-store";
++import { useChatStore, CONTINUE_NOTICE_PATTERN, CONTINUE_PROMPT } from "../../../stores/chat-store";
+ import { useOnboardingDraft } from "../../onboarding/ai/draft-store";
+ import { useAgentReference } from "../../../services/tab-audio-agent-ui";
+ import { useProjectStore } from "../../../stores/project-store";
+@@ -146,7 +146,7 @@
+
+   const lastMessage = messages[messages.length - 1];
+   const keepGoing =
+-    status === "idle" &&
++    (status === "idle" || status === "error") &&
+     lastMessage?.role === "assistant" &&
+     typeof lastMessage.notice === "string" &&
+     CONTINUE_NOTICE_PATTERN.test(lastMessage.notice);
+@@ -267,7 +267,7 @@
+         isLatest={index === messages.length - 1} kept={keptTurn === message.id} onKeep={() => setKeptTurn(message.id)}/>
+       : <ChatMessage key={message.id} message={message} pending={busy && index === messages.length - 1 && message.role === "assistant"}/>
+     )}
+-    {keepGoing && <ShadcnButton type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void useChatStore.getState().send("Continue where you left off.")}
++    {keepGoing && <ShadcnButton type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void useChatStore.getState().send(CONTINUE_PROMPT)}
+       className="mt-2 h-7 rounded-[7px] border border-border bg-bg-2 px-2.5 text-[12px] font-semibold text-fg-2 hover:bg-bg-3 hover:text-fg">{t("Keep going")}</ShadcnButton>}
+     {pendingConfirm && <InlineConfirmCard call={pendingConfirm.call}/>}
+     {error && <ChatErrorCard error={error} onDismiss={clearError} onOpenSettings={openSettings} onNewChat={() => { newChat(); setDraft(""); setHistoryOpen(false); }}/>}
+diff --git a/apps/web/src/components/editor/chat/ChatPanel.test.tsx b/apps/web/src/components/editor/chat/ChatPanel.test.tsx
+--- a/apps/web/src/components/editor/chat/ChatPanel.test.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.test.tsx
+@@ -114,6 +114,14 @@
+     expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
+   });
+
++  it("offers Keep going when the hosted AI can resume a failed turn", () => {
++    const send = vi.fn(async () => undefined);
++    useChatStore.setState({ ...turn("Provider unavailable. Ask me to continue when you're ready to retry."), status: "error", send });
++    render(<ChatPanel />);
++    fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
++    expect(send).toHaveBeenCalledWith("Continue where you left off.");
++  });
++
+   it("exposes the coach mark anchors", () => {
+     const { container } = render(<ChatPanel />);
+     expect(container.querySelector('[data-tour="ai-chat"]')).not.toBeNull();

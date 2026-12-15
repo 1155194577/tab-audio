@@ -20,6 +20,8 @@ export const editorAIResponseTokens = 2048;
 // Estimate 3 UTF-8 bytes per token and reserve room for the reply and template.
 export const editorAIContextBudget = contextTokens => 3 * (contextTokens - editorAIResponseTokens - 2000);
 export const editorAIRequestLimit = editorAIContextBudget(24_000);
+export const editorAIMessageLimit = 128;
+export const editorAIToolBatchLimit = 32;
 export const editorAIImageLimit = 4;
 export const editorAIImageBytes = 4 * 1024 * 1024;
 export const editorAIImageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -60,6 +62,7 @@ const byteLength = text => encoder.encode(text).byteLength;
 const jsonBytes = value => byteLength(JSON.stringify(value));
 const omittedResult = "[Earlier tool result omitted to fit the AI request.]";
 const omittedBytes = jsonBytes(omittedResult);
+const oversizedRequest = "This AI request is too large. Send a shorter request in this chat.";
 const truncationNotice = "\n[Tool result truncated. For list_text_clips or list_subtitles, request a page with offset and a smaller limit.]";
 
 function truncateResult(content, limit) {
@@ -83,24 +86,60 @@ export function pageTextClips(clips, offset = 0, limit = 20) {
     nextOffset: nextOffset < clips.length ? nextOffset : null };
 }
 
+function splitToolBatches(messages) {
+  const split = [];
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    const calls = message.role === "assistant" ? message.tool_calls : undefined;
+    if (!calls || calls.length <= editorAIToolBatchLimit) {
+      split.push(message);
+      continue;
+    }
+    const results = messages.slice(index + 1, index + 1 + calls.length);
+    if (results.length !== calls.length || results.some((result, i) => result.role !== "tool" || result.tool_call_id !== calls[i].id)) {
+      split.push(message);
+      continue;
+    }
+    for (let start = 0; start < calls.length; start += editorAIToolBatchLimit) {
+      const end = start + editorAIToolBatchLimit;
+      split.push({ ...message, content: start ? null : message.content, tool_calls: calls.slice(start, end) },
+        ...results.slice(start, end));
+    }
+    index += calls.length;
+  }
+  return split;
+}
+
+function startsUserTurn(message, index, messages) {
+  return message.role === "user" && !(messages[index - 1]?.role === "tool" &&
+    Array.isArray(message.content) && message.content.every(isImagePart));
+}
+
 export function serializeTabAudioCompletion(input) {
-  const body = imageCount(input.messages) ? { ...input, messages: limitImages(input.messages) } : input;
+  const compactResults = messages => messages.map(message => message.role === "tool" ?
+    { ...message, content: omittedResult } : message);
+  let messagesToSend = splitToolBatches(input.messages);
+  while (messagesToSend.length > editorAIMessageLimit ||
+      jsonBytes({ ...input, messages: compactResults(messagesToSend) }) - imageBytes(messagesToSend) > editorAIRequestLimit) {
+    const nextTurn = messagesToSend.findIndex((message, index, messages) => index > 0 && startsUserTurn(message, index, messages));
+    if (nextTurn < 0) throw new Error(oversizedRequest);
+    messagesToSend = messagesToSend.slice(nextTurn);
+  }
+  const body = { ...input, messages: imageCount(messagesToSend) ? limitImages(messagesToSend) : messagesToSend };
   const limit = editorAIRequestLimit + imageBytes(body.messages);
   const full = JSON.stringify(body);
   if (byteLength(full) <= limit) return full;
-  const messages = body.messages.map(message => message.role === "tool" ?
-    { ...message, content: omittedResult } : message);
+  const messages = compactResults(body.messages);
   const request = { ...body, messages };
   let remaining = limit - jsonBytes(request);
-  if (remaining < 0) throw new Error("This AI conversation is too large. Start a new chat or shorten your request.");
+  if (remaining < 0) throw new Error(oversizedRequest);
   const latestResult = messages.findLastIndex(message => message.role === "tool");
   for (let index = messages.length - 1; index >= 0; index--) {
     if (messages[index].role !== "tool") continue;
     const original = body.messages[index].content;
     const budget = remaining + omittedBytes;
     const content = jsonBytes(original) <= budget ? original :
-      index === latestResult ? truncateResult(original, budget) : omittedResult;
-    if (!content && original) throw new Error("This AI conversation is too large. Start a new chat or shorten your request.");
+      index === latestResult ? truncateResult(original, budget) || omittedResult : omittedResult;
     const extraBytes = jsonBytes(content) - omittedBytes;
     messages[index].content = content;
     remaining -= extraBytes;
