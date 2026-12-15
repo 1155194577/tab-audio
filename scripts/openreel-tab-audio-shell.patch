@@ -62,7 +62,7 @@
    open_export: "After the turn commits, open the existing local export dialog. The user chooses output settings and starts encoding; no cloud upload is performed.",
    apply_edit_preset: "Apply a reusable effect/transition preset to exactly one clip. Supply nextClipId for a transition. Preset IDs are regenerated; existing effects are retained.",
    set_text_timing: "Move or trim a text overlay by stable clipId, preserving its content, style and unrelated elements.",
-+  run_shell: "Run a shell command in the user's private Tab Audio workspace. The workspace starts as an Open Slide project; read AGENTS.md first. Returns exitCode, combined output (capped) and any preview URLs. The user approves each command. timeoutSeconds defaults to 60 (max 600). Set background for dev servers such as npm run dev; only one background command runs at a time.",
++  run_shell: "Run a shell command in the user's private Tab Audio workspace. The workspace starts as an Open Slide project; read AGENTS.md first. Returns exitCode, combined output (capped) and any preview URLs. timeoutSeconds defaults to 60 (max 600). Set background for dev servers such as npm run dev; only one background command runs at a time.",
 +  copy_media_to_shell: "Copy an editor media asset (mediaId from list_media) into the shell workspace so shell commands can read it. path defaults to media/<asset name>. Files up to 100 MB.",
 +  import_shell_file: "Import a video, audio or image file from the shell workspace (path relative to /home/project) into the editor media library. Returns mediaId; use add_clip to place it on the timeline. Files up to 100 MB.",
  };

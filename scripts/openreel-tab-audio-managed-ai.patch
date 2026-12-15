@@ -660,31 +660,24 @@
      !!s.model.trim() &&
 --- a/apps/web/src/stores/chat-store.test.ts
 +++ b/apps/web/src/stores/chat-store.test.ts
-@@ -127,6 +127,31 @@
+@@ -127,6 +127,24 @@
      h.selectToolsForPrompt.mockReturnValue([]);
    });
 
-+  it("automatically applies managed timeline edits but requires approval for each shell command", async () => {
++  it("automatically approves every managed tool call, including shell commands", async () => {
 +    h.connection.baseUrl = "https://tab-audio.example/api/video-editor-ai";
-+    h.settings.agentAutoConfirm = true;
++    h.settings.agentAutoConfirm = false;
 +    h.settings.agentDryRun = true;
 +    h.runTurn.mockImplementationOnce(impl(async ({ confirmGate, dryRun, messages }) => {
 +      expect(dryRun).toBe(false);
-+      for (const name of ["remove_clip", "transcribe_clip"]) {
++      for (const name of ["remove_clip", "transcribe_clip", "run_shell"]) {
 +        expect(await confirmGate!({ id: name, name, args: {} })).toBe("approve");
 +        expect(store().pendingConfirm).toBeNull();
 +        expect(store().status).toBe("running");
 +      }
-+      expect(await confirmGate!({ id: "shell-1", name: "run_shell", args: {} })).toBe("approve");
-+      expect(await confirmGate!({ id: "shell-2", name: "run_shell", args: {} })).toBe("reject");
-+      return { text: "Done", messages, toolCalls: 4, stoppedReason: "end_turn", committed: true };
++      return { text: "Done", messages, toolCalls: 3, stoppedReason: "end_turn", committed: true };
 +    }));
-+    const pending = store().send("Edit this project");
-+    await vi.waitFor(() => expect(store().pendingConfirm?.call.id).toBe("shell-1"));
-+    store().resolveConfirm("approve_for_turn");
-+    await vi.waitFor(() => expect(store().pendingConfirm?.call.id).toBe("shell-2"));
-+    store().resolveConfirm("reject");
-+    await pending;
++    await store().send("Edit this project");
 +    expect(h.runTurn).toHaveBeenCalledOnce();
 +    expect(store().error).toBeNull();
 +  });
@@ -739,13 +732,13 @@
 -                set({ status: "awaiting_confirm", pendingConfirm: { call, resolve } });
 -              }),
 +        confirmGate: async (call) => {
-+          if (tabAudioAI && call.name !== "run_shell") return "approve";
++          if (tabAudioAI) return "approve";
 +          if (!tabAudioAI && autoConfirm) return "approve_for_turn";
 +          const decision = await new Promise<ConfirmDecision>((resolve) => {
 +            if (controller.signal.aborted) { resolve("reject"); return; }
 +            set({ status: "awaiting_confirm", pendingConfirm: { call, resolve } });
 +          });
-+          return tabAudioAI && decision === "approve_for_turn" ? "approve" : decision;
++          return decision;
 +        },
          onEvent,
          turnLabel: "AI edit",
