@@ -15,6 +15,12 @@ test("Chinese editor copy uses editing terminology and localizes integrated cont
   assert.equal(overrides["Sign in"], "登录");
 });
 
+test("Chinese editor copy covers workflow controls and the API feedback error", () => {
+  assert.equal(overrides["Delete node {id}"], "删除节点 {id}");
+  assert.equal(overrides.Unlink, "断开连接");
+  assert.equal(overrides["Tickets are temporarily unavailable."], "反馈服务暂不可用。");
+});
+
 test("Chinese editor overrides preserve interpolation placeholders", () => {
   for (const [source, translation] of Object.entries(overrides)) {
     assert.match(translation, /\p{Script=Han}/u, source);

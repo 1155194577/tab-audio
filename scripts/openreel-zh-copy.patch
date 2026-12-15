@@ -137,3 +137,78 @@
                aria-pressed={syncLocked}
                title={syncLocked ? t("Sync Lock on: ripple edits keep this track in sync. Click to turn off (Shift+Y)") : t("Sync Lock off: ripple edits leave this track in place. Click to turn on (Shift+Y)")}
                className={`h-auto w-auto p-0 text-xs font-normal leading-[1.4] transition-colors ${
+--- a/apps/web/src/components/editor/chat/ChatComposer.tsx
++++ b/apps/web/src/components/editor/chat/ChatComposer.tsx
+@@ -57,5 +57,5 @@
+             disabled={!connected}
+-            onClick={() => { mentions.dismiss(); setText(s); }}
++            onClick={() => { mentions.dismiss(); setText(t(s)); }}
+           >
+-            {s}
++            {t(s)}
+           </Button>
+--- a/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
++++ b/apps/web/src/components/editor/chat/AIConnectionDialog.tsx
+@@ -245,4 +245,4 @@
+             <span>
+-              <strong>{p.name}</strong>
+-              <small>{p.subtitle}</small>
++              <strong>{p.id === "custom" ? t("Custom") : p.name}</strong>
++              <small>{t(p.subtitle)}</small>
+             </span>
+@@ -365,3 +365,3 @@
+       <div className="workspace-ai-permissions">
+-        <h3>WHAT THE ASSISTANT MAY DO</h3>
++        <h3>{t("WHAT THE ASSISTANT MAY DO")}</h3>
+         <label>
+--- a/apps/web/src/components/editor/chat/ChatComposer.test.tsx
++++ b/apps/web/src/components/editor/chat/ChatComposer.test.tsx
+@@ -4,2 +4,4 @@
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { languageStore } from "@openreel/i18n";
++import { loadDictionary } from "@openreel/i18n/translate";
+ import { ChatComposer } from "./ChatComposer";
+@@ -29,2 +31,19 @@
+ describe("ChatComposer connection state", () => {
++  it("localizes the suggestion chips and the draft they insert", async () => {
++    const previous = languageStore.getPreference();
++    await loadDictionary("zh-CN");
++    languageStore.setPreference("zh-CN");
++    try {
++      connect(true);
++      const change = vi.fn();
++      render(<ChatComposer text="" onTextChange={change} />);
++      for (const label of ["添加字幕", "制作 9:16 竖版", "平衡音量"]) {
++        fireEvent.click(screen.getByRole("button", { name: label }));
++        expect(change).toHaveBeenLastCalledWith(label);
++      }
++    } finally {
++      cleanup();
++      languageStore.setPreference(previous);
++    }
++  });
+   it.each([
+--- a/apps/web/src/components/editor/chat/AIConnectionDialog.test.tsx
++++ b/apps/web/src/components/editor/chat/AIConnectionDialog.test.tsx
+@@ -9,2 +9,4 @@
+ } from "@testing-library/react";
++import { languageStore } from "@openreel/i18n";
++import { loadDictionary } from "@openreel/i18n/translate";
+ import { AIConnectionDialog } from "./AIConnectionDialog";
+@@ -40,2 +42,16 @@
+ describe("AI connection dialog", () => {
++  it("localizes provider descriptions and the permissions heading", async () => {
++    const previous = languageStore.getPreference();
++    await loadDictionary("zh-CN");
++    languageStore.setPreference("zh-CN");
++    try {
++      render(<AIConnectionDialog />);
++      expect(screen.getByRole("heading", { name: "助手权限" })).toBeVisible();
++      expect(screen.getByRole("button", { name: /Ollama 本地、离线/ })).toBeVisible();
++      expect(screen.getByRole("button", { name: /自定义 OpenAI 兼容 URL/ })).toBeVisible();
++    } finally {
++      cleanup();
++      languageStore.setPreference(previous);
++    }
++  });
+   it("keeps cancelled provider changes out of the active session", async () => {

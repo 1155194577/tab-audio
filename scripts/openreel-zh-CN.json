@@ -247,5 +247,13 @@
   "Submitting workflow…": "正在提交工作流…",
   "Waiting for Modal to generate…": "正在等待 Modal 生成结果…",
   "Connections": "连接",
-  "Workflows are limited to 100 nodes.": "工作流最多包含 100 个节点。"
+  "Workflows are limited to 100 nodes.": "工作流最多包含 100 个节点。",
+  "Make a 9:16 version": "制作 9:16 竖版",
+  "Balance audio": "平衡音量",
+  "WHAT THE ASSISTANT MAY DO": "助手权限",
+  "Drag nodes · Drag ports to wire · Scroll to zoom": "拖动节点可移动 · 拖动端口可连线 · 滚动可缩放",
+  "Disconnect wire": "断开连线",
+  "Unlink": "断开连接",
+  "Delete node {id}": "删除节点 {id}",
+  "Tickets are temporarily unavailable.": "反馈服务暂不可用。"
 }

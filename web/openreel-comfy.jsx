@@ -558,11 +558,11 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline, t }) {
                   </Typography>
                   {selectedEdge && <Button size="small" color="error" startIcon={<LinkOffIcon />}
                     disabled={Boolean(busy)} onClick={() => handleDeleteEdge(selectedEdge)}>
-                    Disconnect wire
+                    {t("Disconnect wire")}
                   </Button>}
                   <Box sx={{ flex: 1 }} />
                   <Typography variant="caption" color="text.secondary" sx={{ display: { xs: "none", sm: "block" }, userSelect: "none" }}>
-                    Drag nodes · Drag ports to wire · Scroll to zoom
+                    {t("Drag nodes · Drag ports to wire · Scroll to zoom")}
                   </Typography>
                 </Stack>
 
@@ -645,7 +645,7 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline, t }) {
                           <Typography variant="body2" noWrap sx={{
                             fontWeight: 600, fontSize: "0.78rem", flex: 1, color: linearity.white,
                           }}>{node.class_type}</Typography>
-                          {canDeleteNode && <IconButton size="small" aria-label={`Delete node ${id}`}
+                          {canDeleteNode && <IconButton size="small" aria-label={t("Delete node {id}", { id })}
                             onPointerDown={event => event.stopPropagation()}
                             onClick={() => handleDeleteNode(id)}
                             sx={{ p: 0.25, color: linearity.fog, "&:hover": { color: linearity.ember } }}>
@@ -785,7 +785,7 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline, t }) {
                             {port.link && <Button size="small" color="error" sx={{ minWidth: 0, px: 1, py: 0, fontSize: "0.7rem" }}
                               disabled={Boolean(busy)}
                               onClick={() => commitGraph(disconnectComfyInput(graph, selectedId, port.key))}>
-                              Unlink
+                              {t("Unlink")}
                             </Button>}
                           </Stack>
                           <TextField select size="small" value={linkedValue} disabled={Boolean(busy)}
