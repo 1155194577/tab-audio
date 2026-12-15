@@ -147,7 +147,7 @@ def poll_job(call_id):
         return modal.FunctionCall.from_id(call_id).get(timeout=0)
     except (FunctionTimeoutError, OutputExpiredError):
         return {"status": "failed", "error": "Generation timed out or the job expired."}
-    except TimeoutError:
+    except (TimeoutError, ModalTimeoutError):
         return {"status": "running"}
     except Exception:
         return {"status": "failed", "error": "Generation stopped or the job expired."}
