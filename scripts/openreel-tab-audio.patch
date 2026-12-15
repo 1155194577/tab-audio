@@ -471,9 +471,15 @@
 +  const response = isTabAudioCollabServer(server)
 +    ? await tabAudioRoomRequest()
 +    : await fetch(`${server}/v1/collab/rooms`, { method: "POST", headers: { Authorization: `Bearer ${anonymousUserId()}` } });
-@@ -269 +286 @@
+@@ -267,4 +284,7 @@
+   const room = (await response.json()) as { roomId: string; editorKey: string; viewerKey: string };
++  if (typeof room.editorKey !== "string" || typeof room.viewerKey !== "string" || !room.editorKey || !room.viewerKey || room.editorKey === room.viewerKey) {
++    throw new Error(translateNow("The collaboration server did not issue separate editor and viewer invites."));
++  }
+   const base = `${window.location.origin}${window.location.pathname}`;
 -  const link = (key: string) => buildInviteLink(base, { roomId: room.roomId, key, server }, OPENREEL_CLOUD_URL);
 +  const link = (key: string) => buildInviteLink(base, { roomId: room.roomId, key, server }, collabDefaultServer);
+   begin({ roomId: room.roomId, key: room.editorKey, server }, options.name, true, { editor: link(room.editorKey), viewer: link(room.viewerKey) });
 @@ -274 +291 @@
 -export function joinCollab(invite: CollabInvite, name: string): void {
 +export async function joinCollab(invite: CollabInvite, name: string): Promise<void> {
@@ -563,18 +569,22 @@
 +  });
 --- a/apps/web/src/services/collab/collab-session.ts
 +++ b/apps/web/src/services/collab/collab-session.ts
-@@ -154,7 +155,15 @@
+@@ -154,7 +155,19 @@
      };
      socket.onmessage = (event) => {
++      if (this.socket !== socket) return;
        try {
 -        void this.engine.handleMessage(JSON.parse(String(event.data)) as ServerMessage);
 +        const msg = JSON.parse(String(event.data));
 +        if (msg?.type === "agent-request") {
-+          if (this.socket !== socket || !isTabAudioCollabServer(this.invite.server)) return;
++          if (!isTabAudioCollabServer(this.invite.server)) return;
 +          void handleAgentRequest(msg, (data) => {
 +            if (socket.readyState === WebSocket.OPEN) socket.send(data);
 +          });
 +          return;
++        }
++        if (msg?.type === "welcome" && msg.role === "viewer") {
++          setExternalReadOnly("You joined as a viewer: this shared project is view-only.");
 +        }
 +        void this.engine.handleMessage(msg as ServerMessage);
        } catch {
@@ -1338,3 +1348,109 @@
      <DropdownMenuPrimitive.Content
        ref={ref}
        sideOffset={sideOffset}
+--- a/apps/web/src/components/editor/EditorInterface.tsx
++++ b/apps/web/src/components/editor/EditorInterface.tsx
+@@ -170,2 +170,5 @@
+-export const EditorInterface: React.FC = () => {
+-  const t = useT();
++export const EditorInterface: React.FC = () => {
++  const t = useT();
++  const viewer = useCollabStore((state) => state.snapshot?.role === "viewer");
++  const openCollabDialog = useCollabStore((state) => state.openDialog);
++  const [viewerCloudOpen, setViewerCloudOpen] = useState(false);
+@@ -181,2 +184,2 @@
+   const { showShortcutsOverlay, setShowShortcutsOverlay } =
+-    useKeyboardShortcuts();
++    useKeyboardShortcuts(!viewer);
+@@ -539,1 +542,23 @@
+-  // ── Render ───────────────────────────────────────────────────────
++  if (viewer) {
++    return (
++      <div className="editor-shell flex h-full w-full flex-col bg-bg text-fg" data-testid="collab-viewer-workspace">
++        <div className="flex items-center gap-3 border-b border-border px-3 py-2">
++          <span role="status">{t("View only")}</span>
++          <ShadcnButton variant="ghost" onClick={openCollabDialog}>{t("Collaborate")}</ShadcnButton>
++          <ShadcnButton variant="ghost" onClick={() => setViewerCloudOpen(true)}>{t("Cloud")}</ShadcnButton>
++        </div>
++        <div className="min-h-0 flex-1">
++          <Preview readOnly />
++        </div>
++        <div inert className="h-[28vh] shrink-0 overflow-hidden" aria-label={t("Timeline")}>
++          <Timeline />
++        </div>
++        <React.Suspense fallback={null}>
++          <CollaborationDialog />
++          {viewerCloudOpen && <ViewerCloudDialog open onOpenChange={setViewerCloudOpen} />}
++        </React.Suspense>
++      </div>
++    );
++  }
++
++  // ── Render ───────────────────────────────────────────────────────
+--- a/apps/web/src/components/editor/EditorInterface.tsx
++++ b/apps/web/src/components/editor/EditorInterface.tsx
+@@ -29,1 +29,2 @@
+-import { ProjectLockBanner } from "./ProjectLockBanner";
++import { ProjectLockBanner } from "./ProjectLockBanner";
++import { useCollabStore } from "../../services/collab/collab-store";
+@@ -50,1 +51,4 @@
+-// Spotlight tours: loaded on the web build (first-run auto-start) or when a tour is requested; never on the desktop first-paint path.
++const CollaborationDialog = React.lazy(() => import("./CollaborationDialog").then((m) => ({ default: m.CollaborationDialog })));
++const ViewerCloudDialog = React.lazy(() => import("../TabAudioCloudDialog").then((m) => ({ default: m.TabAudioCloudDialog })));
++
++// Spotlight tours: loaded on the web build (first-run auto-start) or when a tour is requested; never on the desktop first-paint path.
+--- a/apps/web/src/hooks/useKeyboardShortcuts.ts
++++ b/apps/web/src/hooks/useKeyboardShortcuts.ts
+@@ -101,2 +101,2 @@
+-export function useKeyboardShortcuts() {
++export function useKeyboardShortcuts(enabled = true) {
+   const [showShortcutsOverlay, setShowShortcutsOverlay] = useState(false);
+@@ -104,2 +104,3 @@
+   useEffect(() => {
++    if (!enabled) return;
+     // Read live state when a command runs. Subscribing this hook to the entire
+@@ -574,1 +575,1 @@
+-  }, []);
++  }, [enabled]);
+--- a/apps/web/src/components/editor/Preview.tsx
++++ b/apps/web/src/components/editor/Preview.tsx
+@@ -854,1 +854,1 @@
+-export const Preview: React.FC = () => {
++export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
+@@ -8911,1 +8911,1 @@
+-      onKeyDown={handlePreviewKeyDown}
++      onKeyDown={readOnly ? undefined : handlePreviewKeyDown}
+@@ -8920,1 +8920,1 @@
+-      {!phone && previewHeader}
++      {!phone && !readOnly && previewHeader}
+@@ -8928,1 +8928,1 @@
+-      {shouldShowCropMode && (
++      {!readOnly && shouldShowCropMode && (
+@@ -8944,1 +8944,2 @@
+         ref={videoAreaRef}
++        inert={readOnly}
+@@ -9228,1 +9229,1 @@
+-      {phone ? <MobilePreviewTransport position={playheadPosition} duration={actualEndTime} playing={isPlaying} lockedReason={playbackLockedReason ?? null} onTogglePlayback={() => { togglePlayback(); }} onFullscreen={handleFullscreen}>{transportControls}{previewHeader}</MobilePreviewTransport> : transportControls}
++      {phone ? <MobilePreviewTransport position={playheadPosition} duration={actualEndTime} playing={isPlaying} lockedReason={playbackLockedReason ?? null} onTogglePlayback={() => { togglePlayback(); }} onFullscreen={handleFullscreen}>{transportControls}{!readOnly && previewHeader}</MobilePreviewTransport> : transportControls}
+--- a/apps/web/src/components/editor/EditorInterface.responsive.test.tsx
++++ b/apps/web/src/components/editor/EditorInterface.responsive.test.tsx
+@@ -3,1 +3,2 @@
+ import { EditorInterface } from "./EditorInterface";
++import { useCollabStore } from "../../services/collab/collab-store";
+@@ -81,1 +82,15 @@
+-  afterEach(() => { cleanup(); mediaListeners.clear(); vi.restoreAllMocks(); resize(originalWidth); });
++  afterEach(() => { cleanup(); mediaListeners.clear(); vi.restoreAllMocks(); resize(originalWidth); });
++
++  it("keeps playback but removes editing controls for a collaboration viewer", () => {
++    useCollabStore.getState().setSnapshot({ status: "live", role: "viewer", clientId: "viewer", confirmedSeq: 0, pending: 0, peers: [], locks: [] });
++    try {
++      const view = render(<EditorInterface />);
++      expect(view.getByTestId("collab-viewer-workspace")).toBeInTheDocument();
++      expect(view.getByLabelText("Video preview")).toBeInTheDocument();
++      expect(view.getByLabelText("Timeline")).toHaveAttribute("inert");
++      expect(view.queryByText("Toolbar")).not.toBeInTheDocument();
++      expect(view.queryByLabelText("Clip title")).not.toBeInTheDocument();
++    } finally {
++      useCollabStore.getState().setSnapshot(null);
++    }
++  });
