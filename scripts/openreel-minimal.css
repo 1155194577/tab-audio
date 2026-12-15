@@ -1,10 +1,13 @@
 /* Minimal is a presentation of the same mounted editor, never a second project. */
 .editor-minimal .editor-workspace {
   display: grid !important;
+  min-width: 0 !important;
+  width: 100%;
   grid-template-columns: minmax(280px, 25%) minmax(0, 1fr) !important;
   grid-template-rows: minmax(0, 1fr) !important;
   grid-template-areas: "chat stage" !important;
 }
+.editor-shell.editor-minimal .editor-body { overflow: hidden; }
 .editor-minimal .editor-rail,
 .editor-minimal .editor-resizer,
 .editor-minimal #editor-panel-media,
