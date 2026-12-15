@@ -327,6 +327,26 @@ test("hosted AI drops old whole turns to fit a long recovery conversation", () =
   assert.deepEqual(payload.messages.slice(-recovery.length), recovery);
 });
 
+test("hosted AI splits an oversized recovery batch without losing or orphaning tool results", () => {
+  const calls = Array.from({ length: 33 }, (_, index) =>
+    ({ id: `call_${index}`, type: "function", function: { name: "list_media", arguments: "{}" } }));
+  const results = calls.map(call => ({ role: "tool", tool_call_id: call.id, content: "Media listed" }));
+  const messages = [
+    { role: "user", content: "Inspect media" },
+    { role: "assistant", content: "Checking the media library", tool_calls: calls },
+    ...results,
+    { role: "assistant", content: "The provider failed after inspection." },
+    { role: "user", content: "Continue" },
+  ];
+  const parsed = JSON.parse(serializeTabAudioCompletion({ messages, tools: [] }));
+  assert.ok(editorAIInput(parsed));
+  assert.deepEqual(parsed.messages[1].tool_calls, calls.slice(0, 32));
+  assert.deepEqual(parsed.messages.slice(2, 34), results.slice(0, 32));
+  assert.deepEqual(parsed.messages[34], { role: "assistant", content: null, tool_calls: calls.slice(32) });
+  assert.deepEqual(parsed.messages[35], results[32]);
+  assert.deepEqual(parsed.messages.slice(-2), messages.slice(-2));
+});
+
 test("hosted AI retains a large latest reply in full unless it alone exceeds the request budget", () => {
   const toolResult = { role: "tool", tool_call_id: "call_0", content: "📼\n".repeat(9000) };
   const input = { messages: [{ role: "user", content: "List text clips" }, toolResult], tools: [] };

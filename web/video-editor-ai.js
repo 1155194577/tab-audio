@@ -21,6 +21,7 @@ export const editorAIResponseTokens = 2048;
 export const editorAIContextBudget = contextTokens => 3 * (contextTokens - editorAIResponseTokens - 2000);
 export const editorAIRequestLimit = editorAIContextBudget(24_000);
 export const editorAIMessageLimit = 128;
+export const editorAIToolBatchLimit = 32;
 export const editorAIImageLimit = 4;
 export const editorAIImageBytes = 4 * 1024 * 1024;
 export const editorAIImageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -85,10 +86,34 @@ export function pageTextClips(clips, offset = 0, limit = 20) {
     nextOffset: nextOffset < clips.length ? nextOffset : null };
 }
 
+function splitToolBatches(messages) {
+  const split = [];
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    const calls = message.role === "assistant" ? message.tool_calls : undefined;
+    if (!calls || calls.length <= editorAIToolBatchLimit) {
+      split.push(message);
+      continue;
+    }
+    const results = messages.slice(index + 1, index + 1 + calls.length);
+    if (results.length !== calls.length || results.some((result, i) => result.role !== "tool" || result.tool_call_id !== calls[i].id)) {
+      split.push(message);
+      continue;
+    }
+    for (let start = 0; start < calls.length; start += editorAIToolBatchLimit) {
+      const end = start + editorAIToolBatchLimit;
+      split.push({ ...message, content: start ? null : message.content, tool_calls: calls.slice(start, end) },
+        ...results.slice(start, end));
+    }
+    index += calls.length;
+  }
+  return split;
+}
+
 export function serializeTabAudioCompletion(input) {
   const compactResults = messages => messages.map(message => message.role === "tool" ?
     { ...message, content: omittedResult } : message);
-  let messagesToSend = input.messages;
+  let messagesToSend = splitToolBatches(input.messages);
   while (messagesToSend.length > editorAIMessageLimit ||
       jsonBytes({ ...input, messages: compactResults(messagesToSend) }) - imageBytes(messagesToSend) > editorAIRequestLimit) {
     const nextTurn = messagesToSend.findIndex((message, index) => index > 0 && message.role === "user");

@@ -1,6 +1,6 @@
 import {
   editorAIContextBudget, editorAIImageBytes, editorAIImageLimit, editorAIImageTypes, editorAIMessageLimit, editorAIRequestLimit,
-  editorAIResponseTokens, imageBytes, imageCount, isImagePart,
+  editorAIResponseTokens, editorAIToolBatchLimit, imageBytes, imageCount, isImagePart,
 } from "../web/video-editor-ai.js";
 import { withoutMediaMentionContext } from "../web/video-editor-mentions.js";
 import { runWorkersAI } from "./ai-gateway.js";
@@ -95,7 +95,7 @@ export function editorAIInput(input) {
       if (tool_calls === undefined) {
         messages.push({ role, content: content ?? "" });
       } else {
-        if (!Array.isArray(tool_calls) || !tool_calls.length || tool_calls.length > 32) return null;
+        if (!Array.isArray(tool_calls) || !tool_calls.length || tool_calls.length > editorAIToolBatchLimit) return null;
         const calls = [];
         for (const call of tool_calls) {
           const { id, function: fn } = call ?? {};
