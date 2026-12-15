@@ -39,3 +39,17 @@ export async function resolveAccount(configure, isSignedOut, loadProfile) {
     return { failed: true, guest: signedOut && isSignedOut() };
   }
 }
+
+export async function withAccountTimeout(request, signal) {
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => controller.abort(new DOMException("Account request timed out", "TimeoutError")), 10_000);
+  try {
+    return await request(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}

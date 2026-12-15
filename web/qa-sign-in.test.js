@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { manageKey } from "../worker/mcp-keys.js";
 import worker from "../worker/index.js";
-import { clearQASession, qaAccountRequest, readQASession, saveQASession } from "./qa-session.js";
+import { clearQASession, qaAccountRequest, readQASession, restoreQASession, saveQASession } from "./qa-session.js";
 
 const origin = "https://app.test";
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -91,6 +91,57 @@ test("QA grant redemption is single-use and authenticates only the reserved acco
   assert.equal((await execute("/api/usage", { headers })).status, 401);
   assert.deepEqual(sqlite.prepare("SELECT event FROM qa_audit ORDER BY id").all().map(row => row.event),
     ["grant_issued", "grant_issued", "session_issued", "session_revoked"]);
+});
+
+test("a restored QA session does not mask the regular account when missing, expired or revoked", async () => {
+  const session = { token: "qa_" + "a".repeat(64), expiresAt: 2 };
+  const usage = { plan: "Free", used: 0, limit: 50 };
+  let cleared = 0;
+  const clear = () => cleared++;
+  const loadUsage = received => {
+    assert.equal(received, session);
+    return Response.json(usage);
+  };
+  const unexpected = () => assert.fail("Should not make a request without a current QA session");
+  assert.equal(await restoreQASession(null, unexpected, clear, 1), null);
+  assert.deepEqual(await restoreQASession(session, loadUsage, clear, 1),
+    { profile: { name: "QA tester", qa: true }, initialUsage: usage });
+  assert.deepEqual(await restoreQASession(session, () => new Response(null, { status: 503 }), clear, 1), { failed: true });
+  assert.equal(cleared, 0);
+  assert.equal(await restoreQASession(session, unexpected, clear, 2), null);
+  assert.equal(await restoreQASession(session, () => new Response(null, { status: 401 }), clear, 1), null);
+  assert.equal(cleared, 2);
+});
+
+test("the Free plan starts at 50 usable credits and hosted editor AI needs no provider key", async t => {
+  const { sqlite, DB } = database(t);
+  const grantValue = grant("a");
+  sqlite.prepare("INSERT INTO qa_grants VALUES (?, unixepoch() + 600)").run(sha256(grantValue));
+  const env = {
+    DB, QA_SIGN_IN_LIMIT: { limit: async () => ({ success: true }) },
+    AI: { run: async () => ({ response: "Ready" }) },
+  };
+  const execute = (path, init) => worker.fetch(new Request(origin + path, init), env);
+  const signedIn = await execute("/api/qa/redeem", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.1" },
+    body: JSON.stringify({ grant: grantValue }),
+  });
+  assert.equal(signedIn.status, 200);
+  const { token } = await signedIn.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const getUsage = async () => {
+    const response = await execute("/api/usage", { headers });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const { plan, limit, used } = await getUsage();
+  assert.deepEqual({ plan, limit, used }, { plan: "Free", limit: 50, used: 0 });
+  const completion = await execute("/api/video-editor-ai/chat/completions", {
+    method: "POST", headers, body: JSON.stringify({ messages: [{ role: "user", content: "Ready?" }], tools: [] }),
+  });
+  assert.equal(completion.status, 200);
+  assert.equal((await completion.json()).choices[0].message.content, "Ready");
+  assert.equal((await getUsage()).used, 1);
 });
 
 test("QA redemption fails closed without the limiter and respects its decision", async () => {
