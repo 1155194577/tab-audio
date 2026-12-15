@@ -1,7 +1,7 @@
 import authgear, { SessionState } from "@authgear/web";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientID, issuer } from "../worker/auth.js";
-import { checkoutReturnKey, editorSignInReturn, resolveAccount } from "./account-session.js";
+import { checkoutReturnKey, editorSignInReturn, resolveAccount, withAccountTimeout } from "./account-session.js";
 import { clearQASession, qaAccountRequest, readQASession, restoreQASession } from "./qa-session.js";
 
 const redirectURI = window.location.origin;
@@ -11,17 +11,21 @@ const editorReturnKey = "tab-audio-auth-editor-return";
 let initialized;
 
 async function authFetch(request) {
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
+  let body;
   // The SDK derives the callback URI from location and adds a trailing slash.
   // Authgear compares it with the exact URI sent in the authorization request.
   if (request.url === `${issuer}/oauth2/token` && request.method === "POST") {
     const form = new URLSearchParams(await request.clone().text());
     if (form.get("grant_type") === "authorization_code" && form.get("redirect_uri") === logoutURI) {
       form.set("redirect_uri", redirectURI);
-      return fetch(request, { body: form.toString(), signal });
+      body = form.toString();
     }
   }
-  return fetch(request, { signal });
+  return withAccountTimeout(async signal => {
+    const response = await fetch(request, { body, signal });
+    await response.clone().arrayBuffer();
+    return response;
+  }, request.signal);
 }
 
 export function initialize() {
@@ -30,10 +34,13 @@ export function initialize() {
     const callback = new URL(window.location.href);
     const returning = callback.pathname === "/" && (callback.searchParams.has("code") || callback.searchParams.has("error"));
     if (!returning) {
-      const qa = await restoreQASession(readQASession(),
-        session => fetch(...qaAccountRequest(redirectURI, "/api/usage", { signal: AbortSignal.timeout(10_000) }, session)),
-        () => clearQASession(window.sessionStorage));
-      if (qa) return qa;
+      const session = readQASession();
+      if (session) {
+        const qa = await withAccountTimeout(signal => restoreQASession(session,
+          session => fetch(...qaAccountRequest(redirectURI, "/api/usage", { signal }, session)),
+          () => clearQASession(window.sessionStorage)));
+        if (qa) return qa;
+      }
     }
     let editorReturn;
     try {
