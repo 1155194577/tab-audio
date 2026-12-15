@@ -446,7 +446,7 @@ index a0774ee..1418c28 100644
      `);
    });
 diff --git a/apps/web/src/services/keyboard-shortcuts.test.ts b/apps/web/src/services/keyboard-shortcuts.test.ts
-index d4ded05..47f6871 100644
+index d4ded05..c3c4113 100644
 --- a/apps/web/src/services/keyboard-shortcuts.test.ts
 +++ b/apps/web/src/services/keyboard-shortcuts.test.ts
 @@ -58,6 +58,20 @@ describe("editor keyboard shortcut dispatch", () => {
@@ -499,7 +499,27 @@ index d4ded05..47f6871 100644
      press(" ", { code: "Space", repeat: true });
      expect(step).toHaveBeenCalledOnce();
      expect(split).not.toHaveBeenCalled();
-@@ -163,7 +177,7 @@ describe("shortcut initialization", () => {
+@@ -159,11 +173,27 @@ describe("editor keyboard shortcut dispatch", () => {
+ });
+
+ describe("shortcut initialization", () => {
++  it.each([
++    [undefined, ""],
++    ["alt+b", "alt+b"],
++    ["", ""],
++  ])("preserves the saved Alt+S command when the saved Split binding is %s", async (savedSplit, activeSplit) => {
++    localStorage.setItem("openreel_shortcuts", JSON.stringify({
++      "playback.playPause": "Option+S",
++      "editing.split": savedSplit,
++    }));
++    vi.resetModules();
++    const { keyboardShortcuts: loaded } = await import("./keyboard-shortcuts");
++    expect(loaded.getShortcut("editing.split")?.currentKey).toBe(activeSplit);
++    expect(loaded.findConflict("alt+s")?.id).toBe("playback.playPause");
++    localStorage.removeItem("openreel_shortcuts");
++  });
++
+   it("recovers from malformed stored preferences", async () => {
      localStorage.setItem("openreel_shortcuts", "{broken JSON");
      vi.resetModules();
      const loaded = await import("./keyboard-shortcuts");
@@ -509,7 +529,7 @@ index d4ded05..47f6871 100644
    });
  });
 diff --git a/apps/web/src/services/keyboard-shortcuts.ts b/apps/web/src/services/keyboard-shortcuts.ts
-index e53765d..b6bbf77 100644
+index e53765d..ae5f46b 100644
 --- a/apps/web/src/services/keyboard-shortcuts.ts
 +++ b/apps/web/src/services/keyboard-shortcuts.ts
 @@ -439,8 +439,8 @@ const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
@@ -523,7 +543,32 @@ index e53765d..b6bbf77 100644
      action: "editing.split",
      enabled: true,
    },
-@@ -1358,11 +1358,18 @@ class KeyboardShortcutsManager {
+@@ -1283,11 +1283,21 @@ class KeyboardShortcutsManager {
+
+     DEFAULT_SHORTCUTS.forEach((shortcut) => {
+       const customKey = customizations[shortcut.id];
++      let currentKey = typeof customKey === "string" && customKey ? customKey : shortcut.defaultKey;
++      if (shortcut.id === "editing.split") {
++        if (typeof customKey === "string") {
++          currentKey = customKey;
++        } else if (DEFAULT_SHORTCUTS.some((other) => {
++          const savedKey = customizations[other.id];
++          return other.id !== shortcut.id && other.enabled && typeof savedKey === "string" &&
++            comboIdentity(savedKey) === comboIdentity(shortcut.defaultKey);
++        })) {
++          currentKey = "";
++        }
++      }
+       this.shortcuts.set(shortcut.id, {
+         ...shortcut,
+-        currentKey: typeof customKey === "string" && customKey
+-          ? customKey
+-          : shortcut.defaultKey,
++        currentKey,
+       });
+     });
+   }
+@@ -1358,11 +1368,18 @@ class KeyboardShortcutsManager {
 
    private findMatchingShortcut(e: KeyboardEvent): ShortcutDefinition | null {
      for (const shortcut of this.shortcuts.values()) {
