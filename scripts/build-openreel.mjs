@@ -48,11 +48,12 @@ const shellBridge = "web/video-editor-shell.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
   "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
   "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch",
-  "openreel-tab-audio-comfy.patch", "openreel-zh-copy.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-comfy.patch", "openreel-tab-audio-timeline-drop.patch",
+  "openreel-zh-copy.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
-    "web/account-session.js", "web/react-bits/CountUp.jsx", "web/react-bits/ShinyText.jsx",
+    "web/account-session.js", "web/qa-session.js", "web/react-bits/ShinyText.jsx",
     "worker/auth.js", ticketBridge, "web/tickets.jsx", shellBridge,
     "web/theme.js", "web/comfy-graph.js", "web/openreel-comfy.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));

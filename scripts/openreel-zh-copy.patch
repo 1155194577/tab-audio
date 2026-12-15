@@ -212,3 +212,14 @@
 +    }
 +  });
    it("keeps cancelled provider changes out of the active session", async () => {
+--- a/apps/web/src/components/editor/inspector/AutoCutSilenceSection.tsx
++++ b/apps/web/src/components/editor/inspector/AutoCutSilenceSection.tsx
+@@ -308,7 +308,3 @@
+         <div className="flex gap-2">
+-          <Button onClick={handleAnalyze} type="button" aria-label={(isAnalyzing
+-                ? "Analyzing..."
+-                : analysisResult
+-                  ? "Re-analyze"
+-                  : "Analyze").trim() || undefined} disabled={(isAnalyzing || isCutting)} className={cn("inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[7px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50", "h-7 px-2.5 text-[12px]", (analysisResult ? "border border-border bg-bg-2 text-fg-2 hover:bg-bg-3 hover:text-fg" : "bg-accent text-accent-fg hover:bg-accent/90"), `flex-1 py-2 rounded text-[11px] font-medium transition-colors flex items-center justify-center gap-2 ${
++          <Button onClick={handleAnalyze} type="button" disabled={(isAnalyzing || isCutting)} className={cn("inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[7px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50", "h-7 px-2.5 text-[12px]", (analysisResult ? "border border-border bg-bg-2 text-fg-2 hover:bg-bg-3 hover:text-fg" : "bg-accent text-accent-fg hover:bg-accent/90"), `flex-1 py-2 rounded text-[11px] font-medium transition-colors flex items-center justify-center gap-2 ${
+               analysisResult

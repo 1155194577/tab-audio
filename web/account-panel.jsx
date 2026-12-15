@@ -8,11 +8,11 @@ import VpnKeyOutlinedIcon from "@mui/icons-material/VpnKeyOutlined";
 import { useTheme } from "@mui/material/styles";
 import { useEffect, useRef, useState } from "react";
 import { mcpKey } from "./account.js";
-import CountUp from "./react-bits/CountUp.jsx";
 import ShinyText from "./react-bits/ShinyText.jsx";
 
 const formatStorage = bytes => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.ceil(bytes / 1e6)} MB`;
 const identity = (source, vars) => source.replace(/\{(\w+)\}/g, (match, key) => vars?.[key] ?? match);
+const formatCredits = new Intl.NumberFormat();
 
 function Usage({ usage, t }) {
   if (!usage) return <Typography color="text.secondary" variant="body2">{t("Account usage is not available yet.")}</Typography>;
@@ -20,12 +20,16 @@ function Usage({ usage, t }) {
   return <Stack spacing={1} sx={{ p: 1.5, borderRadius: 2.5, border: 1, borderColor: "divider", bgcolor: "background.paper" }}>
     <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "baseline" }}>
       <Typography sx={{ fontWeight: 500, letterSpacing: "0.02em" }}>{t(usage.plan)}</Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary" }}><CountUp to={usage.percent} suffix="%" duration={0.8} /> {t("used")}</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>{t("{percent}% used", { percent: usage.percent })}</Typography>
     </Stack>
     <LinearProgress aria-label={t("Monthly plan credit usage")} variant="determinate" value={usage.percent}
       sx={{ height: 4, borderRadius: 9999, bgcolor: "divider", "& .MuiLinearProgress-bar": { borderRadius: 9999 } }} />
     <Typography color="text.secondary" variant="caption">
-      <CountUp to={usage.used} separator="," /> / <CountUp to={usage.limit} separator="," /> {t("credits")} · {t("Resets")} {resets}
+      {t("{remaining} of {limit} monthly AI credits left · Resets {resets}", {
+        remaining: formatCredits.format(Math.max(0, usage.limit - usage.used)),
+        limit: formatCredits.format(usage.limit),
+        resets,
+      })}
     </Typography>
     {usage.storage && <Typography color="text.secondary" variant="caption">
       {t("Cloud storage:")} {formatStorage(usage.storage.used)} / {formatStorage(usage.storage.limit)}
@@ -101,7 +105,7 @@ function McpKeyDialog({ close, t }) {
 }
 
 export function AccountPanel({ account, open, setOpen, t = identity }) {
-  const { user, usage, ready, busy, error } = account;
+  const { user, usage, ready, busy, error, restoreFailed } = account;
   const theme = useTheme();
   const shineColor = theme.palette.mode === "light" ? theme.palette.text.primary : "#ffffff";
   const [anchor, setAnchor] = useState(null);
@@ -114,7 +118,9 @@ export function AccountPanel({ account, open, setOpen, t = identity }) {
 
   return <Box role="group" aria-label={t("Account")} data-account-controls sx={{ minWidth: 0 }}>
     {!user ? <Button variant="contained" disabled={!ready || busy} startIcon={<LoginRoundedIcon />}
-      onClick={account.signIn} sx={{ whiteSpace: "nowrap" }}>{t("Sign in")}</Button>
+      onClick={restoreFailed ? account.retryRestore : account.signIn} sx={{ whiteSpace: "nowrap" }}>
+      {!ready ? t("Checking account…") : restoreFailed ? t("Retry account check") : t("Sign in")}
+    </Button>
     : <Button variant="outlined" color="inherit" ref={setAnchor}
       aria-label={t("Account menu")} aria-haspopup="menu" aria-expanded={menu}
       aria-controls={menu ? "account-menu" : undefined}

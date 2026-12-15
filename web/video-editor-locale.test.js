@@ -21,6 +21,13 @@ test("Chinese editor copy covers workflow controls and the API feedback error", 
   assert.equal(overrides["Tickets are temporarily unavailable."], "反馈服务暂不可用。");
 });
 
+test("Chinese editor copy covers silence analysis and account restoration", () => {
+  assert.equal(overrides.Analyze, "分析");
+  assert.equal(overrides["Analyzing..."], "正在分析…");
+  assert.equal(overrides["Re-analyze"], "重新分析");
+  assert.equal(overrides["Retry account check"], "重新检查账号");
+});
+
 test("Chinese editor overrides preserve interpolation placeholders", () => {
   for (const [source, translation] of Object.entries(overrides)) {
     assert.match(translation, /\p{Script=Han}/u, source);

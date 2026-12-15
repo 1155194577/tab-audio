@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkoutReturnKey, editorSignInReturn, resolveAccount, takeCheckoutReturn } from "./account-session.js";
+import { checkoutReturnKey, editorSignInReturn, resolveAccount, takeCheckoutReturn, withAccountTimeout } from "./account-session.js";
 
 test("the Authgear callback can only return to the same-origin video editor", () => {
   const origin = "https://tab.test";
@@ -47,4 +47,39 @@ test("a failed restored profile lookup cannot fall back to guest history", async
 test("an unreadable session is not treated as signed out", async () => {
   assert.deepEqual(await resolveAccount(async () => { throw new Error(); }, () => true, async () => null),
     { failed: true, guest: false });
+});
+
+test("account requests expire and an existing abort signal is forwarded", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const waitForAbort = signal => signal.aborted ? Promise.reject(signal.reason) : new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  const timeout = assert.rejects(withAccountTimeout(waitForAbort), { name: "TimeoutError" });
+  t.mock.timers.tick(10_000);
+  await timeout;
+
+  const caller = new AbortController();
+  const reason = new Error("Cancelled by caller");
+  const cancelled = assert.rejects(withAccountTimeout(waitForAbort, caller.signal), reason);
+  caller.abort(reason);
+  await cancelled;
+  await assert.rejects(withAccountTimeout(waitForAbort, caller.signal), reason);
+});
+
+test("settled account requests clear their timeout and abort listener", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const caller = new AbortController();
+  let completedSignal, failedSignal;
+  assert.equal(await withAccountTimeout(signal => {
+    completedSignal = signal;
+    return 42;
+  }, caller.signal), 42);
+  await assert.rejects(withAccountTimeout(signal => {
+    failedSignal = signal;
+    throw new Error("Could not connect");
+  }, caller.signal), { message: "Could not connect" });
+  caller.abort();
+  t.mock.timers.tick(10_000);
+  assert.equal(completedSignal.aborted, false);
+  assert.equal(failedSignal.aborted, false);
 });
