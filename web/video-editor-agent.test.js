@@ -62,6 +62,9 @@ test("agent RPC checks room ownership, forwards to the editor tab and falls back
   const alice = await headersFor("alice");
   const bob = await headersFor("bob");
   const { roomId, editorKey, viewerKey } = await create(alice);
+  assert.match(editorKey, /^editor_[a-f0-9]{48}$/);
+  assert.match(viewerKey, /^viewer_[a-f0-9]{48}$/);
+  assert.notEqual(editorKey, viewerKey);
   const room = rooms.get(roomId);
   const agent = async (subject, body) => room.fetch(new Request("https://room/agent", {
     method: "POST", headers: { "Content-Type": "application/json", "x-agent-owner": await collaboratorId(roomId, subject) }, body: JSON.stringify(body),
@@ -112,12 +115,31 @@ test("agent RPC checks room ownership, forwards to the editor tab and falls back
   const invitedEditor = await join(bob, "invited-editor", editorKey);
   const viewer = await join(bob, "viewer", viewerKey);
   const socket = await join(alice, "editor-tab", editorKey);
+  assert.equal(invitedEditor.sent.find(message => message.type === "welcome").role, "editor");
+  assert.equal(viewer.sent.find(message => message.type === "welcome").role, "viewer");
   const project = {
     settings: { width: 1280, height: 720, frameRate: 24 },
     timeline: { duration: 5, tracks: [{ id: "v1", name: "Video", type: "video", clips: [], transitions: [] }], subtitles: [] },
     mediaLibrary: { items: [] }, textClips: [],
   };
+  await room.webSocketMessage(viewer, JSON.stringify({ type: "init", project }));
+  assert.equal(room.core.snapshot, null);
   await room.onMessage(socket, JSON.stringify({ type: "init", project }));
+  const messages = [
+    { type: "hello", clientId: "viewer-rejoin", key: viewerKey },
+    { type: "op", op: { opId: "viewer-op", baseSeq: 0, actions: [{ type: "edit" }], touches: [] } },
+    { type: "lock", resource: "sequence:main", acquire: true },
+    { type: "snapshot", seq: 0, project: {} },
+    { type: "ping" },
+  ];
+  for (const message of messages) await room.webSocketMessage(viewer, JSON.stringify(message));
+  assert.equal(viewer.deserializeAttachment().clientId, "viewer");
+  assert.equal(room.core.headSeq, 0);
+  assert.deepEqual(room.core.lockList(), []);
+  assert.deepEqual(room.core.snapshot.project, project);
+  assert.equal(viewer.sent.at(-1).type, "pong");
+  await room.webSocketMessage(viewer, JSON.stringify({ type: "hello", clientId: "viewer", key: viewerKey, lastSeq: null }));
+  assert.equal(viewer.sent.filter(message => message.type === "welcome").at(-1).role, "viewer");
   // Closing the tab leaves only the stored snapshot behind.
   await room.onClose(socket);
 

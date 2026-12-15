@@ -28,6 +28,12 @@ test("Chinese editor copy covers silence analysis and account restoration", () =
   assert.equal(overrides["Retry account check"], "重新检查账号");
 });
 
+test("Chinese editor copy covers the sharing menu, viewer downloads and export completion", () => {
+  assert.equal(overrides["Share & back up"], "分享与备份");
+  assert.equal(overrides["Download footage shared with this room."], "下载共享到此房间的素材。");
+  assert.equal(overrides["Saved {filename}"], "已保存 {filename}");
+});
+
 test("Chinese editor overrides preserve interpolation placeholders", () => {
   for (const [source, translation] of Object.entries(overrides)) {
     assert.match(translation, /\p{Script=Han}/u, source);

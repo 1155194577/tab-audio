@@ -263,5 +263,16 @@
   "Connect to Tab Audio AI": "连接 Tab Audio AI",
   "Use your included monthly credits to ask questions and edit your timeline.": "使用方案内每月提供的额度提问和编辑时间线。",
   "{percent}% used": "已使用 {percent}%",
-  "{remaining} of {limit} monthly AI credits left · Resets {resets}": "本月 AI 额度剩余 {remaining} / {limit} 点 · {resets} 重置"
+  "{remaining} of {limit} monthly AI credits left · Resets {resets}": "本月 AI 额度剩余 {remaining} / {limit} 点 · {resets} 重置",
+  "Share & back up": "分享与备份",
+  "Collaborate live": "实时协作",
+  "Back up or restore project files": "备份或恢复项目文件",
+  "Sync with Tab Audio cloud": "同步到 Tab Audio 云端",
+  "Saved {filename}": "已保存 {filename}",
+  "Download footage shared with this room.": "下载共享到此房间的素材。",
+  "Offline media": "离线素材",
+  "Choose local files for offline media. Files are only linked for this viewing session.": "为离线素材选择本地文件。链接仅在本次查看期间有效。",
+  "The collaboration server did not issue separate editor and viewer invites.": "协作服务器未分别生成编辑和查看邀请。",
+  "Replacement media could not be saved in browser storage": "无法将替换素材保存到浏览器存储",
+  "Keep the original {name} so you can relink it after reloading.": "请保留原始文件 {name}，以便重新加载后再次链接。"
 }

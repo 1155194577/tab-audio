@@ -12,6 +12,7 @@ export function TabAudioCloudDialog({ open, onOpenChange }: { open: boolean; onO
   const t = useT();
   const project = useProjectStore(state => state.project);
   const session = useCollabStore(state => state.session);
+  const viewer = useCollabStore(state => state.snapshot?.role === "viewer");
   const [storage, setStorage] = useState<CloudStorage | null>(null);
   const [projects, setProjects] = useState<CloudProject[]>([]);
   const [busy, setBusy] = useState("");
@@ -94,18 +95,18 @@ export function TabAudioCloudDialog({ open, onOpenChange }: { open: boolean; onO
             {t(error)} <a className="underline" href="/app" target="_blank" rel="noopener noreferrer">{t("Open Tab Audio")}</a>
           </p>}
           {!signedOut && <>
-            <Button type="button" disabled={!!busy} onClick={() => void run("sync", async signal => {
+            {!viewer && <Button type="button" disabled={!!busy} onClick={() => void run("sync", async signal => {
               const { skipped } = await syncProjectToCloud(project, setProgress, signal);
               return t("Synced {name}.", { name: project.name }) + skippedNote(skipped);
-            })}>{busy === "sync" ? t("Syncing…") : t("Sync this project")}</Button>
+            })}>{busy === "sync" ? t("Syncing…") : t("Sync this project")}</Button>}
             {session && key && (
               <section className="space-y-2 rounded-md border border-border p-3" aria-label={t("Room media")}>
-                <p className="text-xs text-fg-2">{t("Share synced footage with everyone in this room, or download footage others shared for files you have not linked.")}</p>
+                <p className="text-xs text-fg-2">{viewer ? t("Download footage shared with this room.") : t("Share synced footage with everyone in this room, or download footage others shared for files you have not linked.")}</p>
                 <div className="flex flex-wrap gap-2">
-                  <Button type="button" variant="secondary" disabled={!!busy} onClick={() => void run("share", async signal => {
+                  {!viewer && <Button type="button" variant="secondary" disabled={!!busy} onClick={() => void run("share", async signal => {
                     const { shared, skipped } = await shareMediaWithRoom(session.roomId, key, project, setProgress, signal);
                     return t("Shared {count} files with the room.", { count: shared }) + skippedNote(skipped);
-                  })}>{busy === "share" ? t("Sharing…") : t("Share media with room")}</Button>
+                  })}>{busy === "share" ? t("Sharing…") : t("Share media with room")}</Button>}
                   <Button type="button" variant="secondary" disabled={!!busy} onClick={() => void run("room", async signal => {
                     const { restored, failed } = await loadRoomMedia(session.roomId, key, setProgress, signal);
                     return t("Loaded {count} shared files.", { count: restored }) + failedNote(failed);
@@ -118,7 +119,7 @@ export function TabAudioCloudDialog({ open, onOpenChange }: { open: boolean; onO
             </p>}
             {message && <p className="text-xs" aria-live="polite">{message}</p>}
             {error && <p className="text-xs text-fg-2" role="alert">{t(error)}</p>}
-            <section className="space-y-2" aria-label={t("Synced projects")}>
+            {!viewer && <section className="space-y-2" aria-label={t("Synced projects")}>
               <h3 className="text-xs font-medium">{t("Synced projects")}</h3>
               {projects.length === 0 && <p className="text-xs text-fg-2">{t("No synced projects yet.")}</p>}
               <ul className="max-h-56 space-y-1 overflow-auto">
@@ -138,7 +139,7 @@ export function TabAudioCloudDialog({ open, onOpenChange }: { open: boolean; onO
                   </li>
                 ))}
               </ul>
-            </section>
+            </section>}
           </>}
         </div>
       </DialogContent>
