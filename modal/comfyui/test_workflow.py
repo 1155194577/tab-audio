@@ -1,0 +1,33 @@
+import unittest
+
+from workflow import workflow_for_run
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_image_saves_inside_output_directory(self):
+        graph = {
+            "1": {"class_type": "VAEDecode", "inputs": {}},
+            "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0], "filename_prefix": "../bad"}},
+        }
+        self.assertEqual(workflow_for_run("image", graph)["2"]["inputs"], {
+            "images": ["1", 0], "filename_prefix": "ComfyUI",
+        })
+
+    def test_video_gets_browser_compatible_encoding(self):
+        graph = {
+            "1": {"class_type": "CreateVideo", "inputs": {}},
+            "2": {"class_type": "SaveVideo", "inputs": {"video": ["1", 0], "format": "mov"}},
+        }
+        inputs = workflow_for_run("video", graph)["2"]["inputs"]
+        self.assertEqual((inputs["format"], inputs["format.codec"]), ("mp4", "h264"))
+        with self.assertRaisesRegex(ValueError, "Use SaveImage"):
+            workflow_for_run("image", graph)
+
+    def test_rejects_unsupported_nodes_models_and_links(self):
+        for node, error in (
+            ({"class_type": "LoadImage", "inputs": {}}, "unsupported node"),
+            ({"class_type": "UNETLoader", "inputs": {"unet_name": "../model.safetensors"}}, "model volume"),
+            ({"class_type": "KSampler", "inputs": {"model": ["missing", 0]}}, "Invalid workflow link"),
+        ):
+            with self.subTest(node=node), self.assertRaisesRegex(ValueError, error):
+                workflow_for_run("image", {"1": node})

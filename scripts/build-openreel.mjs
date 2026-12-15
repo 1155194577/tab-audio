@@ -34,6 +34,7 @@ const overlays = [
   ["scripts/openreel-tab-audio-agent-button.tsx", "apps/web/src/components/ConnectAgentButton.tsx"],
   ["scripts/openreel-tab-audio-cloud.ts", "apps/web/src/services/tab-audio-cloud.ts"],
   ["scripts/openreel-tab-audio-cloud-dialog.tsx", "apps/web/src/components/TabAudioCloudDialog.tsx"],
+  ["scripts/openreel-tab-audio-comfy.tsx", "apps/web/src/components/TabAudioComfy.tsx"],
   ["scripts/openreel-tab-audio-tickets.ts", "apps/web/src/services/tab-audio-tickets.ts"],
   ["scripts/openreel-tab-audio-account.css", "apps/web/src/components/editor/tab-audio-account.css"],
   ["scripts/openreel-chrome.tsx", "apps/web/src/services/tab-audio-chrome.tsx"],
@@ -45,13 +46,14 @@ const ticketBridge = "web/openreel-tickets.jsx";
 const shellBridge = "web/video-editor-shell.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
   "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
-  "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch",
+  "openreel-tab-audio-comfy.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
     "web/account-session.js", "web/react-bits/CountUp.jsx", "web/react-bits/ShinyText.jsx",
     "worker/auth.js", ticketBridge, "web/tickets.jsx", shellBridge,
-    "web/theme.js", "package-lock.json"].map(file => join(root, file))]) {
+    "web/theme.js", "web/openreel-comfy.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
 const key = digest.digest("hex");
@@ -83,6 +85,7 @@ run("tar", ["-xzf", archive, "--strip-components=1", "-C", source]);
 for (const [from, to] of overlays) copyFileSync(join(root, from), join(source, to));
 run(join(root, "node_modules/.bin/esbuild"), [
   `tab-audio-account=${accountBridge}`, `tab-audio-account-panel=${accountPanelBridge}`,
+  "tab-audio-comfy-ui=web/openreel-comfy.jsx",
   "--bundle", "--splitting", "--format=esm", "--jsx=automatic", "--external:react", "--external:react-dom",
   `--outdir=${join(source, "apps/web/src/services")}`], root);
 run(join(root, "node_modules/.bin/esbuild"), [ticketBridge, "--bundle", "--format=esm", "--jsx=automatic",
