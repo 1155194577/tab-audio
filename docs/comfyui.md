@@ -1,6 +1,6 @@
 # ComfyUI in the video editor
 
-In `/video/editor`, choose **Effects → ComfyUI workflows…** (on mobile, open the application menu first). Use a starter workflow, or load a ComfyUI **Export (API Format)** JSON file. The **Nodes** tab shows node inputs and connections and lets you edit prompt text, seeds, and numbers. Use **API JSON** to add or remove nodes and change links; this is not the native ComfyUI drag-and-drop canvas. Save JSON to keep a copy.
+In `/video/editor`, choose **Effects → ComfyUI workflows…** (on mobile, open the application menu first). Use a starter workflow, or load a ComfyUI **Export (API Format)** JSON file. The **Graph** tab renders an interactive node-and-wire canvas where you can drag nodes, pan/zoom, add or delete nodes, drag ports to connect or disconnect wires, and edit prompt text, seeds, and parameters in the side inspector. Everything stays synced with the **API JSON** tab. Save JSON to keep a copy.
 
 **Run workflow** requires a signed-in Tab Audio account and uses one shared AI allowance credit when queued. The editor imports the resulting PNGs or H.264 MP4s and adds each to a new track at the playhead position captured when you clicked Run. The original project must remain open. Closing the dialog does not stop the run; leaving the editor stops the browser's polling, not the Modal job.
 

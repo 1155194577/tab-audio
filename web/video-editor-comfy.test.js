@@ -4,6 +4,10 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import worker from "../worker/index.js";
+import {
+  addComfyNode, autoLayoutComfyGraph, bezierWirePath, COMFY_NODE_SPECS, connectComfyNodes,
+  deleteComfyNode, disconnectComfyInput, extractComfyEdges, getNodeLayout, updateComfyInput,
+} from "./comfy-graph.js";
 import { comfyExamples, comfyOutput, parseComfyWorkflow, runComfyWorkflow } from "./video-editor-comfy.js";
 
 test("the workflow editor accepts API graphs and rejects normal canvas exports", () => {
@@ -96,4 +100,64 @@ test("signed-in workflow goes from submit to polling to an importable media File
     await assert.rejects(runComfyWorkflow(request, "video", comfyExamples.video, signal, 0), message);
     assert.equal(sqlite.prepare("SELECT used FROM accounts").get().used, 1, `HTTP ${status} must refund the reserved credit`);
   }
+});
+
+test("autoLayoutComfyGraph orders starter workflows left-to-right without overlapping nodes", () => {
+  for (const [label, graph] of Object.entries(comfyExamples)) {
+    const positions = autoLayoutComfyGraph(graph);
+    const edges = extractComfyEdges(graph);
+    assert.ok(edges.length > 0, `${label} starter must have edges`);
+    for (const edge of edges) {
+      assert.ok(positions[edge.fromId].x < positions[edge.toId].x,
+        `${label}: ${edge.fromId} must be left of ${edge.toId}`);
+    }
+    const boxes = Object.entries(graph).map(([id, node]) => {
+      const layout = getNodeLayout(id, node, graph);
+      return { id, x: positions[id].x, y: positions[id].y, w: layout.width, h: layout.height };
+    });
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i];
+        const b = boxes[j];
+        const overlaps = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        assert.equal(overlaps, false, `${label}: nodes ${a.id} and ${b.id} must not overlap`);
+      }
+    }
+  }
+  const cyclic = {
+    "1": { class_type: "ModelSamplingSD3", inputs: { model: ["2", 0], shift: 5 } },
+    "2": { class_type: "ModelSamplingSD3", inputs: { model: ["1", 0], shift: 3 } },
+  };
+  const cyclicPos = autoLayoutComfyGraph(cyclic);
+  assert.ok(Number.isFinite(cyclicPos["1"].x) && Number.isFinite(cyclicPos["2"].x));
+});
+
+test("graph mutations connect, disconnect, add, update, and delete nodes while keeping API JSON valid", () => {
+  const base = structuredClone(comfyExamples.image);
+  const added = addComfyNode(base, "FluxGuidance");
+  assert.equal(added.id, "8");
+  assert.equal(added.graph["8"].class_type, "FluxGuidance");
+  const wired = connectComfyNodes(added.graph, "2", 0, "8", "conditioning");
+  assert.deepEqual(wired["8"].inputs.conditioning, ["2", 0]);
+  const rewired = connectComfyNodes(wired, "8", 0, "5", "positive");
+  assert.deepEqual(rewired["5"].inputs.positive, ["8", 0]);
+  // Rejects self-loops and model filename links.
+  assert.equal(connectComfyNodes(rewired, "8", 0, "8", "conditioning"), rewired);
+  assert.equal(connectComfyNodes(rewired, "1", 0, "1", "ckpt_name"), rewired);
+  assert.equal(connectComfyNodes(rewired, "2", 0, "1", "ckpt_name"), rewired);
+  const updated = updateComfyInput(rewired, "8", "guidance", 4.5);
+  assert.equal(updated["8"].inputs.guidance, 4.5);
+  const unlinked = disconnectComfyInput(updated, "5", "positive");
+  assert.equal(Object.hasOwn(unlinked["5"].inputs, "positive"), false);
+  const removed = deleteComfyNode(updated, "8");
+  assert.equal(Object.hasOwn(removed, "8"), false);
+  assert.equal(Object.hasOwn(removed["5"].inputs, "positive"), false);
+  // Refuses to delete the last remaining node.
+  const single = { "1": { class_type: "SaveImage", inputs: { filename_prefix: "ComfyUI" } } };
+  assert.equal(deleteComfyNode(single, "1"), single);
+  // Resulting mutated graphs still pass parseComfyWorkflow.
+  assert.deepEqual(parseComfyWorkflow(JSON.stringify(removed)), removed);
+  assert.match(bezierWirePath(10, 20, 200, 80), /^M 10 20 C .+ 200 80$/);
+  assert.ok(Object.keys(COMFY_NODE_SPECS).includes("KSampler"));
+  assert.ok(Object.keys(COMFY_NODE_SPECS).includes("WanImageToVideo"));
 });
