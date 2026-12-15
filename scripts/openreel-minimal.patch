@@ -44,8 +44,8 @@
 +    resize(900);
 +    const view = render(<EditorInterface />);
 +    await view.findByLabelText("AI message");
-+    expect(view.container.querySelector(".editor-compact")).toBeInTheDocument();
 +    fireEvent.click(view.getByRole("button", { name: "Studio" }));
++    expect(view.container.querySelector(".editor-compact")).toBeInTheDocument();
 +    expect(view.getByLabelText("Timeline")).not.toHaveAttribute("hidden");
 +    expect(view.container.querySelector(".editor-shell")).toHaveAttribute("data-compact-panel", "timeline");
 +    expect(useUIStore.getState().panels.agentChat.visible).toBe(false);
