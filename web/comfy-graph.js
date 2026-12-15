@@ -34,6 +34,7 @@ export const INPUT_PORT_TYPES = {
   latent_image: "LATENT",
   samples: "LATENT",
   images: "IMAGE",
+  start_image: "IMAGE",
   video: "VIDEO",
 };
 
@@ -109,7 +110,7 @@ export const COMFY_NODE_SPECS = {
     { name: "positive", type: "CONDITIONING" },
     { name: "negative", type: "CONDITIONING" },
     { name: "latent", type: "LATENT" },
-  ], ["positive", "negative", "vae"], {
+  ], ["positive", "negative", "vae", "start_image"], {
     width: 832,
     height: 480,
     length: 33,

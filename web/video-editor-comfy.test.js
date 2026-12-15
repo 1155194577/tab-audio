@@ -6,7 +6,8 @@ import { test } from "node:test";
 import worker from "../worker/index.js";
 import {
   addComfyNode, autoLayoutComfyGraph, bezierWirePath, COMFY_NODE_SPECS, connectComfyNodes,
-  deleteComfyNode, disconnectComfyInput, extractComfyEdges, getNodeLayout, updateComfyInput,
+  deleteComfyNode, disconnectComfyInput, extractComfyEdges, getNodeInputPorts, getNodeLayout,
+  updateComfyInput,
 } from "./comfy-graph.js";
 import { comfyExamples, comfyOutput, parseComfyWorkflow, runComfyWorkflow } from "./video-editor-comfy.js";
 
@@ -167,4 +168,9 @@ test("graph mutations connect, disconnect, add, update, and delete nodes while k
     temporal_size: 64,
     temporal_overlap: 8,
   });
+  // Unlinking WanImageToVideo's optional start_image keeps its IMAGE socket available.
+  const wanWithImage = connectComfyNodes(structuredClone(comfyExamples.video), "9", 0, "6", "start_image");
+  const wanUnlinked = disconnectComfyInput(wanWithImage, "6", "start_image");
+  const startPort = getNodeInputPorts(wanUnlinked["6"]).find(p => p.key === "start_image");
+  assert.deepEqual(startPort, { key: "start_image", type: "IMAGE", link: null });
 });
