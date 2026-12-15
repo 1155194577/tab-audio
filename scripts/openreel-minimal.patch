@@ -228,7 +228,7 @@
    const t = useT();
    const phone = usePhoneEditor();
    const isDesktop = typeof window !== "undefined" && window.openreel?.platform === "desktop";
-@@ -325,13 +326,16 @@
+@@ -325,13 +326,19 @@
    );
  
    return (
@@ -242,12 +242,15 @@
 -      {phone ? <MobileEditorHeader
 +      {minimal ? <MinimalHeader name={projectNameDraft} onNameChange={setProjectNameDraft} onNameCommit={commitProjectName}
 +        onNameKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => { if (event.key === "Enter") event.currentTarget.blur(); }}
-+        onExport={openExportDialog} exportLabel={exportState.isExporting ? `Exporting ${Math.round(exportState.progress)}%` : "Export"}
++        onExport={() => { if (exportState.isExporting) handleCancelExport(); else { if (exportState.error) resetError(); openExportDialog(); } }}
++        exportLabel={exportState.isExporting ? `Cancel · ${Math.round(exportState.progress)}%` : exportState.error ? "Retry export" : exportState.complete ? "Saved" : "Export"}
++        exportTitle={exportState.isExporting ? "Cancel export" : exportState.error ? "Retry export" : "Export"}
++        exportDisabled={exportState.complete} exportError={exportState.error}
 +        onShare={openCollabDialog} onStudio={onToggleMinimal} /> : phone ? <><ShadcnButton className="shrink-0" onClick={onToggleMinimal}>Minimal</ShadcnButton><MobileEditorHeader
          onAI={() => useUIStore.getState().setPanelVisible("agentChat", true)}
          onExport={() => { if (exportState.isExporting) handleCancelExport(); else { if (exportState.error) resetError(); openExportDialog(); } }}
          exportLabel={exportState.isExporting ? `${Math.round(exportState.progress)}%` : exportState.error ? "Retry" : exportState.complete ? "Saved" : "Export"}
-@@ -340,7 +344,7 @@
+@@ -340,7 +347,7 @@
            state={exportState} disabled={false} compact onOpen={openExportDialog} onCancel={handleCancelExport} onDismissError={resetError} />}
          accountControl={accountControl}
          menu={<><EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)}/>{projectSharing}</>}
@@ -256,7 +259,7 @@
          <img src="/favicon.svg" alt="" />Tab Audio
        </ShadcnButton>} />
        <EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)} />
-@@ -353,6 +357,7 @@
+@@ -353,6 +360,7 @@
          <WorkspaceSaveStatus />
        </div>
        <div className="workspace-actions">
