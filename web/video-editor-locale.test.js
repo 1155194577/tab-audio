@@ -28,6 +28,13 @@ test("Chinese editor copy covers silence analysis and account restoration", () =
   assert.equal(overrides["Retry account check"], "重新检查账号");
 });
 
+test("Chinese editor copy covers background noise removal and the ComfyUI inspector caption", () => {
+  assert.equal(overrides["Background Noise Removal"], "去除背景噪声");
+  assert.equal(overrides["Background Noise Removal (Active)"], "去除背景噪声（已启用）");
+  assert.equal(overrides["Background Noise Removal (Configured)"], "去除背景噪声（已配置）");
+  assert.equal(overrides["+{count} more in inspector"], "另有 {count} 项可在检查器中查看");
+});
+
 test("Chinese editor copy covers the sharing menu, viewer downloads and export completion", () => {
   assert.equal(overrides["Share & back up"], "分享与备份");
   assert.equal(overrides["Download footage shared with this room."], "下载共享到此房间的素材。");

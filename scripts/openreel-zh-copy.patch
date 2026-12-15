@@ -223,3 +223,61 @@
 -                  : "Analyze").trim() || undefined} disabled={(isAnalyzing || isCutting)} className={cn("inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[7px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50", "h-7 px-2.5 text-[12px]", (analysisResult ? "border border-border bg-bg-2 text-fg-2 hover:bg-bg-3 hover:text-fg" : "bg-accent text-accent-fg hover:bg-accent/90"), `flex-1 py-2 rounded text-[11px] font-medium transition-colors flex items-center justify-center gap-2 ${
 +          <Button onClick={handleAnalyze} type="button" disabled={(isAnalyzing || isCutting)} className={cn("inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[7px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50", "h-7 px-2.5 text-[12px]", (analysisResult ? "border border-border bg-bg-2 text-fg-2 hover:bg-bg-3 hover:text-fg" : "bg-accent text-accent-fg hover:bg-accent/90"), `flex-1 py-2 rounded text-[11px] font-medium transition-colors flex items-center justify-center gap-2 ${
                analysisResult
+@@ -330,5 +326,3 @@
+           {analysisResult && analysisResult.silentRegions.length > 0 && (
+-            <Button onClick={handleCutSilence} type="button" aria-label={(isCutting
+-                  ? "Cutting..."
+-                  : `Cut ${analysisResult.silentRegions.length}`).trim() || undefined} disabled={(isCutting)} className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-7 px-2.5 flex-1 py-2 bg-primary hover:bg-primary-hover disabled:bg-primary/50 text-white rounded text-[11px] font-medium transition-colors flex items-center justify-center gap-2">
++            <Button onClick={handleCutSilence} type="button" disabled={(isCutting)} className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-7 px-2.5 flex-1 py-2 bg-primary hover:bg-primary-hover disabled:bg-primary/50 text-white rounded text-[11px] font-medium transition-colors flex items-center justify-center gap-2">
+               <span className="flex h-4 w-4 shrink-0 items-center justify-center">{isCutting ? (
+--- a/apps/web/src/components/editor/InspectorPanel.tsx
++++ b/apps/web/src/components/editor/InspectorPanel.tsx
+@@ -699,6 +699,6 @@
+   const noiseReductionSectionTitle = selectedNoiseReductionEffect
+     ? selectedNoiseReductionEffect.enabled
+-      ? "Background Noise Removal (Active)"
+-      : "Background Noise Removal (Configured)"
+-    : "Background Noise Removal";
++      ? t("Background Noise Removal (Active)")
++      : t("Background Noise Removal (Configured)")
++    : t("Background Noise Removal");
+   const appliedEditingTemplates =
+--- /dev/null
++++ b/apps/web/src/components/editor/inspector/AutoCutSilenceSection.test.tsx
+@@ -0,0 +1,36 @@
++import { cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { languageStore } from "@openreel/i18n";
++import { loadDictionary } from "@openreel/i18n/translate";
++import { expect, it, vi } from "vitest";
++import { AutoCutSilenceSection } from "./AutoCutSilenceSection";
++
++vi.mock("../../../stores/project-store", () => ({
++  useProjectStore: () => ({
++    getClip: () => ({ mediaId: "audio" }),
++    getMediaItem: () => ({ type: "audio" }),
++  }),
++}));
++
++vi.mock("../../../bridges/silence-cut-bridge", () => ({
++  DEFAULT_SILENCE_SETTINGS: { threshold: -40, minSilenceDuration: 0.5, paddingBefore: 0, paddingAfter: 0 },
++  getSilenceCutBridge: () => ({
++    analyzeClip: async () => ({ silentRegions: [{}, {}], clipDuration: 10, totalSilenceDuration: 2 }),
++  }),
++}));
++
++it.each([
++  ["zh-CN", "分析", "剪除 2"],
++  ["en", "Analyze", "Cut 2"],
++] as const)("uses the visible cut label as its accessible name in %s", async (locale, analyze, cut) => {
++  const previous = languageStore.getPreference();
++  await loadDictionary(locale);
++  languageStore.setPreference(locale);
++  try {
++    render(<AutoCutSilenceSection clipId="clip" />);
++    fireEvent.click(screen.getByRole("button", { name: analyze }));
++    expect(await screen.findByRole("button", { name: cut })).toHaveTextContent(cut);
++  } finally {
++    cleanup();
++    languageStore.setPreference(previous);
++  }
++});

@@ -739,7 +739,7 @@ export function ComfyDialog({ open, onClose, connect, captureTimeline, t }) {
                           ))}
                           {layout.extraParams > 0 && <Typography variant="caption" sx={{
                             color: linearity.ash, fontSize: "0.66rem", display: "block", height: PARAM_ROW_HEIGHT, lineHeight: `${PARAM_ROW_HEIGHT}px`,
-                          }}>+{layout.extraParams} more in inspector</Typography>}
+                          }}>{t("+{count} more in inspector", { count: layout.extraParams })}</Typography>}
                         </Box>}
                       </Box>;
                     })}
