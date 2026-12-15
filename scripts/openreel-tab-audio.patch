@@ -264,7 +264,16 @@
 +import { TabAudioAIButton } from "../../TabAudioAIButton";
 +import { tabAudioEditor } from "../../../services/tab-audio-ai";
  import {
-@@ -201 +203,6 @@
+@@ -191,4 +193,6 @@
+-          <DialogTitle>{t("Connect your AI")}</DialogTitle>
++          <DialogTitle>{tabAudioEditor ? "Connect to Tab Audio AI" : t("Connect your AI")}</DialogTitle>
+           <DialogDescription>
+-            {t("AI assist edits your timeline for you. Connect the provider you already use, or run a model on your device.")}
++            {tabAudioEditor
++              ? "Use your included monthly credits to ask questions and edit your timeline."
++              : t("AI assist edits your timeline for you. Connect the provider you already use, or run a model on your device.")}
+           </DialogDescription>
+@@ -201 +205,6 @@
 -      <ToggleGroup type="single" value="provider" role="radiogroup" aria-label={t("How to power AI assist")} className="workspace-ai-plans">
 +      {tabAudioEditor ? <TabAudioAIButton onConnect={() => {
 +        useSettingsStore.getState().setAgentDryRun(dryRun);
@@ -272,7 +281,7 @@
 +        onClose();
 +      }} /> : (
 +      <ToggleGroup type="single" value="provider" role="radiogroup" aria-label={t("How to power AI assist")} className="workspace-ai-plans">
-@@ -210,0 +218 @@
+@@ -210,0 +220 @@
 +      )}
 --- a/apps/web/src/components/onboarding/ai/ConnectModel.tsx
 +++ b/apps/web/src/components/onboarding/ai/ConnectModel.tsx

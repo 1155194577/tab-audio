@@ -2,7 +2,7 @@ import authgear, { SessionState } from "@authgear/web";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientID, issuer } from "../worker/auth.js";
 import { checkoutReturnKey, editorSignInReturn, resolveAccount } from "./account-session.js";
-import { clearQASession, qaAccountRequest, readQASession } from "./qa-session.js";
+import { clearQASession, qaAccountRequest, readQASession, restoreQASession } from "./qa-session.js";
 
 const redirectURI = window.location.origin;
 const logoutURI = `${redirectURI}/`;
@@ -11,29 +11,29 @@ const editorReturnKey = "tab-audio-auth-editor-return";
 let initialized;
 
 async function authFetch(request) {
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
   // The SDK derives the callback URI from location and adds a trailing slash.
   // Authgear compares it with the exact URI sent in the authorization request.
   if (request.url === `${issuer}/oauth2/token` && request.method === "POST") {
     const form = new URLSearchParams(await request.clone().text());
     if (form.get("grant_type") === "authorization_code" && form.get("redirect_uri") === logoutURI) {
       form.set("redirect_uri", redirectURI);
-      return fetch(new Request(request, { body: form.toString() }));
+      return fetch(request, { body: form.toString(), signal });
     }
   }
-  return fetch(request);
+  return fetch(request, { signal });
 }
 
 export function initialize() {
-  initialized ??= (async () => {
+  if (initialized) return initialized;
+  const attempt = (async () => {
     const callback = new URL(window.location.href);
     const returning = callback.pathname === "/" && (callback.searchParams.has("code") || callback.searchParams.has("error"));
-    const qa = readQASession();
-    if (qa && !returning) {
-      if (qa.expiresAt <= Date.now() / 1000) return { guest: true };
-      const response = await fetch(...qaAccountRequest(redirectURI, "/api/usage", {}, qa));
-      if (response.status === 401) return { guest: true };
-      if (!response.ok) return { failed: true };
-      return { profile: { name: "QA tester", qa: true }, initialUsage: await response.json() };
+    if (!returning) {
+      const qa = await restoreQASession(readQASession(),
+        session => fetch(...qaAccountRequest(redirectURI, "/api/usage", { signal: AbortSignal.timeout(10_000) }, session)),
+        () => clearQASession(window.sessionStorage));
+      if (qa) return qa;
     }
     let editorReturn;
     try {
@@ -68,13 +68,13 @@ export function initialize() {
       }
     }
   })().then(result => {
-    if (result.failed) initialized = undefined;
+    if (result.failed && initialized === attempt) initialized = undefined;
     return result;
   }, () => {
-    initialized = undefined;
+    if (initialized === attempt) initialized = undefined;
     return { failed: true };
   });
-  return initialized;
+  return initialized = attempt;
 }
 
 export async function accountFetch(path, options = {}) {
@@ -114,6 +114,8 @@ export function useAccount(confirmNavigation, enabled = true) {
   const [guestHistory, setGuestHistory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [restoreFailed, setRestoreFailed] = useState(false);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
   const requestNumber = useRef(0);
 
   const refreshUsage = useCallback(async () => {
@@ -140,12 +142,32 @@ export function useAccount(confirmNavigation, enabled = true) {
       if (!active) return;
       setUser(profile ?? null);
       setGuestHistory(Boolean(guest));
-      if (failed) setError("Could not complete sign-in. Try again.");
+      setRestoreFailed(Boolean(failed && !guest));
+      if (failed) setError("Could not check your sign-in. Try again.");
       if (initialUsage) setUsage(initialUsage);
       else if (profile) void refreshUsage();
+      else setUsage(null);
     }).finally(() => { if (active) setReady(true); });
     return () => { active = false; };
-  }, [enabled, refreshUsage]);
+  }, [enabled, refreshUsage, restoreAttempt]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const restore = event => {
+      if (!event.persisted) return;
+      initialized = undefined;
+      requestNumber.current++;
+      setRestoreAttempt(attempt => attempt + 1);
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, [enabled]);
+
+  const retryRestore = () => {
+    setReady(false);
+    setError(null);
+    setRestoreAttempt(attempt => attempt + 1);
+  };
 
   const signIn = async () => {
     if (!confirmNavigation()) return;
@@ -230,5 +252,5 @@ export function useAccount(confirmNavigation, enabled = true) {
     }
   };
 
-  return { user, usage, ready, guestHistory, busy, error, refreshUsage, signIn, signOut, requestPlan, openBilling };
+  return { user, usage, ready, guestHistory, busy, error, restoreFailed, retryRestore, refreshUsage, signIn, signOut, requestPlan, openBilling };
 }

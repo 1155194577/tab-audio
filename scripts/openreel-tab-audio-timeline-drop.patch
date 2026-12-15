@@ -1,0 +1,126 @@
+--- a/apps/web/src/components/editor/AssetsPanel.tsx
++++ b/apps/web/src/components/editor/AssetsPanel.tsx
+@@ -386,7 +386,7 @@
+         {/* Small thumbnail */}
+         <div className="w-12 h-8 rounded-md bg-bg-2 relative overflow-hidden flex-shrink-0">
+           {item.thumbnailUrl ? (
+-            <img src={item.thumbnailUrl} alt={item.name} className="w-full h-full object-cover" />
++            <img src={item.thumbnailUrl} alt={item.name} draggable={false} className="w-full h-full object-cover" />
+           ) : (
+             <div className="w-full h-full flex items-center justify-center">
+               <Icon size={14} className={iconColor} />
+@@ -528,6 +528,7 @@
+               <img
+                 src={item.thumbnailUrl || thumbnailState.imageUrl || undefined}
+                 alt=""
++                draggable={false}
+                 aria-hidden="true"
+                 className="h-full w-full object-cover"
+               />
+@@ -545,6 +546,7 @@
+           <img
+             src={item.thumbnailUrl || thumbnailState.imageUrl || undefined}
+             alt={item.name}
++            draggable={false}
+             className="w-full h-full object-cover"
+           />
+         ) : thumbnailState.waiting ? (
+--- a/apps/web/src/components/editor/project-panel/MediaListView.tsx
++++ b/apps/web/src/components/editor/project-panel/MediaListView.tsx
+@@ -220,7 +220,7 @@
+         return (
+           <span className="flex min-w-0 items-center gap-1.5">
+             {item.thumbnailUrl ? (
+-              <img src={item.thumbnailUrl} alt="" className="h-[16px] w-[26px] shrink-0 rounded-[2px] object-cover" loading="lazy" />
++              <img src={item.thumbnailUrl} alt="" draggable={false} className="h-[16px] w-[26px] shrink-0 rounded-[2px] object-cover" loading="lazy" />
+             ) : (
+               <TypeIcon item={item} />
+             )}
+--- a/apps/web/src/components/editor/Timeline.tsx
++++ b/apps/web/src/components/editor/Timeline.tsx
+@@ -1696,8 +1696,9 @@
+                 }
+               }
+ 
++              const rawData = e.dataTransfer.getData("application/json");
+               // External OS file drop (e.g. from Windows Explorer)
+-              if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
++              if (!rawData && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                 const { importMedia, placeMediaClip } = useProjectStore.getState();
+                 for (const file of Array.from(e.dataTransfer.files)) {
+                   try {
+@@ -1730,7 +1731,6 @@
+ 
+               // Internal drag from assets panel
+               try {
+-                const rawData = e.dataTransfer.getData("application/json");
+                 if (!rawData) return;
+                 const data = JSON.parse(rawData);
+                 if (typeof data?.sequenceId === "string") {
+--- a/apps/web/src/components/editor/timeline/TrackLane.tsx
++++ b/apps/web/src/components/editor/timeline/TrackLane.tsx
+@@ -234,8 +234,9 @@
+       setIsDragOver(false);
+       setDropHint("Drop to add clip");
+ 
++      const rawData = e.dataTransfer.getData("application/json");
+       // External OS file drop (e.g. from Windows Explorer)
+-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
++      if (!rawData && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+         const rect = laneRef.current?.getBoundingClientRect();
+         if (!rect) return;
+         const x = e.clientX - rect.left;
+@@ -273,7 +274,6 @@
+ 
+       // Internal drag from assets panel
+       try {
+-        const rawData = e.dataTransfer.getData("application/json");
+         if (!rawData) return;
+ 
+         const data = JSON.parse(rawData);
+--- /dev/null
++++ b/apps/web/src/components/editor/timeline/MediaDrop.integration.test.tsx
+@@ -0,0 +1,43 @@
++import "../../../test/install-local-storage-mock";
++import { act, cleanup, fireEvent, render } from "@testing-library/react";
++import { afterEach, expect, it, vi } from "vitest";
++import type { MediaItem } from "@openreel/core";
++import { Timeline } from "../Timeline";
++import { useProjectStore } from "../../../stores/project-store";
++
++afterEach(cleanup);
++
++it.each(["lane", "background"])("uses the existing image in a mixed drop on the %s and undoes only its placement", async (destination) => {
++  useProjectStore.getState().createNewProject("Media drop QA");
++  const { project } = useProjectStore.getState();
++  const image: MediaItem = {
++    id: "image", name: "source.jpg", type: "image", fileHandle: null, blob: null, thumbnailUrl: null, waveformData: null,
++    metadata: { duration: 0, width: 640, height: 360, frameRate: 0, codec: "", sampleRate: 0, channels: 0, fileSize: 0 },
++  };
++  useProjectStore.setState({ project: { ...project, mediaLibrary: { ...project.mediaLibrary, items: [image] } } });
++  const view = render(<Timeline />);
++  const target = destination === "lane"
++    ? view.container.querySelector(`[data-track-lane="${project.timeline.tracks[0].id}"]`)!
++    : view.getByTestId("timeline-tracks-scroll");
++  const file = new File(["thumbnail"], "9k=", { type: "image/jpeg" });
++  const getData = (payload: string) => (format: string) => format === "application/json" ? payload : "";
++  const importMedia = vi.spyOn(useProjectStore.getState(), "importMedia").mockResolvedValue({ success: false });
++  try {
++    const drop = async (payload: string, files: File[]) => {
++      await act(async () => { fireEvent.drop(target, { clientX: 0, dataTransfer: { files, getData: getData(payload) } }); });
++    };
++    await drop("", []);
++    await drop("{", [file]);
++    expect(useProjectStore.getState().project).toMatchObject({ mediaLibrary: { items: [image] }, timeline: { duration: 0 } });
++    await drop(JSON.stringify({ mediaId: image.id }), [file]);
++    expect(importMedia).not.toHaveBeenCalled();
++    expect(useProjectStore.getState().project.timeline.tracks.flatMap(track => track.clips)).toMatchObject([{ mediaId: image.id }]);
++    await act(async () => { await useProjectStore.getState().undo(); });
++    expect(useProjectStore.getState().project.timeline.tracks.flatMap(track => track.clips)).toEqual([]);
++    expect(useProjectStore.getState().project.mediaLibrary.items).toEqual([image]);
++    await drop("", [file]);
++    expect(importMedia.mock.calls).toEqual([[file]]);
++  } finally {
++    importMedia.mockRestore();
++  }
++});
