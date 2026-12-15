@@ -53,7 +53,7 @@ for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) =
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
     "web/account-session.js", "web/react-bits/CountUp.jsx", "web/react-bits/ShinyText.jsx",
     "worker/auth.js", ticketBridge, "web/tickets.jsx", shellBridge,
-    "web/theme.js", "web/openreel-comfy.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
+    "web/theme.js", "web/comfy-graph.js", "web/openreel-comfy.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
 const key = digest.digest("hex");
