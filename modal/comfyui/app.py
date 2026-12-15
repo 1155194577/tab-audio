@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 
 import modal
-from modal.exception import FunctionTimeoutError, OutputExpiredError, TimeoutError as ModalTimeoutError
+from modal.exception import FunctionTimeoutError, OutputExpiredError
 
 
 app = modal.App("tab-audio-comfyui")
@@ -135,6 +135,17 @@ def sign(token, owner, call_id, expires):
     return hmac.new(token, f"{owner}:{call_id}:{expires}".encode(), hashlib.sha256).hexdigest()
 
 
+def poll_job(call_id):
+    try:
+        return modal.FunctionCall.from_id(call_id).get(timeout=0)
+    except (FunctionTimeoutError, OutputExpiredError):
+        return {"status": "failed", "error": "Generation timed out or the job expired."}
+    except TimeoutError:
+        return {"status": "running"}
+    except Exception:
+        return {"status": "failed", "error": "Generation stopped or the job expired."}
+
+
 @app.function(image=api_image.add_local_python_source("workflow"),
               secrets=[modal.Secret.from_name("tab-audio-comfyui", required_keys=["COMFY_MODAL_TOKEN"])])
 @modal.asgi_app()
@@ -161,14 +172,7 @@ def api():
         call_id, expires, signature = match.groups()
         if not hmac.compare_digest(sign(token, owner, call_id, expires), signature) or int(expires) <= time.time():
             raise HTTPException(404, "Job not found or expired.")
-        try:
-            return modal.FunctionCall.from_id(call_id).get(timeout=0)
-        except (FunctionTimeoutError, OutputExpiredError):
-            return {"status": "failed", "error": "Generation timed out or the job expired."}
-        except ModalTimeoutError:
-            return {"status": "running"}
-        except Exception:
-            return {"status": "failed", "error": "Generation stopped or the job expired."}
+        return poll_job(call_id)
 
     @web.exception_handler(HTTPException)
     async def http_error(request, error):
