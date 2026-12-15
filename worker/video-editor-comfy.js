@@ -56,7 +56,7 @@ export async function handleEditorComfy(request, env, url, readBody) {
       body: submit ? JSON.stringify({ kind: body.kind, workflow: body.workflow }) : undefined,
     });
   } catch { return fail("Could not reach ComfyUI generation.", 502); }
-  if (submit && upstream.status === 400) {
+  if (submit && !upstream.ok) {
     try { await refund(env.DB, charged, 1); } catch { /* Keep the charge if refunding fails. */ }
   }
   if (upstream.status === 401 || upstream.status === 403 || upstream.status >= 500 ||

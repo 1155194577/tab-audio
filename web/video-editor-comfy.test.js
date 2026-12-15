@@ -35,6 +35,7 @@ test("signed-in workflow goes from submit to polling to an importable media File
   };
   const calls = [];
   let polls = 0;
+  let rejection;
   const output = { name: "ComfyUI_00001_.png", type: "image/png" };
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(url.origin, "https://modal.test");
@@ -46,7 +47,7 @@ test("signed-in workflow goes from submit to polling to an importable media File
     if (path === "/jobs") {
       const { kind, workflow } = JSON.parse(options.body);
       assert.equal(options.method, "POST");
-      if (kind === "video") return Response.json({ error: "Unsupported node" }, { status: 400 });
+      if (kind === "video") return Response.json({ error: "Unsupported node" }, { status: rejection ?? 400 });
       assert.deepEqual(workflow, comfyExamples.image);
       return Response.json({ job: "fc-MOCK.1234567890.sig" }, { status: 202 });
     }
@@ -70,4 +71,14 @@ test("signed-in workflow goes from submit to polling to an importable media File
   assert.equal(sqlite.prepare("SELECT used FROM accounts").get().used, 1);
   await assert.rejects(runComfyWorkflow(request, "video", comfyExamples.video, signal, 0), /Unsupported node/);
   assert.equal(sqlite.prepare("SELECT used FROM accounts").get().used, 1);
+  for (const [status, message] of [
+    [401, /generation is unavailable/],
+    [403, /generation is unavailable/],
+    [404, /Unsupported node/],
+    [503, /generation is unavailable/],
+  ]) {
+    rejection = status;
+    await assert.rejects(runComfyWorkflow(request, "video", comfyExamples.video, signal, 0), message);
+    assert.equal(sqlite.prepare("SELECT used FROM accounts").get().used, 1, `HTTP ${status} must refund the reserved credit`);
+  }
 });
