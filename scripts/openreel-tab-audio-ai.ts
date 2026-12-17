@@ -1,36 +1,36 @@
-import { useAIConnectionStore } from "../stores/ai-connection-store";
 import { serializeTabAudioCompletion } from "./video-editor-ai.js";
 
 const basePath = "/api/video-editor-ai";
-const connection = () => ({ provider: "compatible" as const, baseUrl: location.origin + basePath, model: "Tab Audio AI", apiKey: "", remember: false });
 export const tabAudioEditor = import.meta.env.BASE_URL === "/video/editor/";
+export const tabAudioModel = "Tab Audio AI";
+export const tabAudioConnection = () => ({ provider: "compatible" as const, baseUrl: location.origin + basePath, model: tabAudioModel, apiKey: "", remember: false });
+export const tabAudioSignInMessage = "Sign in to Tab Audio using the account button in the editor toolbar.";
+export const tabAudioAccountError = "Could not check your Tab Audio sign-in. Try again.";
 
 export function isTabAudioAI(baseUrl: string): boolean {
   return tabAudioEditor && baseUrl === location.origin + basePath;
 }
 
-async function account(signal?: AbortSignal) {
+async function account() {
   const bridge = await import("./tab-audio-account.js");
   const result = await bridge.initialize();
-  signal?.throwIfAborted();
-  if (result.failed) throw new Error("Could not check your Tab Audio sign-in. Try again.");
-  if (!result.profile) throw new Error("Sign in to Tab Audio using the account button in the editor toolbar.");
-  return bridge;
+  return { bridge, status: result.failed ? "failed" as const : result.profile ? "ready" as const : "signed-out" as const };
 }
 
-export async function connectTabAudioAI(signal?: AbortSignal) {
-  await account(signal);
-  useAIConnectionStore.getState().configure(connection());
+export async function tabAudioAIAccountStatus() {
+  return (await account()).status;
 }
 
 export async function tabAudioCompletion(body: unknown, signal?: AbortSignal): Promise<unknown> {
   const payload = serializeTabAudioCompletion(body);
-  const bridge = await account(signal);
+  const { bridge, status } = await account();
+  signal?.throwIfAborted();
+  if (status !== "ready") throw new Error(status === "failed" ? tabAudioAccountError : tabAudioSignInMessage);
   const result = await bridge.accountFetch(basePath + "/chat/completions", {
     method: "POST", redirect: "error", credentials: "omit",
     headers: { "Content-Type": "application/json" }, body: payload, signal,
   });
-  if (result.status === 401) throw new Error("Sign in to Tab Audio using the account button in the editor toolbar.");
+  if (result.status === 401) throw new Error(tabAudioSignInMessage);
   if (result.status === 429) throw new Error("Your monthly Tab Audio AI allowance has been used.");
   if (!result.ok) {
     const body = await result.json().catch(() => null);
