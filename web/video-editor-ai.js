@@ -115,10 +115,28 @@ function startsUserTurn(message, index, messages) {
     Array.isArray(message.content) && message.content.every(isImagePart));
 }
 
+function compactCompletedWrites(messages) {
+  return messages.map((message, index) => {
+    if (message.role !== "assistant" || !message.tool_calls?.some(call => call.function.name === "write_shell_file")) return message;
+    const completed = new Set();
+    for (let next = index + 1; messages[next]?.role === "tool"; next++) {
+      completed.add(messages[next].tool_call_id);
+    }
+    return { ...message, tool_calls: message.tool_calls.map(call => {
+      if (call.function.name !== "write_shell_file" || !completed.has(call.id)) return call;
+      let args;
+      try { args = JSON.parse(call.function.arguments); } catch { return call; }
+      if (typeof args?.path !== "string" || typeof args.content !== "string") return call;
+      const content = `[File content omitted from history: ${byteLength(args.content)} bytes.]`;
+      return { ...call, function: { ...call.function, arguments: JSON.stringify({ path: args.path, content }) } };
+    }) };
+  });
+}
+
 export function serializeTabAudioCompletion(input) {
   const compactResults = messages => messages.map(message => message.role === "tool" ?
     { ...message, content: omittedResult } : message);
-  let messagesToSend = splitToolBatches(input.messages);
+  let messagesToSend = compactCompletedWrites(splitToolBatches(input.messages));
   while (messagesToSend.length > editorAIMessageLimit ||
       jsonBytes({ ...input, messages: compactResults(messagesToSend) }) - imageBytes(messagesToSend) > editorAIRequestLimit) {
     const nextTurn = messagesToSend.findIndex((message, index, messages) => index > 0 && startsUserTurn(message, index, messages));
