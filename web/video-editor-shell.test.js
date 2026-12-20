@@ -198,6 +198,12 @@ test("write_shell_file falls back to the browser, creates directories, and saves
   resetShellForTests();
 });
 
+test("browser text writes reject paths excluded from snapshots", async () => {
+  for (const dir of ["node_modules", "dist", "media", ".cache"]) {
+    await assert.rejects(writeShellFile({ path: `${dir}/demo.txt`, content: "hello" }, { boot: async () => assert.fail("no browser write") }), /does not save.*Write to another path/);
+  }
+});
+
 test("the server sandbox runs commands and moves files first", async () => {
   resetShellForTests();
   const calls = [];

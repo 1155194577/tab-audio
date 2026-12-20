@@ -2,6 +2,7 @@ export const shellWorkdir = "project";
 export const shellOutputLimit = 12 * 1024;
 export const shellFileLimit = 100 * 1024 * 1024;
 const snapshotLimit = 64 * 1024 * 1024;
+const snapshotExcludedDirs = ["node_modules", "dist", "media", ".cache"];
 const outputHead = 2 * 1024;
 const backgroundWait = 30_000;
 
@@ -249,7 +250,7 @@ async function withServer(server, path, init, fallback) {
 
 async function saveSnapshot(state) {
   try {
-    const snapshot = await state.container.export(".", { format: "binary", excludes: ["node_modules/**", "dist/**", "media/**", ".cache/**"] });
+    const snapshot = await state.container.export(".", { format: "binary", excludes: snapshotExcludedDirs.map(dir => `${dir}/**`) });
     if (snapshot.byteLength <= snapshotLimit) await state.storage.save(snapshot);
   } catch {
     // The workspace still runs when browser storage is full or unavailable.
@@ -366,6 +367,9 @@ async function putShellFile(blob, target, { signal, boot, server, persist }) {
     method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: blob, signal,
   }, async () => {
     signal?.throwIfAborted();
+    if (persist && snapshotExcludedDirs.includes(target.split("/")[0])) {
+      throw new Error(`The browser workspace does not save files under ${snapshotExcludedDirs.map(dir => `${dir}/`).join(", ")}. Write to another path such as slides/ or out/.`);
+    }
     const state = await boot();
     const bytes = new Uint8Array(await blob.arrayBuffer());
     signal?.throwIfAborted();
