@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bootShell, copyIntoShell, readShellFile, resetShellForTests, runShell, ShellOutput, shellPath, shellSupportError, starterWorkspace, stripTerminal } from "./video-editor-shell.js";
+import { bootShell, copyIntoShell, readShellFile, resetShellForTests, runShell, ShellOutput, shellPath, shellSupportError, starterWorkspace, stripTerminal, writeShellFile } from "./video-editor-shell.js";
 
 function fakeContainer({ exit = Promise.resolve(0), chunks = ["hello\n"], files = new Map() } = {}) {
   const listeners = { "server-ready": new Set(), port: new Set() };
@@ -163,6 +163,47 @@ test("files move between the editor and the shell workspace", async () => {
   await assert.rejects(readShellFile("out/missing.png", undefined, { boot }), /No file at out\/missing.png/);
 });
 
+test("write_shell_file sends UTF-8 text and empty files to the server without running commands", async () => {
+  resetShellForTests();
+  const boot = async () => assert.fail("no fallback");
+  const path = "slides/my deck/index.tsx";
+  for (const content of ["  雪\r\n`hello ${world}`\nEOF\n", ""]) {
+    const server = async (url, { method, body }) => {
+      assert.equal(url, "/api/video-editor-shell/files?path=slides%2Fmy%20deck%2Findex.tsx");
+      assert.equal(method, "PUT");
+      assert.deepEqual(new Uint8Array(await body.arrayBuffer()), new TextEncoder().encode(content));
+      return Response.json({ path, bytes: body.size });
+    };
+    const result = await writeShellFile({ path, content }, { boot, server });
+    assert.deepEqual(result, { ok: true, summary: `Wrote ${path}`, data: { path, bytes: Buffer.byteLength(content), sandbox: "server" } });
+  }
+});
+
+test("write_shell_file falls back to the browser, creates directories, and saves overwrites", async () => {
+  resetShellForTests();
+  const container = fakeContainer();
+  const { state, saved } = stateFor(container);
+  const boot = async () => state;
+  const server = async () => Response.json({ unavailable: true }, { status: 503 });
+  const path = "slides/demo/index.tsx";
+  const content = "\n export default [];\r\n ";
+  assert.equal((await writeShellFile({ path, content }, { boot, server })).data.sandbox, "browser");
+  assert.ok(container.files.has("slides/demo/"));
+  assert.deepEqual(container.files.get(path), new TextEncoder().encode(content));
+  await writeShellFile({ path, content: "" }, { boot, server });
+  assert.equal(container.files.get(path).byteLength, 0);
+  assert.equal(saved.length, 2);
+  assert.deepEqual(container.spawned, []);
+  await assert.rejects(writeShellFile({ path: "../outside", content }, { boot, server }), /inside the shell workspace/);
+  resetShellForTests();
+});
+
+test("browser text writes reject paths excluded from snapshots", async () => {
+  for (const dir of ["node_modules", "dist", "media", ".cache"]) {
+    await assert.rejects(writeShellFile({ path: `${dir}/demo.txt`, content: "hello" }, { boot: async () => assert.fail("no browser write") }), /does not save.*Write to another path/);
+  }
+});
+
 test("the server sandbox runs commands and moves files first", async () => {
   resetShellForTests();
   const calls = [];
@@ -227,4 +268,7 @@ test("the server starter workspace describes the Linux sandbox", () => {
   const guide = starterWorkspace("server")["AGENTS.md"].file.contents;
   assert.match(guide, /FFmpeg, Python 3/);
   assert.doesNotMatch(guide, /no FFmpeg/);
+  for (const runtime of ["browser", "server"]) {
+    assert.match(starterWorkspace(runtime)["AGENTS.md"].file.contents, /write_shell_file.*heredocs or echo redirects/);
+  }
 });

@@ -43,32 +43,34 @@
  import { labelCaptionSource } from "../video-editor-mentions.js";
  
 +const shellPathSchema = { type: "string", maxLength: 500 } as const;
-+const shellTools = new Set(["run_shell", "copy_media_to_shell", "import_shell_file"]);
++const shellTools = new Set(["run_shell", "write_shell_file", "copy_media_to_shell", "import_shell_file"]);
 +
  const clipId = { clipId: id };
  const captionTrackId = { type: "string", maxLength: 200 } as const;
  const subtitleFields = { text: str, startTime: time, endTime: time, captionTrackId };
-@@ -89,6 +92,9 @@
+@@ -89,6 +92,10 @@
    list_clip_keyframes: obj({ ...clipId, property: str }, ["clipId"]),
    sample_keyframes: obj({ ...clipId, times: arr(time, 100) }, ["clipId", "times"]),
    inspect_preview: visualSchemas.inspect_frames, open_export: obj({}),
 +  run_shell: obj({ command: { type: "string", maxLength: 4000 }, cwd: shellPathSchema, timeoutSeconds: num(1, 600), background: bool }, ["command"]),
++  write_shell_file: obj({ path: shellPathSchema, content: { type: "string" } }, ["path", "content"]),
 +  copy_media_to_shell: obj({ mediaId: id, path: shellPathSchema }, ["mediaId"]),
 +  import_shell_file: obj({ path: shellPathSchema, name: { type: "string", maxLength: 200 } }, ["path"]),
  };
  const SPECIAL_DESCRIPTIONS: Record<string, string> = {
    get_transition_options: "List adjacent clip pairs on unlocked tracks, in chronological order, with cutTime and maxDuration. Optional clipId restricts pairs to that clip. Use these stable clipAId/clipBId values for add_transition; the list reflects all pending draft edits. Supports offset/limit paging.",
-@@ -115,6 +121,9 @@
+@@ -115,6 +122,10 @@
    open_export: "After the turn commits, open the existing local export dialog. The user chooses output settings and starts encoding; no cloud upload is performed.",
    apply_edit_preset: "Apply a reusable effect/transition preset to exactly one clip. Supply nextClipId for a transition. Preset IDs are regenerated; existing effects are retained.",
    set_text_timing: "Move or trim a text overlay by stable clipId, preserving its content, style and unrelated elements.",
 +  run_shell: "Run a shell command in the user's private Tab Audio workspace. The workspace starts as an Open Slide project; read AGENTS.md first. Returns exitCode, combined output (capped) and any preview URLs. timeoutSeconds defaults to 60 (max 600). Set background for dev servers such as npm run dev; only one background command runs at a time.",
++  write_shell_file: "Create or overwrite a workspace text file and create missing parent directories. Pass the complete file text in content and a workspace-relative path. Use this instead of run_shell heredocs or echo redirects.",
 +  copy_media_to_shell: "Copy an editor media asset (mediaId from list_media) into the shell workspace so shell commands can read it. path defaults to media/<asset name>. Files up to 100 MB.",
 +  import_shell_file: "Import a video, audio or image file from the shell workspace (path relative to /home/project) into the editor media library. Returns mediaId; use add_clip to place it on the timeline. Files up to 100 MB.",
  };
  export function editingToolDefs(provider: "openai" | "anthropic"): unknown[] {
    return Object.entries(EDIT_TOOL_SCHEMAS).map(([name, schema]) => {
-@@ -123,7 +132,35 @@
+@@ -123,7 +134,36 @@
    });
  }
  export const editingToolReadOnly = (name: string): boolean => ["inspect_preview", "inspect_media", "list_text_clips", "list_subtitles", "get_transition_options"].includes(name) || getTool(name)?.readOnly === true;
@@ -82,6 +84,7 @@
 +    const shell = await import("../video-editor-shell.js");
 +    const { accountFetch: server } = await import("../tab-audio-account.js");
 +    if (name === "run_shell") return await shell.runShell(args, { signal, server });
++    if (name === "write_shell_file") return await shell.writeShellFile(args, { signal, server });
 +    if (name === "copy_media_to_shell") {
 +      const media = host.getProject().mediaLibrary.items.find((item) => item.id === args.mediaId);
 +      if (!media) throw new Error("Media ID was not found; use list_media first.");
@@ -105,7 +108,7 @@
  
  function normalizeVideoEffectArgs(name: string, args: Record<string, unknown>, host: EditingHost): Record<string, unknown> {
    if (name !== "add_video_effect" && name !== "update_video_effect") return args;
-@@ -261,6 +298,7 @@
+@@ -261,6 +301,7 @@
      args = normalizeVideoEffectArgs(name, args, host);
      if (name === "apply_edit_preset") args = { ...args, preset: normalizeEditPreset(args.preset) };
      validateEditJSON(args, schema);

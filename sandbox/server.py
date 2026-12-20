@@ -252,9 +252,11 @@ class Handler(BaseHTTPRequestHandler):
         except (Unavailable, subprocess.CalledProcessError):
             return self.reply(503, {"error": "The server shell could not start.", "unavailable": True})
         proc = subprocess.Popen(["docker", "exec", "-i", "-w", HOME, name(user), "sh", "-c",
-                                 'mkdir -p "$(dirname "$1")" && t=$(mktemp "$1.XXXXXX.part") && { cat > "$t" && mv -f "$t" "$1" || { rm -f "$t"; exit 1; }; }',
-                                 "sh", path],
-                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                 'mkdir -p "$(dirname "$1")" && t=$(mktemp "$1.XXXXXX.part") && '
+                                 '{ cat > "$t" && [ "$(wc -c < "$t")" -eq "$2" ] && mv -fT "$t" "$1" '
+                                 '|| { rm -f "$t"; exit 1; }; }',
+                                 "sh", f"./{path}", str(size)],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         left = size
         try:
             while left:
@@ -263,10 +265,16 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 proc.stdin.write(chunk)
                 left -= len(chunk)
-            proc.stdin.close()
-        except BrokenPipeError:
+        except OSError:
             pass
+        finally:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
         if proc.wait() or left:
+            if left:
+                self.close_connection = True
             return self.reply(400, {"error": f"Could not write {path} in the shell workspace (it holds up to 2 GiB)."})
         self.reply(200, {"path": f"{HOME}/{path}", "bytes": size})
 

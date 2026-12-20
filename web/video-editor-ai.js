@@ -5,7 +5,7 @@ const timelineTools = new Set([
   "set_text_timing", "remove_text_clip", "rename_track", "open_export",
   "rename_clip", "list_subtitles", "add_subtitle", "update_subtitle", "remove_subtitle",
   "merge_subtitles", "import_subtitles", "cut_words", "transcribe_clip",
-  "run_shell", "copy_media_to_shell", "import_shell_file", "inspect_frames",
+  "run_shell", "write_shell_file", "copy_media_to_shell", "import_shell_file", "inspect_frames",
 ]);
 
 export function tabAudioTools(tools) {
@@ -115,10 +115,31 @@ function startsUserTurn(message, index, messages) {
     Array.isArray(message.content) && message.content.every(isImagePart));
 }
 
+function compactCompletedWrites(messages) {
+  return messages.map((message, index) => {
+    if (message.role !== "assistant" || !message.tool_calls?.some(call => call.function.name === "write_shell_file")) return message;
+    const completed = new Set();
+    for (let next = index + 1; messages[next]?.role === "tool"; next++) {
+      completed.add(messages[next].tool_call_id);
+    }
+    return { ...message, tool_calls: message.tool_calls.map(call => {
+      if (call.function.name !== "write_shell_file" || !completed.has(call.id)) return call;
+      let args;
+      try { args = JSON.parse(call.function.arguments); } catch { return call; }
+      if (typeof args?.path !== "string" || typeof args.content !== "string") return call;
+      const content = `[File content omitted from history: ${byteLength(args.content)} bytes.]`;
+      if (jsonBytes(content) >= jsonBytes(args.content)) return call;
+      const compactArgs = JSON.stringify({ path: args.path, content });
+      if (jsonBytes(compactArgs) >= jsonBytes(call.function.arguments)) return call;
+      return { ...call, function: { ...call.function, arguments: compactArgs } };
+    }) };
+  });
+}
+
 export function serializeTabAudioCompletion(input) {
   const compactResults = messages => messages.map(message => message.role === "tool" ?
     { ...message, content: omittedResult } : message);
-  let messagesToSend = splitToolBatches(input.messages);
+  let messagesToSend = compactCompletedWrites(splitToolBatches(input.messages));
   while (messagesToSend.length > editorAIMessageLimit ||
       jsonBytes({ ...input, messages: compactResults(messagesToSend) }) - imageBytes(messagesToSend) > editorAIRequestLimit) {
     const nextTurn = messagesToSend.findIndex((message, index, messages) => index > 0 && startsUserTurn(message, index, messages));

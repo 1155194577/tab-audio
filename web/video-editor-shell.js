@@ -2,6 +2,7 @@ export const shellWorkdir = "project";
 export const shellOutputLimit = 12 * 1024;
 export const shellFileLimit = 100 * 1024 * 1024;
 const snapshotLimit = 64 * 1024 * 1024;
+const snapshotExcludedDirs = ["node_modules", "dist", "media", ".cache"];
 const outputHead = 2 * 1024;
 const backgroundWait = 30_000;
 
@@ -37,6 +38,8 @@ const runtimes = {
 const agentGuide = runtime => `# Tab Audio shell workspace
 
 ${runtimes[runtime].about}
+
+- Use \`write_shell_file\` with a workspace-relative path and the complete file content to create or overwrite text files. Do not use shell heredocs or echo redirects for this.
 
 ## Open Slide
 
@@ -247,7 +250,7 @@ async function withServer(server, path, init, fallback) {
 
 async function saveSnapshot(state) {
   try {
-    const snapshot = await state.container.export(".", { format: "binary", excludes: ["node_modules/**", "dist/**", "media/**", ".cache/**"] });
+    const snapshot = await state.container.export(".", { format: "binary", excludes: snapshotExcludedDirs.map(dir => `${dir}/**`) });
     if (snapshot.byteLength <= snapshotLimit) await state.storage.save(snapshot);
   } catch {
     // The workspace still runs when browser storage is full or unavailable.
@@ -345,18 +348,39 @@ async function runBrowserShell({ command, timeoutSeconds, background, cwd }, { s
 export async function copyIntoShell(blob, path, { boot = bootShell, server } = {}) {
   if (blob.size > shellFileLimit) throw new Error("The shell copies files up to 100 MB.");
   const target = shellPath(path);
-  return withServer(server, `files?path=${encodeURIComponent(target)}`, {
-    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: blob,
-  }, async () => ({ ...await copyIntoBrowserShell(blob, target, boot), sandbox: "browser" }))
-    .then(result => ({ path: target, bytes: blob.size, sandbox: result.sandbox ?? "server" }));
+  return putShellFile(blob, target, { boot, server });
 }
 
-async function copyIntoBrowserShell(blob, target, boot) {
-  const state = await boot();
-  const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
-  if (parent) await state.container.fs.mkdir(parent, { recursive: true });
-  await state.container.fs.writeFile(target, new Uint8Array(await blob.arrayBuffer()));
-  return { path: target, bytes: blob.size };
+export async function writeShellFile({ path, content }, { signal, boot = bootShell, server } = {}) {
+  signal?.throwIfAborted();
+  const target = shellPath(path);
+  if (target === ".") throw new Error("Give a file path inside the shell workspace.");
+  if (typeof content !== "string") throw new Error("Give the file content as text.");
+  const blob = new Blob([content]);
+  if (blob.size > shellFileLimit) throw new Error("The shell writes files up to 100 MB.");
+  const data = await putShellFile(blob, target, { signal, boot, server, persist: true });
+  return { ok: true, summary: `Wrote ${target}`, data };
+}
+
+async function putShellFile(blob, target, { signal, boot, server, persist }) {
+  return withServer(server, `files?path=${encodeURIComponent(target)}`, {
+    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: blob, signal,
+  }, async () => {
+    signal?.throwIfAborted();
+    if (persist && snapshotExcludedDirs.includes(target.split("/")[0])) {
+      throw new Error(`The browser workspace does not save files under ${snapshotExcludedDirs.map(dir => `${dir}/`).join(", ")}. Write to another path such as slides/ or out/.`);
+    }
+    const state = await boot();
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    signal?.throwIfAborted();
+    const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
+    if (parent) await state.container.fs.mkdir(parent, { recursive: true });
+    signal?.throwIfAborted();
+    await state.container.fs.writeFile(target, bytes);
+    if (persist) await saveSnapshot(state);
+    return { sandbox: "browser" };
+  })
+    .then(result => ({ path: target, bytes: blob.size, sandbox: result.sandbox ?? "server" }));
 }
 
 export async function readShellFile(path, name, { boot = bootShell, server } = {}) {

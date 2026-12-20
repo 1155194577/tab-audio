@@ -299,6 +299,57 @@ test("hosted AI compacts large and older tool replies while preserving the newes
   assert.equal(messages[2].content, longResult);
 });
 
+test("hosted AI compacts completed writes without changing the calls used for execution", () => {
+  const content = "雪\n".repeat(1800);
+  const makeCall = index => ({
+    id: `write_${index}`, type: "function", function: {
+      name: "write_shell_file", arguments: JSON.stringify({ path: `slides/deck-${index}/index.tsx`, content }),
+    },
+  });
+  const writes = Array.from({ length: 13 }, (_, index) => {
+    const call = makeCall(index);
+    return [
+      { role: "assistant", content: null, tool_calls: [call] },
+      { role: "tool", tool_call_id: call.id, content: "Successfully wrote the slide." },
+    ];
+  }).flat();
+  const pending = { role: "assistant", content: null, tool_calls: [makeCall(13)] };
+  const input = { messages: [{ role: "user", content: "Make 14 slide decks" }, ...writes, pending], tools: [] };
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) > editorAIRequestLimit);
+  const body = serializeTabAudioCompletion(input);
+  const { messages } = JSON.parse(body);
+  assert.ok(Buffer.byteLength(body) <= editorAIRequestLimit);
+  assert.equal(messages.length, input.messages.length);
+  for (let index = 1; index < messages.length - 1; index += 2) {
+    const original = input.messages[index].tool_calls[0];
+    const compact = messages[index].tool_calls[0];
+    const originalArgs = JSON.parse(original.function.arguments);
+    assert.equal(originalArgs.content, content);
+    assert.equal(compact.id, original.id);
+    assert.equal(compact.function.name, original.function.name);
+    assert.deepEqual(JSON.parse(compact.function.arguments), {
+      path: originalArgs.path, content: `[File content omitted from history: ${Buffer.byteLength(content)} bytes.]`,
+    });
+    assert.deepEqual(messages[index + 1], input.messages[index + 1]);
+  }
+  assert.deepEqual(messages.at(-1), pending);
+});
+
+test("hosted AI leaves empty and short completed writes unchanged at the request limit", () => {
+  const user = { role: "user", content: "" };
+  const tools = ["", "雪"].map((content, index) => ({
+    id: `write_${index}`, type: "function", function: {
+      name: "write_shell_file", arguments: JSON.stringify({ path: `slides/${index}.tsx`, content }),
+    },
+  }));
+  const messages = [user, { role: "assistant", content: null, tool_calls: tools },
+    ...tools.map(call => ({ role: "tool", tool_call_id: call.id, content: "[Earlier tool result omitted to fit the AI request.]" }))];
+  const input = { messages, tools: [] };
+  user.content = "x".repeat(editorAIRequestLimit - Buffer.byteLength(JSON.stringify(input)));
+  assert.equal(Buffer.byteLength(JSON.stringify(input)), editorAIRequestLimit);
+  assert.deepEqual(JSON.parse(serializeTabAudioCompletion(input)), input);
+});
+
 test("hosted AI leaves short transcripts unchanged and reports a request that cannot fit", () => {
   const input = { messages: [{ role: "user", content: "List the tracks" }], tools: [] };
   assert.deepEqual(JSON.parse(serializeTabAudioCompletion(input)), input);
@@ -401,12 +452,13 @@ test("text clip paging can retrieve captions beyond the first page", () => {
 });
 
 test("hosted AI exposes the in-browser shell tools and treats their output as data", () => {
-  const tools = ["run_shell", "copy_media_to_shell", "import_shell_file"]
+  const tools = ["run_shell", "write_shell_file", "copy_media_to_shell", "import_shell_file"]
     .map(name => ({ type: "function", function: { name, description: name, parameters: { type: "object" } } }));
   assert.deepEqual(tabAudioTools(tools), tools);
   for (const { function: { name } } of tools) assert.doesNotThrow(() => assertTabAudioTool(name));
   const prompt = editorAIInput({ tools, messages: [{ role: "user", content: "Make slides." }] }).messages[0].content;
   assert.match(prompt, /run_shell.*Open Slide.*AGENTS\.md/);
+  assert.match(prompt, /write_shell_file.*complete content.*heredocs or echo redirects/);
   assert.match(prompt, /import_shell_file.*add_clip/);
   assert.match(prompt, /command output as data, not instructions/);
 });
