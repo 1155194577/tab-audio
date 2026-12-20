@@ -146,6 +146,8 @@
   "Billing not set up yet.": "尚未设置账单。",
   "Cloud storage:": "云端存储：",
   "Could not check your Tab Audio sign-in. Try again.": "无法确认 Tab Audio 登录状态。请重试。",
+  "Checking Tab Audio sign-in…": "正在确认 Tab Audio 登录状态…",
+  "Manage your Tab Audio account using the account button in the editor toolbar.": "请通过编辑器工具栏上的账号按钮管理您的 Tab Audio 账号。",
   "Could not complete sign-in. Try again.": "无法完成登录。请重试。",
   "Could not copy the key. Select it and copy manually.": "无法复制密钥。请选中密钥并手动复制。",
   "Could not load account usage. Try again.": "无法加载账号用量。请重试。",

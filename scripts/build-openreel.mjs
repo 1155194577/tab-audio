@@ -27,7 +27,6 @@ const overlays = [
   ["web/video-editor-mentions.js", "apps/web/src/services/video-editor-mentions.js"],
   ["scripts/openreel-video-editor-mentions.d.ts", "apps/web/src/services/video-editor-mentions.d.ts"],
   ["scripts/openreel-tab-audio-mentions.tsx", "apps/web/src/components/editor/chat/MediaMentions.tsx"],
-  ["scripts/openreel-tab-audio-ai-button.tsx", "apps/web/src/components/TabAudioAIButton.tsx"],
   ["scripts/openreel-tab-audio-collab.ts", "apps/web/src/services/tab-audio-collab.ts"],
   ["web/video-agent.js", "apps/web/src/services/video-agent.js"],
   ["scripts/openreel-tab-audio-agent.ts", "apps/web/src/services/tab-audio-agent.ts"],
@@ -52,7 +51,7 @@ const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patc
   "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch",
   "openreel-tab-audio-comfy.patch", "openreel-tab-audio-timeline-drop.patch",
   "openreel-tab-audio-text-ux.patch", "openreel-zh-copy.patch", "openreel-minimal.patch",
-  "openreel-tab-audio-turn-recovery.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-turn-recovery.patch", "openreel-tab-audio-managed-ai.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",

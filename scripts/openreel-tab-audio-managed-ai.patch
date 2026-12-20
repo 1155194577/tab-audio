@@ -1,0 +1,832 @@
+--- a/apps/web/src/components/editor/Toolbar.tsx
++++ b/apps/web/src/components/editor/Toolbar.tsx
+@@ -7,6 +7,7 @@
+ import "./tab-audio-account.css";
+ import "./mobile/mobile-editor.css";
+ import { useAIConnectionStore } from "../../stores/ai-connection-store";
++import { tabAudioEditor } from "../../services/tab-audio-ai";
+ import { useEditorWorkspaceStore } from "../../stores/editor-workspace-store";
+ import { DesktopExportButton } from "../../desktop/editor/DesktopExportButton";
+ import { WindowControls } from "../../desktop/shell/WindowControls";
+@@ -327,7 +328,7 @@
+
+   return (
+     <header className={`${minimal ? "border-b border-border" : phone ? "mobile-editor-header" : "workspace-topbar flex items-center border-b border-border"} shrink-0 z-30 relative ${!minimal && showAccount && !phone ? "workspace-topbar-tab-audio" : ""} ${isDesktop ? `workspace-native-${nativePlatform}` : ""}`} style={isDesktop ? { WebkitAppRegion: "drag" } as React.CSSProperties : undefined}>
+-      {aiConnectionLatched && (
++      {!tabAudioEditor && aiConnectionLatched && (
+         <Suspense fallback={null}>
+           <AIConnectionDialog />
+         </Suspense>
+@@ -338,7 +339,7 @@
+         exportLabel={exportState.isExporting ? `Cancel · ${Math.round(exportState.progress)}%` : exportState.error ? "Retry export" : exportState.complete ? "Saved" : "Export"}
+         exportTitle={exportState.isExporting ? "Cancel export" : exportState.error ? "Retry export" : "Export"}
+         exportDisabled={exportState.complete} exportError={exportState.error}
+-        onShare={openCollabDialog} onStudio={onToggleMinimal} /> : phone ? <><ShadcnButton className="shrink-0" onClick={onToggleMinimal}>Minimal</ShadcnButton><MobileEditorHeader
++        onShare={openCollabDialog} onStudio={onToggleMinimal} accountControl={accountControl} /> : phone ? <><ShadcnButton className="shrink-0" onClick={onToggleMinimal}>Minimal</ShadcnButton><MobileEditorHeader
+         onAI={() => useUIStore.getState().setPanelVisible("agentChat", true)}
+         onExport={() => { if (exportState.isExporting) handleCancelExport(); else { if (exportState.error) resetError(); openExportDialog(); } }}
+         exportLabel={exportState.isExporting ? `${Math.round(exportState.progress)}%` : exportState.error ? "Retry" : exportState.complete ? "Saved" : "Export"}
+@@ -363,7 +364,7 @@
+         {onToggleMinimal && <ShadcnButton variant="ghost" onClick={onToggleMinimal} aria-label="Switch to minimal editor">Minimal</ShadcnButton>}
+         <div role="group" aria-label={t("Editing mode")} className="workspace-mode">
+           <ShadcnButton variant="ghost" aria-pressed={!aiMode} onClick={() => useUIStore.getState().setPanelVisible("agentChat", false)}>{t("Manual")}</ShadcnButton>
+-          <ShadcnButton variant="ghost" aria-pressed={aiMode} onClick={() => { const c = useAIConnectionStore.getState(); if (!c.model.trim() || (!c.apiKey && c.provider !== "compatible")) useEditorWorkspaceStore.getState().setAIConnectionOpen(true); else useUIStore.getState().setPanelVisible("agentChat", true); }}><EditorHeaderIcon kind="ai" /> {t("AI assist")}</ShadcnButton>
++          <ShadcnButton variant="ghost" aria-pressed={aiMode} onClick={() => { const c = useAIConnectionStore.getState(); if (!tabAudioEditor && (!c.model.trim() || (!c.apiKey && c.provider !== "compatible"))) useEditorWorkspaceStore.getState().setAIConnectionOpen(true); else useUIStore.getState().setPanelVisible("agentChat", true); }}><EditorHeaderIcon kind="ai" /> {t("AI assist")}</ShadcnButton>
+         </div>
+         <div className="workspace-history">
+           <ShadcnButton variant="ghost" size="icon" aria-label={t("Undo")} onClick={() => void useProjectStore.getState().undo()}><EditorHeaderIcon kind="undo" /></ShadcnButton>
+--- a/apps/web/src/components/editor/WorkspaceSettingsPanel.tsx
++++ b/apps/web/src/components/editor/WorkspaceSettingsPanel.tsx
+@@ -23,6 +23,7 @@
+ } from "../../stores/preview-proxy-store";
+ import { WorkspaceTabs, workspaceTabPanel } from "./WorkspacePrimitives";
+ import { useT } from "@openreel/i18n/react";
++import { tabAudioEditor } from "../../services/tab-audio-ai";
+
+ function SettingSelect({
+   label,
+@@ -306,9 +307,10 @@
+               <p className="text-fg-3 text-xs mb-4">
+                 {tab === "shortcuts"
+                   ? t("Customize the shortcuts for your editing workflow.")
++                  : tabAudioEditor ? t("Manage your Tab Audio account using the account button in the editor toolbar.")
+                   : t("Manage your AI providers, models and API keys.")}
+               </p>
+-              <Button
++              {(tab === "shortcuts" || !tabAudioEditor) && <Button
+                 variant="secondary"
+                 onClick={() =>
+                   tab === "shortcuts"
+@@ -317,7 +319,7 @@
+                 }
+               >
+                 {t("Open")} {tab === "shortcuts" ? t("shortcut settings") : t("AI settings")}
+-              </Button>
++              </Button>}
+               {tab === "account" && (
+                 <Button
+                   variant="ghost"
+--- a/apps/web/src/components/editor/chat/ChatComposer.tsx
++++ b/apps/web/src/components/editor/chat/ChatComposer.tsx
+@@ -4,6 +4,7 @@
+ import { Square } from "@/icons/lucide-compat";
+ import { useChatStore } from "../../../stores/chat-store";
+ import { useAIConnectionStore } from "../../../stores/ai-connection-store";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+ import { isConnectionReady } from "./ai-connection-labels";
+ import { useT } from "@openreel/i18n/react";
+ import { useMediaMentions } from "./MediaMentions";
+@@ -101,7 +102,7 @@
+               size="icon-sm"
+               onClick={submit}
+               disabled={(!text.trim() && !images.length) || !connected}
+-              title={connected ? t("Send") : t("Connect a model to send")}
++              title={connected || tabAudioEditor ? t("Send") : t("Connect a model to send")}
+               className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent p-0 text-accent-fg transition-colors hover:bg-accent/90 disabled:opacity-40 [&_svg]:size-[15px]"
+             >
+               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+--- a/apps/web/src/components/editor/chat/ChatErrorCard.tsx
++++ b/apps/web/src/components/editor/chat/ChatErrorCard.tsx
+@@ -3,6 +3,7 @@
+ import { ChevronRight } from "lucide-react";
+ import { CircleAlert, X } from "@/icons/lucide-compat";
+ import { useT } from "@openreel/i18n/react";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+
+ type ChatErrorAction = "ai-editor" | "new-chat" | null;
+
+@@ -42,6 +43,15 @@
+   const searchable = `${raw} ${upstream ?? ""}`.toLowerCase();
+   const details = upstream && upstream !== raw ? raw : undefined;
+
++  if (tabAudioEditor) {
++    return {
++      title: "AI request failed",
++      message: upstream ?? raw,
++      action: null,
++      details,
++    };
++  }
++
+   if (
+     status === 401 ||
+     status === 403 ||
+--- a/apps/web/src/components/editor/chat/ChatPanel.tsx
++++ b/apps/web/src/components/editor/chat/ChatPanel.tsx
+@@ -40,7 +40,8 @@
+ import { ChatHistoryPanel } from "./ChatHistoryPanel";
+ import { EditSharingPanel } from "./EditSharingPanel";
+ import { useEditorWorkspaceStore } from "../../../stores/editor-workspace-store";
+-import { useAIConnectionStore } from "../../../stores/ai-connection-store";
++import { hydrateAIConnection, useAIConnectionStore } from "../../../stores/ai-connection-store";
++import { tabAudioAccountError, tabAudioEditor, tabAudioModel, tabAudioSignInMessage } from "../../../services/tab-audio-ai";
+ import { useChatPip, openChatPip, closeChatPip } from "../../../services/tab-audio-chat-pip";
+ import { toast } from "../../../stores/notification-store";
+ import { aiModelLabel, aiProviderLabel, isConnectionReady } from "./ai-connection-labels";
+@@ -80,7 +81,7 @@
+           ? t("Describe an edit in plain language and the AI will perform it on your timeline.")
+           : t("Open or create a project, then describe edits in plain language.")}
+       </p>
+-      {hasOpenProject && !ready && (
++      {!tabAudioEditor && hasOpenProject && !ready && (
+         <ShadcnButton
+           type="button"
+           variant="secondary"
+@@ -211,12 +212,12 @@
+               } : undefined}
+             >
+               {phone && <DropdownMenuItem disabled={busy || !messages.length} onSelect={() => { newChat(); setDraft(""); setHistoryOpen(false); }}><Plus/>{t("New chat")}</DropdownMenuItem>}
+-              <DropdownMenuItem
+-                onSelect={openConnection}
+-              >
+-                <Settings />
+-                {t("AI connection settings")}
+-              </DropdownMenuItem>
++              {!tabAudioEditor && (
++                <DropdownMenuItem onSelect={openConnection}>
++                  <Settings />
++                  {t("AI connection settings")}
++                </DropdownMenuItem>
++              )}
+               <DropdownMenuCheckboxItem
+                 checked={historyOpen}
+                 onCheckedChange={setHistoryOpen}
+@@ -262,12 +263,19 @@
+             </DropdownMenuContent>
+   );
+   const conversation = <>
++    {tabAudioEditor && connection.managedStatus !== "ready" && (
++      <p role="status" className="mb-2 rounded-md border border-border p-2 text-xs text-fg-2">
++        {t(connection.managedStatus === "checking" ? "Checking Tab Audio sign-in…"
++          : connection.managedStatus === "failed" ? tabAudioAccountError : tabAudioSignInMessage)}
++        {connection.managedStatus === "failed" && <ShadcnButton variant="ghost" size="sm" onClick={() => void hydrateAIConnection()}>{t("Retry")}</ShadcnButton>}
++      </p>
++    )}
+     {messages.length === 0 ? minimal ? <div className="flex h-full flex-col justify-center text-left"><p className="text-sm font-medium">What would you like to make?</p><p className="mt-2 text-xs leading-relaxed text-fg-muted">Drop your media here, then tell me how you want your video to look.</p></div> : <EmptyState hasOpenProject={hasOpenProject} compact={phone}/> : messages.map((message, index) =>
+       phone && message.editSummary ? <MobileAIResultCard key={message.id} message={message}
+         isLatest={index === messages.length - 1} kept={keptTurn === message.id} onKeep={() => setKeptTurn(message.id)}/>
+       : <ChatMessage key={message.id} message={message} pending={busy && index === messages.length - 1 && message.role === "assistant"}/>
+     )}
+-    {keepGoing && <ShadcnButton type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void useChatStore.getState().send(CONTINUE_PROMPT)}
++    {keepGoing && <ShadcnButton type="button" variant="secondary" size="sm" disabled={busy || (tabAudioEditor && connection.managedStatus !== "ready")} onClick={() => void useChatStore.getState().send(CONTINUE_PROMPT)}
+       className="mt-2 h-7 rounded-[7px] border border-border bg-bg-2 px-2.5 text-[12px] font-semibold text-fg-2 hover:bg-bg-3 hover:text-fg">{t("Keep going")}</ShadcnButton>}
+     {pendingConfirm && <InlineConfirmCard call={pendingConfirm.call}/>}
+     {error && <ChatErrorCard error={error} onDismiss={clearError} onOpenSettings={openSettings} onNewChat={() => { newChat(); setDraft(""); setHistoryOpen(false); }}/>}
+@@ -278,20 +286,23 @@
+   </>;
+   const configured = isConnectionReady(connection);
+   const providerName = aiProviderLabel(connection.provider, connection.baseUrl);
+-  if (phone && !minimal) return <Suspense fallback={null}><MobileAISheet open={open && !connectionOpen} onOpenChange={next => { if (!next) { if (onClose) onClose(); else useUIStore.getState().setPanelVisible("agentChat", false); } }}
++  if (phone && !minimal) return <Suspense fallback={null}><MobileAISheet open={open && (tabAudioEditor || !connectionOpen)} onOpenChange={next => { if (!next) { if (onClose) onClose(); else useUIStore.getState().setPanelVisible("agentChat", false); } }}
+     draft={draft} onDraftChange={setDraft} activity={messages} error={error} pendingConfirm={pendingConfirm}
+-    provider={<DropdownMenu><DropdownMenuTrigger asChild><ShadcnButton variant="ghost" className="mobile-ai-provider" aria-label={t("AI connection and conversation actions")}>
+-      <span className={configured ? "is-configured" : ""} aria-hidden/><span>{configured ? `${providerName} · ${aiModelLabel(connection.provider, connection.model)}` : t("Connect a model")}</span>
+-    </ShadcnButton></DropdownMenuTrigger>{actionMenu}</DropdownMenu>}
++    provider={<DropdownMenu><DropdownMenuTrigger asChild>{tabAudioEditor
++      ? <ShadcnButton variant="ghost" aria-label={t("Conversation actions")}>⋯</ShadcnButton>
++      : <ShadcnButton variant="ghost" className="mobile-ai-provider" aria-label={t("AI connection and conversation actions")}>
++        <span className={configured ? "is-configured" : ""} aria-hidden/><span>{configured ? `${providerName} · ${aiModelLabel(connection.provider, connection.model)}` : t("Connect a model")}</span>
++      </ShadcnButton>
++    }</DropdownMenuTrigger>{actionMenu}</DropdownMenu>}
+     auxiliary={auxiliary}>{conversation}</MobileAISheet></Suspense>;
+   const chatPanel = (
+     <div className="workspace-chat relative flex h-full flex-col bg-bg-1 text-fg" data-tour="ai-chat"
+       onDragOver={minimal ? media.onDragOver : undefined} onDrop={minimal ? media.onDrop : undefined}>
+       <header className="workspace-chat-header">
+         <span className="shrink-0 text-[13px] font-semibold text-fg">
+-          {t("Assistant")}
++          {tabAudioEditor ? tabAudioModel : t("Assistant")}
+         </span>
+-        <ShadcnButton
++        {!tabAudioEditor && <ShadcnButton
+           aria-label={configured ? `${connection.provider} · ${connection.model}` : t("No model connected")}
+           title={configured ? `${providerName} · ${connection.model}` : t("No model connected. Open AI connection settings")}
+           variant="secondary"
+@@ -304,7 +315,7 @@
+             caret={false}
+           />
+           <span aria-hidden="true">▾</span>
+-        </ShadcnButton>
++        </ShadcnButton>}
+         <div className="workspace-chat-actions ml-auto flex items-center">
+           <ShadcnButton
+             aria-label={pipWindow ? t("Dock the assistant") : t("Float the assistant in its own window")}
+--- a/apps/web/src/components/editor/chat/InlineConfirmCard.tsx
++++ b/apps/web/src/components/editor/chat/InlineConfirmCard.tsx
+@@ -4,6 +4,7 @@
+ import type { ToolCall } from "@openreel/agent";
+ import { useChatStore } from "../../../stores/chat-store";
+ import { useT } from "@openreel/i18n/react";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+
+ export function InlineConfirmCard({ call }: { call: ToolCall }): JSX.Element {
+   const t = useT();
+@@ -32,13 +33,13 @@
+           onClick={() => resolveConfirm("approve")}
+           className="h-7 rounded-md bg-accent px-2.5 py-1 text-[11px] font-medium text-accent-fg hover:bg-accent/90"
+         >{t("Approve")}</Button>
+-        <Button
++        {!tabAudioEditor && <Button
+           type="button"
+           variant="secondary"
+           size="sm"
+           onClick={() => resolveConfirm("approve_for_turn")}
+           className="h-7 rounded-md border border-border bg-bg-2 px-2.5 py-1 text-[11px] font-medium text-fg-2 hover:bg-hover"
+-        >{t("Approve all this turn")}</Button>
++        >{t("Approve all this turn")}</Button>}
+         <Button
+           type="button"
+           variant="ghost"
+--- a/apps/web/src/components/editor/chat/ai-connection-labels.ts
++++ b/apps/web/src/components/editor/chat/ai-connection-labels.ts
+@@ -1,5 +1,6 @@
+ import { type AIProvider } from "../../../stores/ai-connection-store";
+ import { knownModelLabel } from "../../../services/ai-models";
++export { isAIConnectionReady as isConnectionReady } from "../../../stores/ai-connection-store";
+
+ /** Display names never replace the provider's actual model ID. */
+ export function aiModelLabel(provider: AIProvider, model: string): string {
+@@ -18,8 +19,3 @@
+   } catch { /* An unfinished draft may not contain a URL yet. */ }
+   return "Compatible";
+ }
+-
+-/** True when the saved connection can actually serve a request. */
+-export function isConnectionReady(c: { baseUrl: string; model: string; apiKey: string; provider: string }): boolean {
+-  return !!c.baseUrl.trim() && !!c.model.trim() && (!!c.apiKey || c.provider === "compatible");
+-}
+--- a/apps/web/src/components/editor/inspector/hooks/useElevenLabsApi.ts
++++ b/apps/web/src/components/editor/inspector/hooks/useElevenLabsApi.ts
+@@ -3,6 +3,7 @@
+ import { useSettingsStore } from "../../../../stores/settings-store";
+ import { isSessionUnlocked, getSecret } from "../../../../services/secure-storage";
+ import { apiFetch } from "../../../../services/api-proxy";
++import { tabAudioCompletion, tabAudioEditor, tabAudioModel } from "../../../../services/tab-audio-ai";
+ import type { ElevenLabsVoice, ElevenLabsModel } from "../tts-types";
+ import { FALLBACK_MODELS, ENHANCE_SYSTEM_PROMPT } from "../tts-constants";
+
+@@ -189,6 +190,14 @@
+   }, [elevenLabsModel, isDesktop]);
+
+   const enhanceViaLlm = useCallback(async (inputText: string, signal?: AbortSignal): Promise<string> => {
++    if (tabAudioEditor) {
++      const response = await tabAudioCompletion({
++        model: tabAudioModel,
++        messages: [{ role: "user", content: `${ENHANCE_SYSTEM_PROMPT}\n\nText to enhance:\n${inputText}` }],
++        tools: [],
++      }, signal) as { choices?: Array<{ message?: { content?: string } }> };
++      return response.choices?.[0]?.message?.content ?? inputText;
++    }
+     const llmProvider = defaultLlmProvider;
+     const selectedModel = llmModel.trim();
+     if (!llmProvider || !llmBaseUrl.trim() || !selectedModel) {
+--- a/apps/web/src/components/editor/mobile/MobileAISheet.tsx
++++ b/apps/web/src/components/editor/mobile/MobileAISheet.tsx
+@@ -2,6 +2,8 @@
+ import { Button, Dialog, DialogContent, DialogTitle, ScrollArea, Textarea } from "@openreel/ui";
+ import { Square, ArrowUp } from "lucide-react";
+ import { useChatStore } from "../../../stores/chat-store";
++import { useAIConnectionStore } from "../../../stores/ai-connection-store";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+ import { useVoiceEdit } from "../../../hooks/useVoiceEdit";
+ import { MobileEditorIcon } from "./MobileEditorIcon";
+ import "./mobile-tools.css";
+@@ -52,13 +54,15 @@
+   const t = useT();
+   const status = useChatStore(s => s.status), send = useChatStore(s => s.send), stop = useChatStore(s => s.stop);
+   const busy = status === "running" || status === "awaiting_confirm";
+-  const voice = useVoiceEdit(open && !busy, text => onDraftChange(current => `${current.trimEnd()} ${text}`.trimStart()));
++  const managedStatus = useAIConnectionStore(s => s.managedStatus);
++  const unavailable = tabAudioEditor && managedStatus !== "ready";
++  const voice = useVoiceEdit(open && !busy && !unavailable, text => onDraftChange(current => `${current.trimEnd()} ${text}`.trimStart()));
+   const voiceHint = useId();
+-  const attachments = useChatAttachments(busy);
++  const attachments = useChatAttachments(busy || unavailable);
+   const { images } = attachments;
+   const submit = () => {
+     const text = draft.trim();
+-    if ((!text && !images.length) || busy) return;
++    if ((!text && !images.length) || busy || unavailable) return;
+     const before = useChatStore.getState().messages;
+     onDraftChange("");
+     attachments.clear();
+@@ -75,8 +79,8 @@
+       <Textarea {...mentions.inputProps} aria-label={t("Describe an edit")} placeholder={t("Describe an edit…")} value={draft} rows={1} onPaste={attachments.onPaste}
+         onKeyDown={event => { if (event.nativeEvent.isComposing || mentions.onKeyDown(event)) return; if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); } }}/>
+       <Button variant="ghost" className="mobile-ai-mic" aria-label={voice.listening ? t("Stop speaking") : t("Speak your edit")} aria-pressed={voice.listening}
+-        aria-describedby={voiceHint} disabled={busy || !voice.supported} onClick={voice.toggle}><MobileEditorIcon name="mic" size={17}/></Button>
+-      <Button className="mobile-ai-send" aria-label={busy ? t("Stop AI edit") : t("Send")} disabled={!busy && !draft.trim() && !images.length} onClick={busy ? stop : submit}>{busy ? <Square size={14} className="fill-current"/> : <ArrowUp size={17} strokeWidth={2.2}/>}</Button>
++        aria-describedby={voiceHint} disabled={busy || unavailable || !voice.supported} onClick={voice.toggle}><MobileEditorIcon name="mic" size={17}/></Button>
++      <Button className="mobile-ai-send" aria-label={busy ? t("Stop AI edit") : t("Send")} disabled={!busy && (unavailable || (!draft.trim() && !images.length))} onClick={busy ? stop : submit}>{busy ? <Square size={14} className="fill-current"/> : <ArrowUp size={17} strokeWidth={2.2}/>}</Button>
+     </div>
+     <span id={voiceHint} className="sr-only">{voice.supported ? t("Uses your browser’s speech recognition. Review the text before sending.") : t("Speech input is unavailable in this browser. Type your edit instead.")}</span>
+     {(voice.listening || voice.error) && <p role={voice.error ? "alert" : "status"} className="mobile-ai-voice-status">{voice.error || t("Listening…")}</p>}
+--- a/apps/web/src/components/editor/panels/WorkspaceRecipesPanel.tsx
++++ b/apps/web/src/components/editor/panels/WorkspaceRecipesPanel.tsx
+@@ -49,6 +49,7 @@
+ import { useUIStore } from "../../../stores/ui-store";
+ import { useEditorWorkspaceStore } from "../../../stores/editor-workspace-store";
+ import { useAIConnectionStore } from "../../../stores/ai-connection-store";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+ import { useChatStore } from "../../../stores/chat-store";
+ import { useClipRecipesStore } from "../../../stores/clip-recipes-store";
+ import {
+@@ -171,7 +172,7 @@
+   const run = (id: string) => {
+     if (id === "shorts") {
+       const c = useAIConnectionStore.getState();
+-      if (!c.model.trim() || (!c.apiKey && c.provider !== "compatible")) {
++      if (!tabAudioEditor && (!c.model.trim() || (!c.apiKey && c.provider !== "compatible"))) {
+         useEditorWorkspaceStore.getState().setAIConnectionOpen(true);
+         return;
+       }
+@@ -179,7 +180,8 @@
+       void useChatStore
+         .getState()
+         .send(
+-          "Create a short portrait cut from this podcast. Inspect the timeline and transcript, find the strongest moments, reframe the clips for 9:16 and add captions. Ask before destructive changes.",
++          "Create a short portrait cut from this podcast. Inspect the timeline and transcript, find the strongest moments, reframe the clips for 9:16 and add captions." +
++            (tabAudioEditor ? "" : " Ask before destructive changes."),
+         );
+     } else {
+       setActive(id);
+--- a/apps/web/src/components/editor/settings/ApiKeysPanel.tsx
++++ b/apps/web/src/components/editor/settings/ApiKeysPanel.tsx
+@@ -35,6 +35,7 @@
+ import { toast } from "../../../stores/notification-store";
+ import { useT } from "@openreel/i18n/react";
+ import { translateNow } from "@openreel/i18n/translate";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+
+ export const ApiKeysPanel: React.FC = () => {
+   const t = useT();
+@@ -79,7 +80,7 @@
+               )
+             ).filter((key): key is NonNullable<typeof key> => key !== null)
+           : await listSecrets();
+-      setStoredKeys(keys);
++      setStoredKeys(tabAudioEditor ? keys.filter(({ id }) => SERVICE_REGISTRY.some(service => service.id === id)) : keys);
+     }
+   }, [systemKeychain]);
+
+--- a/apps/web/src/components/editor/settings/GeneralPanel.tsx
++++ b/apps/web/src/components/editor/settings/GeneralPanel.tsx
+@@ -8,6 +8,7 @@
+ import { AudioOutputSelect } from "./AudioOutputSelect";
+ import { LanguageSection } from "./LanguageSection";
+ import { useT } from "@openreel/i18n/react";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+
+ const ASPECT_PRESETS = [
+   { label: "16:9 Landscape (1080p)", width: 1920, height: 1080 },
+@@ -94,7 +95,7 @@
+         <AudioOutputSelect testId="prefs-audio-output" className="w-full max-w-[320px]" /></div>
+     </section>
+     <hr className="border-border" />
+-    <section className="space-y-3" aria-labelledby="connection-settings-heading"><h3 id="connection-settings-heading" className="text-sm font-medium">{t("AI Connections")}</h3><p className="text-xs leading-5 text-fg-2">{t("Connect a compatible endpoint you control. OpenReel does not choose a vendor or model for you.")}</p>
++    {!tabAudioEditor && <section className="space-y-3" aria-labelledby="connection-settings-heading"><h3 id="connection-settings-heading" className="text-sm font-medium">{t("AI Connections")}</h3><p className="text-xs leading-5 text-fg-2">{t("Connect a compatible endpoint you control. OpenReel does not choose a vendor or model for you.")}</p>
+       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><span className="text-xs text-fg-2">{t("Text to Speech/Voice To Speech/Sound Effects")}</span><PreferenceSelect label={t("Text to Speech provider")} value={preferences.defaultTtsProvider} onChange={value => useSettingsStore.getState().setDefaultTtsProvider(value as TtsProvider)} options={SERVICE_REGISTRY.filter(service => service.id === "elevenlabs").map(service => ({ value: service.id, label: service.label }))} /></div>
+       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><span className="text-xs text-fg-2">{t("Creative tools API format")}</span><PreferenceSelect label={t("Creative tools API format")} value={preferences.defaultLlmProvider ?? "none"} onChange={value => useSettingsStore.getState().setDefaultLlmProvider(value === "none" ? null : value as LlmProvider)} options={[{ value: "none", label: "Choose API format…" }, ...llmProviders.map(service => ({ value: service.id, label: service.label }))]} /></div>
+       {preferences.defaultLlmProvider ? <Card className="space-y-3 rounded-md bg-bg-2 p-3 shadow-none"><div><h4 className="text-xs font-medium">{preferences.defaultLlmProvider === "anthropic-compatible" ? t("Anthropic-compatible endpoint") : t("OpenAI-compatible endpoint")}</h4><p className="mt-1 text-[11px] leading-4 text-fg-2">{t("Enter your API host and the exact tool-capable model ID exposed by that host.")}</p></div>
+@@ -103,6 +104,6 @@
+         <p className="text-[11px] leading-4 text-fg-2">{t("Used by voice scripts and shader generation. Configure timeline chat in the AI Editor settings tab.")}</p>
+       </Card> : <Card className="rounded-md border-dashed bg-bg-2 p-3 text-xs text-fg-2 shadow-none">{t("Choose an API format to configure your host and model.")}</Card>}
+       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><div><h4 className="text-xs text-fg-2">{t("AI Aggregator")}</h4><p className="mt-1 text-[11px] leading-4 text-fg-2">{t("Video/image generation, upscaling, and creative AI tools")}</p></div><PreferenceSelect label={t("AI Aggregator provider")} value={preferences.defaultAggregator} onChange={value => useSettingsStore.getState().setDefaultAggregator(value as AggregatorProvider)} options={aggregatorProviders.map(service => ({ value: service.id, label: service.label }))} /></div>
+-    </section>
++    </section>}
+   </div>;
+ }
+--- a/apps/web/src/components/editor/settings/SettingsDialog.tsx
++++ b/apps/web/src/components/editor/settings/SettingsDialog.tsx
+@@ -7,6 +7,7 @@
+ import { McpPanel } from "./McpPanel";
+ import { AISettingsPanel } from "./AISettingsPanel";
+ import { useT } from "@openreel/i18n/react";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+
+ // Desktop only and rarely opened: its own chunk, off the editor bundle.
+ const WatchFoldersPanel = lazy(() => import("./WatchFoldersPanel"));
+@@ -21,7 +22,7 @@
+   const opener = useRef<HTMLElement | null>(null);
+   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings }> = [
+     { id: "general", label: "General", icon: Settings },
+-    { id: "ai-editor", label: "AI Editor", icon: Bot },
++    ...(!tabAudioEditor ? [{ id: "ai-editor" as const, label: "AI Editor", icon: Bot }] : []),
+     { id: "api-keys", label: "API Keys", icon: Key },
+     ...(typeof window !== "undefined" && window.openreel?.platform === "desktop" ? [{ id: "mcp" as const, label: "MCP", icon: Plug }] : []),
+     { id: "render-cache" as const, label: "Render cache", icon: HardDrive },
+@@ -43,7 +44,7 @@
+         <ScrollArea className="min-h-0 flex-1">
+           <div className="px-5 py-4">
+             <TabsContent value="general" className="mt-0"><GeneralPanel /></TabsContent>
+-            <TabsContent value="ai-editor" className="mt-0"><AISettingsPanel /></TabsContent>
++            {!tabAudioEditor && <TabsContent value="ai-editor" className="mt-0"><AISettingsPanel /></TabsContent>}
+             <TabsContent value="api-keys" className="mt-0"><ApiKeysPanel /></TabsContent>
+             {tabs.some(tab => tab.id === "mcp") && <TabsContent value="mcp" className="mt-0"><McpPanel /></TabsContent>}
+             {value === "render-cache" && <TabsContent value="render-cache" className="mt-0"><Suspense fallback={<p className="text-xs text-fg-2">{t("Loading…")}</p>}><RenderCachePanel /></Suspense></TabsContent>}
+--- a/apps/web/src/components/onboarding/ai/AiSheet.tsx
++++ b/apps/web/src/components/onboarding/ai/AiSheet.tsx
+@@ -11,10 +11,11 @@
+ import { startProjectWithClips } from "./start-project";
+ import type { FormatChoice } from "./clips";
+ import { useT } from "@openreel/i18n/react";
++import { tabAudioEditor } from "../../../services/tab-audio-ai";
+
+ export type AiStep = "connect" | "clips" | "describe";
+
+-const STEPS: ReadonlyArray<{ id: AiStep; label: string; title: string; subtitle: string }> = [
++const ALL_STEPS: ReadonlyArray<{ id: AiStep; label: string; title: string; subtitle: string }> = [
+   {
+     id: "connect",
+     label: "Connect",
+@@ -34,6 +35,7 @@
+     subtitle: "Say what you want in plain language. Every AI turn can be undone in one step.",
+   },
+ ];
++const STEPS = tabAudioEditor ? ALL_STEPS.filter(({ id }) => id !== "connect") : ALL_STEPS;
+
+ const dragRegion = { WebkitAppRegion: "drag" } as CSSProperties;
+ const noDrag = { WebkitAppRegion: "no-drag" } as CSSProperties;
+@@ -47,7 +49,7 @@
+   const rootRef = useRef<HTMLDivElement>(null);
+   const headingRef = useRef<HTMLHeadingElement>(null);
+   const [step, setStep] = useState<AiStep>(() =>
+-    isAIConnectionReady(useAIConnectionStore.getState()) ? "clips" : "connect",
++    tabAudioEditor || isAIConnectionReady(useAIConnectionStore.getState()) ? "clips" : "connect",
+   );
+   const [progress, setProgress] = useState("");
+   const [error, setError] = useState<string | null>(null);
+@@ -251,7 +253,7 @@
+                 {rememberError} {t("You can keep going; you will be asked for the key next time.")}
+               </p>
+             )}
+-            {step === "connect" && (
++            {!tabAudioEditor && step === "connect" && (
+               <ConnectModel
+                 onContinue={() => setStep("clips")}
+                 onLearn={goLearn}
+@@ -261,7 +263,7 @@
+             {step === "clips" && (
+               <DropClips
+                 onSubmit={submitClips}
+-                onBack={() => setStep("connect")}
++                onBack={tabAudioEditor ? close : () => setStep("connect")}
+                 progress={progress}
+                 error={error}
+               />
+--- a/apps/web/src/components/onboarding/ai/Describe.tsx
++++ b/apps/web/src/components/onboarding/ai/Describe.tsx
+@@ -3,6 +3,7 @@
+ import { useSettingsStore } from "../../../stores/settings-store";
+ import { ONBOARDING_STARTER_PROMPTS } from "./starter-prompts";
+ import { useT } from "@openreel/i18n/react";
++import { tabAudioEditor, tabAudioSignInMessage } from "../../../services/tab-audio-ai";
+
+ export const DESCRIBE_PLACEHOLDER = "e.g. A 30-second highlight with a title and smooth transitions";
+
+@@ -53,7 +54,7 @@
+         </div>
+       </div>
+
+-      <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-bg-1 p-3.5">
++      {!tabAudioEditor && <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-bg-1 p-3.5">
+         <label className="flex items-center justify-between gap-3 text-xs text-fg">
+           <span>
+             {t("Preview edits before applying")}
+@@ -72,11 +73,11 @@
+             aria-label={t("Ask before deleting anything")}
+           />
+         </label>
+-      </div>
++      </div>}
+
+       {!connected && (
+         <p className="text-xs text-fg-3" role="note">
+-          {t("No model is connected yet. We will open the editor with the assistant docked so you can connect one there. Your description will be waiting in the chat box.")}
++          {t(tabAudioEditor ? tabAudioSignInMessage : "No model is connected yet. We will open the editor with the assistant docked so you can connect one there. Your description will be waiting in the chat box.")}
+         </p>
+       )}
+
+--- a/apps/web/src/components/onboarding/learn/explain.ts
++++ b/apps/web/src/components/onboarding/learn/explain.ts
+@@ -1,4 +1,4 @@
+-import { useAIConnectionStore } from "../../../stores/ai-connection-store";
++import { isAIConnectionReady, useAIConnectionStore } from "../../../stores/ai-connection-store";
+ import { useChatStore } from "../../../stores/chat-store";
+ import { useUIStore } from "../../../stores/ui-store";
+ import type { LessonDef } from "./lessons";
+@@ -6,8 +6,7 @@
+
+ /** The same readiness rule the chat panel uses before it offers to send a message. */
+ export function isAiConnected(): boolean {
+-  const c = useAIConnectionStore.getState();
+-  return !!c.baseUrl.trim() && !!c.model.trim() && (!!c.apiKey || c.provider === "compatible");
++  return isAIConnectionReady(useAIConnectionStore.getState());
+ }
+
+ /**
+--- a/apps/web/src/services/agent/app-state.ts
++++ b/apps/web/src/services/agent/app-state.ts
+@@ -2,7 +2,7 @@
+ import { useProjectStore } from "../../stores/project-store";
+ import { useOnboardingStore } from "../../stores/onboarding-store";
+ import { useSettingsStore } from "../../stores/settings-store";
+-import { useAIConnectionStore } from "../../stores/ai-connection-store";
++import { isAIConnectionReady, useAIConnectionStore } from "../../stores/ai-connection-store";
+
+ /** The route name from the location hash: "#/editor?x=1" -> "editor"; the start screen is "welcome". */
+ export function routeFromHash(hash: string): string {
+@@ -13,8 +13,7 @@
+ /** Same rule as the chat panel's "Connect a model" state. */
+ function aiConfigured(): { configured: boolean; provider: string | null } {
+   const connection = useAIConnectionStore.getState();
+-  const ready =
+-    !!connection.baseUrl.trim() && !!connection.model.trim() && (!!connection.apiKey || connection.provider === "compatible");
++  const ready = isAIConnectionReady(connection);
+   return { configured: ready, provider: ready ? connection.provider : null };
+ }
+
+--- a/apps/web/src/services/agent/direct-llm-transport.ts
++++ b/apps/web/src/services/agent/direct-llm-transport.ts
+@@ -1,7 +1,7 @@
+ import { makeClientFromSend, withRetry, LLMHttpError, parseRetryAfterMs, type LLMClient } from "@openreel/agent/llm";
+ import { isOllamaEndpoint, OLLAMA_ORIGINS_HINT } from "../ai-models";
+ import type { AIProvider } from "../../stores/ai-connection-store";
+-import { isTabAudioAI, tabAudioCompletion } from "../tab-audio-ai";
++import { tabAudioCompletion, tabAudioEditor, tabAudioModel } from "../tab-audio-ai";
+
+ interface DirectConnection { provider: AIProvider; baseUrl: string; model: string; apiKey: string; signal?: AbortSignal }
+ export function validateAIEndpoint(baseUrl: string): string {
+@@ -12,14 +12,14 @@
+   return url.href.replace(/\/+$/, "");
+ }
+ export function makeDirectBYOKClient(options: DirectConnection): LLMClient {
+-  const baseUrl = validateAIEndpoint(options.baseUrl);
+-  if (isTabAudioAI(baseUrl)) {
++  if (tabAudioEditor) {
+     return makeClientFromSend({
+       provider: "openai",
+-      model: options.model,
++      model: tabAudioModel,
+       send: (body) => tabAudioCompletion(body, options.signal),
+     });
+   }
++  const baseUrl = validateAIEndpoint(options.baseUrl);
+   if (!options.model.trim()) throw new Error("Enter a model ID that supports tools.");
+   if (options.apiKey && /[\r\n]/.test(options.apiKey)) throw new Error("Invalid API key.");
+   const provider = options.provider === "anthropic" ? "anthropic" : "openai";
+--- a/apps/web/src/services/caption-translator.ts
++++ b/apps/web/src/services/caption-translator.ts
+@@ -6,6 +6,7 @@
+ import { useAIConnectionStore } from "../stores/ai-connection-store";
+ import { isConnectionReady } from "../components/editor/chat/ai-connection-labels";
+ import { makeDirectBYOKClient } from "./agent/direct-llm-transport";
++import { tabAudioEditor, tabAudioSignInMessage } from "./tab-audio-ai";
+
+ /**
+  * Translator back ends for caption translation. The AI provider the user connected
+@@ -60,6 +61,7 @@
+   if (isConnectionReady(connection)) {
+     return { engine: "ai", state: "ready", label: `${connection.model}` };
+   }
++  if (tabAudioEditor) return { engine: null, state: "unavailable", reason: tabAudioSignInMessage };
+   const api = deps.api ?? browserTranslatorApi();
+   if (!api) return { engine: null, state: "unavailable", reason: NO_TRANSLATOR_REASON };
+   if (!languages.sourceLanguage) {
+--- a/apps/web/src/stores/ai-connection-store.ts
++++ b/apps/web/src/stores/ai-connection-store.ts
+@@ -3,6 +3,7 @@
+   AI_PROVIDER_DEFAULTS as DEFAULTS,
+   type AIProviderKind,
+ } from "../services/ai-models";
++import { tabAudioAIAccountStatus, tabAudioConnection, tabAudioEditor } from "../services/tab-audio-ai";
+
+ export type AIProvider = AIProviderKind;
+ export const AI_PROVIDER_DEFAULTS = DEFAULTS;
+@@ -20,6 +21,7 @@
+ }
+
+ interface AIConnectionState extends AIConnectionFields {
++  managedStatus?: "checking" | Awaited<ReturnType<typeof tabAudioAIAccountStatus>>;
+   /** Opt-in: the key lives in the OS keychain, the rest in local storage. Off by default. */
+   remember: boolean;
+   /** Set when the keychain refused to store the key; remembering is switched off when it happens. */
+@@ -107,12 +109,16 @@
+ }
+
+ export const useAIConnectionStore = create<AIConnectionState>((set) => ({
+-  provider: "openai",
+-  ...AI_PROVIDER_DEFAULTS.openai,
+-  apiKey: "",
+-  remember: false,
++  ...(tabAudioEditor ? { ...tabAudioConnection(), managedStatus: "checking" as const } : {
++    provider: "openai" as const,
++    ...AI_PROVIDER_DEFAULTS.openai,
++    apiKey: "",
++    remember: false,
++  }),
+   rememberError: null,
+-  configure: (options) => set({ rememberError: null, ...options }),
++  configure: (options) => {
++    if (!tabAudioEditor) set({ rememberError: null, ...options });
++  },
+   forgetKey: () => {
+     set({ apiKey: "" });
+     deleteRememberedKey();
+@@ -168,6 +174,13 @@
+  * overrides a connection the user already configured this session.
+  */
+ export async function hydrateAIConnection(): Promise<boolean> {
++  if (tabAudioEditor) {
++    clearStored();
++    useAIConnectionStore.setState({ managedStatus: "checking" });
++    const managedStatus = await tabAudioAIAccountStatus().catch(() => "failed" as const);
++    useAIConnectionStore.setState({ ...tabAudioConnection(), managedStatus });
++    return managedStatus === "ready";
++  }
+   const keychain = aiKeychain();
+   const stored = readStored();
+   if (!keychain || !stored) return false;
+@@ -194,8 +207,9 @@
+   typeof window !== "undefined" ? hydrateAIConnection() : Promise.resolve(false);
+
+ export function isAIConnectionReady(
+-  s: Pick<AIConnectionFields, "provider" | "baseUrl" | "model" | "apiKey">,
++  s: Pick<AIConnectionState, "provider" | "baseUrl" | "model" | "apiKey" | "managedStatus">,
+ ): boolean {
++  if (s.managedStatus) return s.managedStatus === "ready";
+   return (
+     !!s.baseUrl.trim() &&
+     !!s.model.trim() &&
+--- a/apps/web/src/stores/chat-store.test.ts
++++ b/apps/web/src/stores/chat-store.test.ts
+@@ -127,6 +127,24 @@
+     h.selectToolsForPrompt.mockReturnValue([]);
+   });
+
++  it("automatically approves every managed tool call, including shell commands", async () => {
++    h.connection.baseUrl = "https://tab-audio.example/api/video-editor-ai";
++    h.settings.agentAutoConfirm = false;
++    h.settings.agentDryRun = true;
++    h.runTurn.mockImplementationOnce(impl(async ({ confirmGate, dryRun, messages }) => {
++      expect(dryRun).toBe(false);
++      for (const name of ["remove_clip", "transcribe_clip", "run_shell"]) {
++        expect(await confirmGate!({ id: name, name, args: {} })).toBe("approve");
++        expect(store().pendingConfirm).toBeNull();
++        expect(store().status).toBe("running");
++      }
++      return { text: "Done", messages, toolCalls: 3, stoppedReason: "end_turn", committed: true };
++    }));
++    await store().send("Edit this project");
++    expect(h.runTurn).toHaveBeenCalledOnce();
++    expect(store().error).toBeNull();
++  });
++
+   it("keeps completed tool results and the error for same-chat retries and after reopening", async () => {
+     h.connection.baseUrl = "https://tab-audio.example/api/video-editor-ai";
+     const call = { id: "import", name: "import_shell_file", args: { path: "bg.mp4" } };
+--- a/apps/web/src/stores/chat-store.ts
++++ b/apps/web/src/stores/chat-store.ts
+@@ -18,7 +18,7 @@
+   throw error;
+ }));
+ import { useAIConnectionStore } from "./ai-connection-store";
+-import { isTabAudioAI } from "../services/tab-audio-ai";
++import { isTabAudioAI, tabAudioAccountError, tabAudioSignInMessage } from "../services/tab-audio-ai";
+ import { assertTabAudioTool, tabAudioTools } from "../services/video-editor-ai.js";
+ import {
+   conversationTitle,
+@@ -214,7 +214,11 @@
+       get().setProjectContext(currentProjectId);
+     }
+
+-    const { provider, model, baseUrl: inputBaseUrl, apiKey } = useAIConnectionStore.getState();
++    const { provider, model, baseUrl: inputBaseUrl, apiKey, managedStatus } = useAIConnectionStore.getState();
++    if (managedStatus && managedStatus !== "ready") {
++      set({ error: managedStatus === "failed" ? tabAudioAccountError : tabAudioSignInMessage });
++      return;
++    }
+     if (!["openai", "anthropic", "compatible"].includes(provider)) { set({ error: "Choose an API format in Settings → AI Editor." }); return; }
+     if (!model.trim()) { set({ error: "Enter a model ID in Settings → AI Editor." }); return; }
+     let baseUrl: string;
+@@ -359,8 +363,8 @@
+     }
+     const definitions = editingToolDefs(provider === "anthropic" ? "anthropic" : "openai");
+     const tools = tabAudioAI ? tabAudioTools(definitions) : definitions;
+-    const autoConfirm = !tabAudioAI && useSettingsStore.getState().agentAutoConfirm;
+-    const dryRun = useSettingsStore.getState().agentDryRun;
++    const autoConfirm = useSettingsStore.getState().agentAutoConfirm;
++    const dryRun = !tabAudioAI && useSettingsStore.getState().agentDryRun;
+
+     let result;
+     try { result = await runExclusive(async () => {
+@@ -398,13 +402,15 @@
+         preserveCompletedEdits: tabAudioAI,
+         signal: controller.signal,
+         dryRun,
+-        confirmGate: autoConfirm
+-          ? () => "approve_for_turn"
+-          : (call) =>
+-              new Promise<ConfirmDecision>((resolve) => {
+-                if (controller.signal.aborted) { resolve("reject"); return; }
+-                set({ status: "awaiting_confirm", pendingConfirm: { call, resolve } });
+-              }),
++        confirmGate: async (call) => {
++          if (tabAudioAI) return "approve";
++          if (!tabAudioAI && autoConfirm) return "approve_for_turn";
++          const decision = await new Promise<ConfirmDecision>((resolve) => {
++            if (controller.signal.aborted) { resolve("reject"); return; }
++            set({ status: "awaiting_confirm", pendingConfirm: { call, resolve } });
++          });
++          return decision;
++        },
+         onEvent,
+         turnLabel: "AI edit",
+       });
+@@ -425,7 +431,7 @@
+         : result.stoppedReason === "max_tool_calls"
+           ? `I stopped after reaching this turn's tool-call limit. ${CONTINUE_NOTICE_PHRASE} if more work is needed.`
+           : result.stoppedReason === "budget"
+-            ? `The model stopped at its response or token limit. ${CONTINUE_NOTICE_PHRASE}, or increase the model's output limit.`
++            ? `The model stopped at its response or token limit. ${CONTINUE_NOTICE_PHRASE}${tabAudioAI ? "." : ", or increase the model's output limit."}`
+             : undefined;
+     const committedCheckpoint = result.committed && host.committed ? aiUndoCheckpoint(useProjectStore.getState()) : null;
+     const recovered = tabAudioAI && !wasAborted && Boolean(failure || stopNotice);
+--- a/apps/web/src/stores/settings-store.ts
++++ b/apps/web/src/stores/settings-store.ts
+@@ -1,6 +1,7 @@
+ import { create } from "zustand";
+ import { subscribeWithSelector, persist } from "zustand/middleware";
+ import { onSessionLock } from "../services/secure-storage";
++import { tabAudioEditor } from "../services/tab-audio-ai";
+
+ interface ServiceConfig {
+   readonly id: string;
+@@ -14,7 +15,7 @@
+  * Registry of supported external services that require API keys.
+  * Add new services here as the app integrates more third-party APIs.
+  */
+-export const SERVICE_REGISTRY: readonly ServiceConfig[] = [
++const externalServices: readonly ServiceConfig[] = [
+   {
+     id: "elevenlabs",
+     label: "ElevenLabs",
+@@ -46,6 +47,7 @@
+     docsUrl: "https://www.freepik.com/api",
+   },
+ ] as const;
++export const SERVICE_REGISTRY = tabAudioEditor ? externalServices.filter(({ id }) => !isLlmProvider(id)) : externalServices;
+
+ export type TtsProvider = "elevenlabs";
+ export type LlmProvider = "openai-compatible" | "anthropic-compatible";
+@@ -256,6 +258,18 @@
+       {
+         name: "openreel-settings",
+         version: 7,
++        onRehydrateStorage: () => (state) => {
++          if (!tabAudioEditor || !state) return;
++          const { defaultLlmProvider, llmBaseUrl, llmModel, configuredServices } = state;
++          if (defaultLlmProvider || llmBaseUrl || llmModel || configuredServices.some(isLlmProvider)) {
++            queueMicrotask(() => useSettingsStore.setState(({ configuredServices }) => ({
++              defaultLlmProvider: null,
++              llmBaseUrl: "",
++              llmModel: "",
++              configuredServices: configuredServices.filter(id => !isLlmProvider(id)),
++            })));
++          }
++        },
+         migrate: (persisted, version) => {
+           const next = (persisted ?? {}) as Record<string, unknown>;
+           if (version < 2) next.mcpAutoAllowTrustedLocal = true;
+--- /dev/null
++++ b/apps/web/src/stores/managed-ai-connection.test.ts
+@@ -0,0 +1,29 @@
++import "../test/install-local-storage-mock";
++import { afterEach, expect, it, vi } from "vitest";
++
++const initialize = vi.hoisted(() => vi.fn());
++vi.mock("../services/tab-audio-account.js", () => ({ initialize }));
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++  vi.resetModules();
++  localStorage.clear();
++});
++
++it("discards a remembered endpoint and restores the signed-in managed gateway automatically", async () => {
++  vi.stubEnv("BASE_URL", "/video/editor/");
++  localStorage.setItem("openreel-ai-connection", JSON.stringify({ provider: "compatible", baseUrl: "https://custom.example/v1", model: "custom" }));
++  initialize.mockResolvedValueOnce({ profile: { name: "Editor" } });
++  const { aiConnectionHydrated, isAIConnectionReady, useAIConnectionStore } = await import("./ai-connection-store");
++
++  expect(await aiConnectionHydrated).toBe(true);
++  expect(initialize).toHaveBeenCalledOnce();
++  expect(localStorage.getItem("openreel-ai-connection")).toBeNull();
++  useAIConnectionStore.getState().configure({ provider: "anthropic", baseUrl: "https://custom.example/v1", model: "custom", apiKey: "fixture" });
++  const connection = useAIConnectionStore.getState();
++  expect(isAIConnectionReady(connection)).toBe(true);
++  expect(connection).toMatchObject({
++    provider: "compatible", baseUrl: location.origin + "/api/video-editor-ai",
++    model: "Tab Audio AI", apiKey: "", remember: false,
++  });
++});
