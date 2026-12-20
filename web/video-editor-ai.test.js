@@ -335,6 +335,21 @@ test("hosted AI compacts completed writes without changing the calls used for ex
   assert.deepEqual(messages.at(-1), pending);
 });
 
+test("hosted AI leaves empty and short completed writes unchanged at the request limit", () => {
+  const user = { role: "user", content: "" };
+  const tools = ["", "雪"].map((content, index) => ({
+    id: `write_${index}`, type: "function", function: {
+      name: "write_shell_file", arguments: JSON.stringify({ path: `slides/${index}.tsx`, content }),
+    },
+  }));
+  const messages = [user, { role: "assistant", content: null, tool_calls: tools },
+    ...tools.map(call => ({ role: "tool", tool_call_id: call.id, content: "[Earlier tool result omitted to fit the AI request.]" }))];
+  const input = { messages, tools: [] };
+  user.content = "x".repeat(editorAIRequestLimit - Buffer.byteLength(JSON.stringify(input)));
+  assert.equal(Buffer.byteLength(JSON.stringify(input)), editorAIRequestLimit);
+  assert.deepEqual(JSON.parse(serializeTabAudioCompletion(input)), input);
+});
+
 test("hosted AI leaves short transcripts unchanged and reports a request that cannot fit", () => {
   const input = { messages: [{ role: "user", content: "List the tracks" }], tools: [] };
   assert.deepEqual(JSON.parse(serializeTabAudioCompletion(input)), input);

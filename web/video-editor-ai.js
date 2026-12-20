@@ -128,7 +128,10 @@ function compactCompletedWrites(messages) {
       try { args = JSON.parse(call.function.arguments); } catch { return call; }
       if (typeof args?.path !== "string" || typeof args.content !== "string") return call;
       const content = `[File content omitted from history: ${byteLength(args.content)} bytes.]`;
-      return { ...call, function: { ...call.function, arguments: JSON.stringify({ path: args.path, content }) } };
+      if (jsonBytes(content) >= jsonBytes(args.content)) return call;
+      const compactArgs = JSON.stringify({ path: args.path, content });
+      if (jsonBytes(compactArgs) >= jsonBytes(call.function.arguments)) return call;
+      return { ...call, function: { ...call.function, arguments: compactArgs } };
     }) };
   });
 }
