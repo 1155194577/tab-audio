@@ -23,6 +23,7 @@ comfy_sha256 = "f0d3e71f5b14e497b7eb999597ecbf5fa03200613437133b26b7c9528ed83cbc
 models = modal.Volume.from_name("tab-audio-comfy-models", create_if_missing=True)
 outputs = modal.Volume.from_name("tab-audio-comfy-outputs", create_if_missing=True)
 output_dir = Path("/job-outputs")
+model_dir = Path("/models")
 retention = 24 * 60 * 60
 cutoff = 100 * 1024 * 1024
 content_types = {"image": ("*.png", "image/png"), "video": ("*.mp4", "video/mp4")}
@@ -130,12 +131,28 @@ gpu_options = dict(image=gpu_image, cpu=1, min_containers=0, max_containers=2, s
 
 @app.function(gpu="L4", memory=16384, timeout=600, **gpu_options)
 def generate_image(graph, job_folder):
+    models.reload()
     return generate("image", graph, job_folder)
 
 
 @app.function(gpu="L40S", memory=32768, timeout=900, **gpu_options)
 def generate_video(graph, job_folder):
+    models.reload()
     return generate("video", graph, job_folder)
+
+
+@app.function(image=api_image.add_local_python_source("catalog"), timeout=3600, max_containers=1,
+              volumes={str(model_dir): models})
+def install_model(model_id):
+    from catalog import download_model
+
+    models.reload()
+    try:
+        download_model(model_id, model_dir)
+    except (OSError, ValueError):
+        return {"status": "failed", "error": "The pinned model download failed. Try again later."}
+    models.commit()
+    return {"status": "completed"}
 
 
 def sign(token, owner, call_id, expires):
@@ -153,16 +170,33 @@ def poll_job(call_id):
         return {"status": "failed", "error": "Generation stopped or the job expired."}
 
 
-@app.function(image=api_image.add_local_python_source("workflow"),
+@app.function(image=api_image.add_local_python_source("workflow", "catalog"),
               secrets=[modal.Secret.from_name("tab-audio-comfyui", required_keys=["COMFY_MODAL_TOKEN"])])
 @modal.asgi_app()
 def api():
+    return create_api(os.environ["COMFY_MODAL_TOKEN"].encode())
+
+
+def create_api(token):
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse, StreamingResponse
-    from workflow import workflow_for_run
+    from catalog import MODELS, catalog
+    from workflow import NODES, workflow_for_run
 
-    web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    token = os.environ["COMFY_MODAL_TOKEN"].encode()
+    web = FastAPI(title="Tab Audio ComfyUI Backend", version="1.1.0", docs_url=None, redoc_url=None)
+    openapi = web.openapi
+
+    def backend_openapi():
+        schema = openapi()
+        schema.setdefault("components", {})["securitySchemes"] = {
+            "ServiceToken": {"type": "http", "scheme": "bearer"},
+            "JobOwner": {"type": "apiKey", "in": "header", "name": "X-Comfy-Owner",
+                         "description": "A 64-character lowercase hex account identifier supplied by the trusted proxy."},
+        }
+        schema["security"] = [{"ServiceToken": [], "JobOwner": []}]
+        return schema
+
+    web.openapi = backend_openapi
 
     def owner_of(request):
         received = request.headers.get("Authorization", "").encode()
@@ -185,16 +219,35 @@ def api():
     async def http_error(request, error):
         return JSONResponse({"error": error.detail}, status_code=error.status_code)
 
-    @web.post("/jobs", status_code=202)
-    async def queue(request: Request):
-        owner = owner_of(request)
+    async def bounded_json(request, limit):
         try:
             body = bytearray()
             async for chunk in request.stream():
-                if len(body) + len(chunk) > 256 * 1024:
-                    raise ValueError("Workflows must be under 256 KiB.")
+                if len(body) + len(chunk) > limit:
+                    raise HTTPException(413, "Request body is too large.")
                 body.extend(chunk)
-            payload = json.loads(body)
+            return json.loads(body)
+        except (ValueError, RecursionError) as error:
+            raise HTTPException(400, "Invalid JSON request.") from error
+
+    def submit(owner, call, expires):
+        return {"job": f"{call.object_id}.{expires}.{sign(token, owner, call.object_id, expires)}"}
+
+    job_response = {202: {"description": "Queued", "content": {"application/json": {"schema": {
+        "type": "object", "required": ["job"], "properties": {"job": {"type": "string"}},
+    }}}}}
+
+    @web.post("/jobs", status_code=202, responses=job_response, openapi_extra={
+        "requestBody": {"required": True, "content": {"application/json": {"schema": {
+            "type": "object", "required": ["kind", "workflow"], "properties": {
+                "kind": {"enum": ["image", "video"]}, "workflow": {"type": "object"},
+            },
+        }}}},
+    })
+    async def queue(request: Request):
+        owner = owner_of(request)
+        payload = await bounded_json(request, 256 * 1024)
+        try:
             kind = payload.get("kind") if isinstance(payload, dict) else None
             if kind not in ("image", "video"):
                 raise ValueError("Choose image or video.")
@@ -205,16 +258,53 @@ def api():
         folder = expires + "-" + uuid.uuid4().hex
         function = generate_image if kind == "image" else generate_video
         call = await function.spawn.aio(graph, folder)
-        return {"job": f"{call.object_id}.{expires}.{sign(token, owner, call.object_id, expires)}"}
+        return submit(owner, call, expires)
+
+    async def installed_models():
+        entries = await models.listdir.aio("/", recursive=True)
+        return sorted(entry.path.strip("/") for entry in entries if entry.path.endswith(".safetensors"))
+
+    @web.get("/models")
+    async def list_models(request: Request):
+        owner_of(request)
+        return {"models": await installed_models()}
+
+    @web.get("/nodes")
+    def list_nodes(request: Request):
+        owner_of(request)
+        return {"nodes": sorted(NODES)}
+
+    @web.get("/catalog")
+    async def list_catalog(request: Request):
+        owner_of(request)
+        return {"entries": catalog(set(await installed_models()))}
+
+    @web.post("/models/install", status_code=202, responses=job_response, openapi_extra={
+        "requestBody": {"required": True, "content": {"application/json": {"schema": {
+            "type": "object", "required": ["id"], "properties": {"id": {"enum": sorted(MODELS)}},
+        }}}},
+    })
+    async def queue_model(request: Request):
+        owner = owner_of(request)
+        body = await bounded_json(request, 2048)
+        model_id = body.get("id") if isinstance(body, dict) else None
+        if not isinstance(model_id, str) or model_id not in MODELS:
+            raise HTTPException(400, "Choose an installable model from the catalog.")
+        expires = str(int(time.time()) + retention)
+        call = await install_model.spawn.aio(model_id)
+        return submit(owner, call, expires)
 
     @web.get("/jobs/{job}")
     def status(job: str, request: Request):
         return {key: value for key, value in result_for(job, request).items() if key != "folder"}
 
-    @web.get("/jobs/{job}/outputs/{index}")
+    @web.get("/jobs/{job}/outputs/{index}", response_class=StreamingResponse, responses={
+        200: {"content": {kind: {"schema": {"type": "string", "format": "binary"}}
+                          for _, kind in content_types.values()}},
+    })
     def output(job: str, index: int, request: Request):
         result = result_for(job, request)
-        if result["status"] != "completed" or not 0 <= index < len(result["outputs"]):
+        if result["status"] != "completed" or not 0 <= index < len(result.get("outputs", [])):
             raise HTTPException(404, "Output not found.")
         return StreamingResponse(outputs.read_file.aio(f"/{result['folder']}/{index}"),
                                  media_type=result["outputs"][index]["type"])

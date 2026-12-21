@@ -40,6 +40,14 @@ The Cloudflare Worker serves the editor. Loading or editing the workflow does no
 
 5. Sign in and run each starter workflow against a disposable project. Check that the expected GPU runs and returns to zero after the job, and that each output appears on the timeline. The backend allows a subset of built-in generation nodes, only local `.safetensors` model files, and up to eight outputs totaling 100 MiB. It does not support custom nodes, remote/API nodes, or loading source images/videos. The GPU functions are capped at two containers per GPU type, with 10-minute image and 15-minute video timeouts. Monitor Modal usage and configure billing controls before enabling generation for public accounts.
 
+## Backend HTTP API
+
+The Modal endpoint publishes OpenAPI 3.1 at `/openapi.json`. All other routes require the operator's Bearer token and a stable 64-character hex `X-Comfy-Owner` from a trusted proxy. Never share the Modal token with end users. Poll the job returned by either `POST /jobs` or `POST /models/install` at `GET /jobs/{job}`; the same owner must be supplied on every request. A model install returns no output files.
+
+`GET /catalog` lists pinned downloads and describes integrations that are not supported by the shared runner. Flux downloads run on a separate CPU function, are checksum-verified before publishing to the shared model Volume, and can use about 17 GB of storage each. Flux inference on the deployed GPU has not been benchmarked. Operators can still import other trusted `.safetensors` files to the model Volume manually. Runtime custom-node installation would execute third-party Python in the shared runner and is not exposed; MiniMax also needs a separate online provider integration.
+
+From `modal/comfyui`, run `python -m pip install -r requirements-test.txt` and `python -m unittest` to test without deploying.
+
 ## Cost estimate (USD)
 
 [Modal's public rates](https://modal.com/pricing) list L4 at $0.000206/s ($0.7416/hr) and L40S at $0.000553/s ($1.9908/hr). Using one physical CPU core (2 vCPU, $0.0000131/s) and the configured memory ($0.00000222/GiB/s):
