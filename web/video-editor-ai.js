@@ -1,3 +1,5 @@
+import { VIDEOAGENT_TOOL_NAMES } from "./video-editor-videoagent.js";
+
 const timelineTools = new Set([
   "get_editor_state", "list_media", "list_tracks", "list_clips", "get_clip", "list_text_clips",
   "add_clip", "remove_clip", "move_clip", "trim_clip", "split_clip", "set_clip_speed",
@@ -7,6 +9,7 @@ const timelineTools = new Set([
   "merge_subtitles", "import_subtitles", "cut_words", "transcribe_clip",
   "run_shell", "write_shell_file", "copy_media_to_shell", "import_shell_file", "inspect_frames",
   "list_custom_effects", "create_custom_effect", "render_custom_effect", "add_3d_model_clip", "add_animated_map_clip",
+  ...VIDEOAGENT_TOOL_NAMES,
 ]);
 
 export function tabAudioTools(tools) {
@@ -64,7 +67,7 @@ const jsonBytes = value => byteLength(JSON.stringify(value));
 const omittedResult = "[Earlier tool result omitted to fit the AI request.]";
 const omittedBytes = jsonBytes(omittedResult);
 const oversizedRequest = "This AI request is too large. Send a shorter request in this chat.";
-const truncationNotice = "\n[Tool result truncated. For list_text_clips or list_subtitles, request a page with offset and a smaller limit.]";
+const truncationNotice = "\n[Tool result truncated. For list_text_clips, list_subtitles or detect_scenes, request a page with offset and a smaller limit.]";
 
 function truncateResult(content, limit) {
   let start = 0;
