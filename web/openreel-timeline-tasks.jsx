@@ -18,7 +18,7 @@ export function TaskPanel({
       </Button>
     </Box>
     {open && <Paper component="section" aria-labelledby={titleId} id={panelId} elevation={8} sx={{
-      position: "absolute", top: 0, right: 0, zIndex: 21, width: "min(380px, 100%)", maxHeight: "100%",
+      position: "absolute", top: 0, right: 0, zIndex: 61, width: "min(380px, 100%)", maxHeight: "100%",
       overflowY: "auto", boxSizing: "border-box", p: 1.5, border: "1px solid var(--border)",
       color: "var(--fg)", backgroundColor: "var(--bg-1)", backgroundImage: "none",
     }}>
@@ -70,7 +70,7 @@ export function TaskPanel({
 
 export function TaskRangeBar({ instruction, left, width, status }) {
   return <Box role="img" aria-label={instruction} data-timeline-task-range={status} sx={{
-    position: "absolute", bottom: 0, height: 5, pointerEvents: "none", zIndex: 3,
+    position: "absolute", bottom: 0, height: 4, pointerEvents: "none", zIndex: 21,
     left, width, minWidth: 2, boxSizing: "border-box", backgroundColor: statusColor[status],
     borderInline: "1px solid var(--bg-1)",
   }} />;
