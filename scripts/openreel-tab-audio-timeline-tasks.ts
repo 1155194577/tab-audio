@@ -111,22 +111,46 @@ export async function runTimelineTasks(id?: string) {
       useTimelineTaskQueue.setState({ batch: { projectId, sequenceId, runningId: taskId } });
       let error: string | null = "The AI turn did not complete.";
       let cancelled = false;
+      let resuming = false;
+      let recoveryTask: TimelineAITask | undefined;
+      const recordResult = (result: string | null) => {
+        if (!sameProject()) return;
+        const tasks = projectTimelineTasks(useProjectStore.getState().project);
+        const current = tasks.find(item => item.id === taskId);
+        if (!current) return;
+        const updated: TimelineAITask = { ...current, status: result === null ? "done" : "failed", error: result ?? undefined };
+        recoveryTask = updated;
+        writeTasks(tasks.map(item => item.id === taskId ? updated : item));
+      };
       try {
         await useChatStore.getState().send(`Timeline task: ${task.instruction}`, [], {
           isCurrent,
           context: () => timelineTaskContext(useProjectStore.getState().getFullProject(), task),
-          complete: (result, stopped = false) => { error = result; cancelled = stopped; },
+          resume: () => {
+            if (!recoveryTask || useTimelineTaskQueue.getState().batch ||
+                !projectTimelineTasks(useProjectStore.getState().project).includes(recoveryTask)) return false;
+            resuming = true;
+            useTimelineTaskQueue.setState({ batch: { projectId, sequenceId, runningId: taskId } });
+            return true;
+          },
+          complete: (result, stopped = false) => {
+            if (!resuming) {
+              error = result;
+              cancelled = stopped;
+              return;
+            }
+            try {
+              if (!stopped) recordResult(result);
+            } finally {
+              useTimelineTaskQueue.setState({ batch: null });
+            }
+          },
         });
       } catch (reason) {
         if (reason instanceof Error) error = reason.message;
       }
       if (cancelled) break;
-      if (sameProject()) {
-        const tasks = projectTimelineTasks(useProjectStore.getState().project);
-        writeTasks(tasks.map(item => item.id !== taskId ? item : {
-          ...item, status: error === null ? "done" : "failed", error: error ?? undefined,
-        }));
-      }
+      recordResult(error);
     }
   } finally {
     useTimelineTaskQueue.setState({ batch: null });

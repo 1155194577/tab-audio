@@ -56,7 +56,7 @@
            <span
 --- a/apps/web/src/stores/chat-store.ts
 +++ b/apps/web/src/stores/chat-store.ts
-@@ -35,6 +35,12 @@
+@@ -35,6 +35,13 @@
 
  type ChatStatus = "idle" | "running" | "awaiting_confirm" | "error";
 
@@ -64,12 +64,21 @@
 +  isCurrent: () => boolean;
 +  context: () => string;
 +  complete: (error: string | null, cancelled?: boolean) => void;
++  resume?: () => boolean;
 +}
 +
  export type ToolCallStatus = "running" | "done" | "error" | "rejected" | "retrying" | "corrected";
 
  export interface ToolCallView {
-@@ -89,7 +95,7 @@
+@@ -56,6 +63,7 @@
+   readonly notice?: string;
+   readonly recoveryContext?: string;
+   readonly recoveryRequest?: string;
++  readonly timelineTaskRecovery?: boolean;
+   readonly editSummary?: {
+     readonly beforeDuration: number;
+     readonly afterDuration: number;
+@@ -89,7 +97,7 @@
    currentConversationId: string | null;
    conversationStartedAt: number | null;
 
@@ -78,7 +87,15 @@
    resolveConfirm: (decision: ConfirmDecision) => void;
    stop: () => void;
    undoLastTurn: () => Promise<void>;
-@@ -191,20 +197,23 @@
+@@ -111,6 +119,7 @@
+ // Monotonic turn id: a completion whose seq is stale (reset/superseded) must not
+ // write back into the store.
+ let activeSeq = 0;
++let taskRecovery: { answerId: string; scope: ChatTaskScope } | undefined;
+
+ function undoStackSize(): number | null {
+   try {
+@@ -191,20 +200,23 @@
    currentConversationId: null,
    conversationStartedAt: null,
 
@@ -107,7 +124,7 @@
      }
 
      const projectState = useProjectStore.getState();
-@@ -216,18 +225,17 @@
+@@ -216,21 +228,32 @@
 
      const { provider, model, baseUrl: inputBaseUrl, apiKey, managedStatus } = useAIConnectionStore.getState();
      if (managedStatus && managedStatus !== "ready") {
@@ -134,7 +151,28 @@
      }
 
      const active = get();
-@@ -331,7 +339,7 @@
++    const tabAudioAI = isTabAudioAI(baseUrl);
++    const previousAnswer = active.messages.at(-1);
++    const continuing = !scope && tabAudioAI && trimmed === CONTINUE_PROMPT && previousAnswer?.recoveryContext;
++    if (!scope && trimmed === CONTINUE_PROMPT && previousAnswer?.timelineTaskRecovery) {
++      if (!continuing || taskRecovery?.answerId !== previousAnswer.id ||
++          !taskRecovery.scope.isCurrent() || !taskRecovery.scope.resume?.()) {
++        set({ error: "This timeline task can no longer continue here. Run it from Timeline tasks instead." });
++        return;
++      }
++      scope = taskRecovery.scope;
++    }
++    taskRecovery = undefined;
+     const conversationId = active.currentConversationId ?? genId();
+     const conversationStartedAt = active.conversationStartedAt ?? Date.now();
+     const createdAt = Date.now();
+@@ -325,13 +348,10 @@
+       }
+     };
+
+-    const tabAudioAI = isTabAudioAI(baseUrl);
+-    const previousAnswer = active.messages.at(-1);
+-    const continuing = tabAudioAI && trimmed === CONTINUE_PROMPT && previousAnswer?.recoveryContext;
      const recoveryRequest = recoveryExcerpt(continuing ? previousAnswer?.recoveryRequest ?? active.messages.at(-2)?.text ?? trimmed : trimmed, 4000);
      const host = new EditingSession(controller.signal);
      const failBeforeResult = (error: unknown) => {
@@ -143,7 +181,7 @@
        const cancelled = controller.signal.aborted;
        const detail = error instanceof Error ? error.message : "The AI turn failed.";
        const recoveryContext = `Turn failed: ${detail} No edits from this turn were applied.`;
-@@ -348,6 +356,7 @@
+@@ -348,6 +368,7 @@
          } : { conversation: [] }),
        }));
        saveConversationSnapshot(get());
@@ -151,7 +189,7 @@
      };
      let llm;
      try { llm = makeDirectBYOKClient({
-@@ -358,7 +367,11 @@
+@@ -358,7 +379,11 @@
        signal: controller.signal,
      }); } catch (error) {
        if (tabAudioAI) failBeforeResult(error);
@@ -164,7 +202,7 @@
        return;
      }
      const definitions = editingToolDefs(provider === "anthropic" ? "anthropic" : "openai");
-@@ -375,13 +388,15 @@
+@@ -375,13 +400,15 @@
        });
        controller.signal.throwIfAborted();
        const latest = useProjectStore.getState();
@@ -176,12 +214,12 @@
        }
        const conversation = get().conversation;
 -      const request = continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
-+      const request = scope ? `${content}\n\n${scope.context()}` :
-+        continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
++      const prompt = continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
++      const request = scope ? `${prompt}\n\n${scope.context()}` : prompt;
        return runTurn({
          host,
          llm,
-@@ -422,7 +437,7 @@
+@@ -422,7 +449,7 @@
      }
 
      // A reset() (or a newer turn) during the run supersedes this completion.
@@ -190,7 +228,23 @@
      const wasAborted = controller.signal.aborted;
      const failure = result.stoppedReason === "error" ? get().error ?? "The AI turn failed." : null;
      const stopNotice =
-@@ -485,6 +500,8 @@
+@@ -435,6 +462,7 @@
+             : undefined;
+     const committedCheckpoint = result.committed && host.committed ? aiUndoCheckpoint(useProjectStore.getState()) : null;
+     const recovered = tabAudioAI && !wasAborted && Boolean(failure || stopNotice);
++    if (recovered && scope) taskRecovery = { answerId: assistantId, scope };
+     const progress = result.committed && host.committed ? "Completed edits from this turn were saved." : "No edits from this turn were applied.";
+     const recovery = recovered ? `${failure ? `Turn failed: ${failure}` : stopNotice} ${progress} Inspect the timeline and media library before continuing.` : undefined;
+     const turnMessages = result.messages.map((message, index) =>
+@@ -456,6 +484,7 @@
+           notice: stopNotice ?? (recovered && failure ? `${failure} ${CONTINUE_NOTICE_PHRASE} when you're ready to retry.` : emptyNotice),
+           ...(recovery ? { recoveryRequest, recoveryContext: recoveryExcerpt([recovery, ...message.toolCalls.slice(-9).flatMap(call => call.result
+             ? [`${call.name}: ${call.result.summary.slice(0, 300)}`] : []), ...(continuing ? [continuing] : [])].join("\n"), 3000) } : {}),
++          ...(recovered && scope ? { timelineTaskRecovery: true } : {}),
+           ...(result.committed && host.committed && Number.isFinite(beforeDuration) && Number.isFinite(useProjectStore.getState().project.timeline?.duration)
+             ? { editSummary: { beforeDuration, afterDuration: useProjectStore.getState().project.timeline.duration,
+                 ...(committedCheckpoint?.actionId && currentProjectId ? { checkpoint: { projectId: currentProjectId, actionId: committedCheckpoint.actionId, undoSize: committedCheckpoint.size } } : {}) } } : {}),
+@@ -485,6 +514,8 @@
            : state.error,
      }));
      saveConversationSnapshot(get());
@@ -199,6 +253,46 @@
    },
 
    resolveConfirm: (decision: ConfirmDecision) => {
+--- a/apps/web/src/stores/chat-store.test.ts
++++ b/apps/web/src/stores/chat-store.test.ts
+@@ -81,7 +81,7 @@
+   }) }),
+ }));
+
+-import { useChatStore, withoutFrameImages } from "./chat-store";
++import { CONTINUE_PROMPT, useChatStore, withoutFrameImages } from "./chat-store";
+ import { useChatHistoryStore } from "./chat-history-store";
+ import { buildOpenAIBody } from "@openreel/agent/llm";
+ import { serializeTabAudioCompletion } from "../services/video-editor-ai.js";
+@@ -127,6 +127,28 @@
+     h.selectToolsForPrompt.mockReturnValue([]);
+   });
+
++  it("resumes a limited timeline task with the original range, progress and completion callback", async () => {
++    h.connection.baseUrl = "https://tab-audio.example/api/video-editor-ai";
++    h.runTurn.mockImplementationOnce(impl(async ({ messages }) =>
++      ({ text: "", messages, toolCalls: 0, stoppedReason: "max_steps", committed: true })));
++    h.runTurn.mockImplementationOnce(impl(async ({ messages }) => {
++      expect(messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("start=2, end=4") });
++      expect(messages.at(-1)).toMatchObject({ content: expect.stringContaining("Previous request: Timeline task: Add a title") });
++      expect(messages.at(-1)).toMatchObject({ content: expect.stringContaining("Progress and interruption:") });
++      return { text: "Done", messages, toolCalls: 0, stoppedReason: "end_turn", committed: true };
++    }));
++    const complete = vi.fn();
++    const resume = vi.fn(() => true);
++    await store().send("Timeline task: Add a title", [], {
++      context: () => "start=2, end=4", isCurrent: () => true, complete, resume,
++    });
++    expect(complete).toHaveBeenLastCalledWith(expect.stringContaining("step limit"), false);
++    await store().send(CONTINUE_PROMPT);
++    expect(resume).toHaveBeenCalledOnce();
++    expect(h.runTurn).toHaveBeenCalledTimes(2);
++    expect(complete).toHaveBeenLastCalledWith(null, false);
++  });
++
+   it("automatically approves every managed tool call, including shell commands", async () => {
+     h.connection.baseUrl = "https://tab-audio.example/api/video-editor-ai";
+     h.settings.agentAutoConfirm = false;
 --- a/apps/web/src/stores/project-store.ts
 +++ b/apps/web/src/stores/project-store.ts
 @@ -3047,7 +3047,7 @@

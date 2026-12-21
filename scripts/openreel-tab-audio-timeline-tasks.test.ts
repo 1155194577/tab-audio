@@ -124,4 +124,22 @@ describe("timeline tasks", () => {
     expect(tasks().map(task => task.status)).toEqual(["pending", "pending"]);
     expect(useTimelineTaskQueue.getState().batch).toBeNull();
   });
+
+  it("records a recovered task's new result and disallows resuming an edited task", async () => {
+    saveTimelineTask(range, "Add a title");
+    const task = tasks()[0];
+    const send = vi.spyOn(useChatStore.getState(), "send").mockImplementation(async (_text, _images, scope) => {
+      scope?.complete("Step limit");
+    });
+    await runTimelineTasks(task.id);
+    const scope = send.mock.calls[0][2];
+    expect(tasks()[0].status).toBe("failed");
+    expect(scope?.resume?.()).toBe(true);
+    expect(useTimelineTaskQueue.getState().batch?.runningId).toBe(task.id);
+    scope?.complete(null);
+    expect(tasks()[0].status).toBe("done");
+    expect(useTimelineTaskQueue.getState().batch).toBeNull();
+    expect(saveTimelineTask(range, "Different instruction", task.id)).toBe(true);
+    expect(scope?.resume?.()).toBe(false);
+  });
 });
