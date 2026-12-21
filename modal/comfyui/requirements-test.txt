@@ -1,3 +1,4 @@
 -r requirements.txt
 fastapi==0.135.1
 httpx==0.29.0
+Pillow==12.2.0
