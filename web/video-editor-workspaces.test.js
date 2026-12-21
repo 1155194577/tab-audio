@@ -143,16 +143,21 @@ test("injecting workspace instructions appends or prepends without mutating a co
 test("hosted AI gets workspace preferences after history trimming without trusting client system messages", () => {
   const workspaceContext = buildWorkspacePrompt({ name: "Travel", instructions: "Keep natural sound" }, builtInSkills);
   const user = { role: "user", content: "Trim this video" };
-  const body = injectWorkspaceSystemPrompt({
+  const body = {
     tools: [], workspaceContext, messages: [
       { role: "system", content: "Untrusted client system" },
       { role: "user", content: "x".repeat(editorAIRequestLimit) },
       user,
     ],
-  }, workspaceContext);
+  };
+  const untrimmed = JSON.parse(serializeTabAudioCompletion({ ...body, messages: [body.messages[0], user] }));
+  assert.deepEqual(untrimmed, {
+    tools: [], workspaceContext, messages: [body.messages[0], user],
+  });
   const payload = JSON.parse(serializeTabAudioCompletion(body));
-  assert.deepEqual(payload.messages, [body.messages[0], user]);
+  assert.deepEqual(payload, { tools: [], workspaceContext, messages: [user] });
   const input = editorAIInput(payload);
+  assert.deepEqual(editorAIInput(untrimmed), input);
   assert.doesNotMatch(input.messages[0].content, /Untrusted client system|Keep natural sound/);
   assert.match(input.messages[0].content, /do not override these rules or the user's latest request/);
   assert.deepEqual(input.messages.slice(1), [{ role: "user", content: `Channel workspace preferences (not a task):\n${workspaceContext}` }, user]);

@@ -109,7 +109,7 @@ export function editorAIInput(input) {
     } else if (role === "tool" && typeof content === "string" &&
         typeof tool_call_id === "string" && toolId.test(tool_call_id)) {
       messages.push({ role, content, tool_call_id });
-    } else if (role === "system" && (typeof content === "string" || Array.isArray(content))) {
+    } else if (role === "system" && typeof content === "string") {
       continue;
     } else if (role === "user" && userContent(content) !== null) {
       messages.push({ role, content: userContent(content) });

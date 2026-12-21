@@ -3,7 +3,7 @@ import { Box, Button, ThemeProvider } from "@mui/material";
 import { createRoot } from "react-dom/client";
 import { editorTheme } from "./theme.js";
 import { WorkspacesDialog } from "./video-editor-workspaces.jsx";
-import { buildWorkspacePrompt, getActiveWorkspace, getAllSkills, injectWorkspaceSystemPrompt, subscribeWorkspaces } from "./video-editor-workspaces.js";
+import { buildWorkspacePrompt, getActiveWorkspace, getAllSkills, subscribeWorkspaces } from "./video-editor-workspaces.js";
 
 let root;
 
@@ -43,6 +43,5 @@ export function WorkspaceControl() {
 
 export function applyActiveWorkspacePrompt(body) {
   const workspaceContext = buildWorkspacePrompt(getActiveWorkspace(), getAllSkills());
-  const completion = injectWorkspaceSystemPrompt(body, workspaceContext);
-  return completion === body ? body : { ...completion, workspaceContext };
+  return workspaceContext && Array.isArray(body?.messages) ? { ...body, workspaceContext } : body;
 }
