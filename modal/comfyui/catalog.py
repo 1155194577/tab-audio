@@ -60,7 +60,9 @@ def download_model(model_id, root):
     target = Path(root) / "checkpoints" / filename
     target.parent.mkdir(exist_ok=True)
     if target.is_file() and target.stat().st_size == expected_size:
-        return
+        with target.open("rb") as installed:
+            if hashlib.file_digest(installed, "sha256").hexdigest() == expected_digest:
+                return
     url = f"https://huggingface.co/Comfy-Org/{repo}/resolve/{revision}/{filename}"
     opener = build_opener(ProxyHandler({}), DownloadRedirect())
     size = 0
