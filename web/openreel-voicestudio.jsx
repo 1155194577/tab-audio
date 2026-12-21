@@ -16,6 +16,7 @@ export function VoiceStudioConnection({
   const [error, setError] = useState("");
   const fileInput = useRef(null);
   const disabled = busy || cloning;
+  const cloneDisabled = disabled || config.mode === "managed";
   const status = checkingHealth ? t("Checking VoiceStudio…") : health?.ok
     ? [t("VoiceStudio connected"), [health.engine, health.version].filter(Boolean).join(" ")].filter(Boolean).join(" · ")
     : health?.starting ? t("VoiceStudio starting") : t("VoiceStudio offline");
@@ -28,7 +29,7 @@ export function VoiceStudioConnection({
 
   const clone = async (event) => {
     event.preventDefault();
-    if (!file || !name.trim() || cloning || !health?.ok || checkingHealth) return;
+    if (!file || !name.trim() || cloneDisabled || !health?.ok || checkingHealth) return;
     setCloning(true);
     setError("");
     try {
@@ -77,12 +78,15 @@ export function VoiceStudioConnection({
           <AccordionSummary expandIcon={<span aria-hidden>⌄</span>} sx={{ minHeight: 32 }}>{t("Clone Voice")}</AccordionSummary>
           <AccordionDetails>
             <Stack component="form" spacing={1} onSubmit={clone}>
-              <TextField size="small" label={t("Voice name")} value={name} disabled={disabled} onChange={event => setName(event.target.value)} />
+              {config.mode === "managed" && (
+                <Typography variant="caption">{t("Voice cloning requires Local VoiceStudio.")}</Typography>
+              )}
+              <TextField size="small" label={t("Voice name")} value={name} disabled={cloneDisabled} onChange={event => setName(event.target.value)} />
               <Typography variant="caption" component="label">
                 {t("Reference audio")}
-                <input ref={fileInput} type="file" accept="audio/*" disabled={disabled} onChange={event => setFile(event.target.files?.[0] ?? null)} style={{ width: "100%" }} />
+                <input ref={fileInput} type="file" accept="audio/*" disabled={cloneDisabled} onChange={event => setFile(event.target.files?.[0] ?? null)} style={{ width: "100%" }} />
               </Typography>
-              <Button size="small" type="submit" variant="outlined" disabled={disabled || checkingHealth || !health?.ok || !name.trim() || !file}>
+              <Button size="small" type="submit" variant="outlined" disabled={cloneDisabled || checkingHealth || !health?.ok || !name.trim() || !file}>
                 {cloning ? t("Cloning…") : t("Clone")}
               </Button>
             </Stack>

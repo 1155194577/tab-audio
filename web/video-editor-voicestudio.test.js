@@ -177,6 +177,22 @@ test("Worker reports configuration without secrets, and blocks unauthorized or i
   assert.equal(upstream.mock.callCount(), 0);
 });
 
+test("Worker rejects managed cloning and dubbing without contacting VoiceStudio", async t => {
+  const upstream = t.mock.method(globalThis, "fetch", async () => audio());
+  const upload = new FormData();
+  upload.append("name", "Narrator");
+  upload.append("files", new File(["reference"], "reference.wav"));
+  for (const [path, options] of [
+    ["/v1/voices/add", { method: "POST", body: upload }],
+    ["/v1/dubbing", { method: "POST", body: upload }],
+    ["/v1/dubbing/job.1"],
+    ["/v1/dubbing/job.1/audio/en-US"],
+  ]) {
+    assert.equal((await worker.fetch(editorRequest(path, options), env)).status, 404, path);
+  }
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
 test("Worker proxies allowed routes with scoped headers, binary bodies, and bounded JSON", async t => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -192,7 +208,7 @@ test("Worker proxies allowed routes with scoped headers, binary bodies, and boun
     }
     if (options.method === "POST") {
       const upload = await new Response(options.body, { headers: options.headers }).formData();
-      assert.equal(await upload.get(path.endsWith("/voices/add") ? "files" : "file").text(), "reference");
+      assert.equal(await upload.get("file").text(), "reference");
     }
     return Response.json({ success: true });
   });
@@ -206,16 +222,12 @@ test("Worker proxies allowed routes with scoped headers, binary bodies, and boun
   assert.equal(speech.headers.get("cache-control"), "no-store");
   assert.equal(speech.headers.get("x-content-type-options"), "nosniff");
   assert.deepEqual([...new Uint8Array(await speech.arrayBuffer())], [1, 2, 3]);
-  const paths = ["/v1/voices", "/v2/voices?search=narrator", "/v1/voices/narrator_1", "/v1/models",
-    "/v1/dubbing/job.1", "/v1/dubbing/job.1/audio/en-US"];
+  const paths = ["/v1/voices", "/v2/voices?search=narrator", "/v1/voices/narrator_1", "/v1/models"];
   for (const path of paths) assert.equal((await request(path)).status, 200);
-  const uploads = ["/v1/voices/add", "/v1/speech-to-text", "/v1/dubbing"];
-  for (const path of uploads) {
-    const upload = new FormData();
-    upload.append(path.endsWith("/voices/add") ? "files" : "file", new File(["reference"], "reference.wav"));
-    assert.equal((await request(path, { method: "POST", body: upload })).status, 200);
-  }
-  assert.deepEqual(calls, [speechPath, ...paths, ...uploads].map(path => "/studio/elevenlabs" + path));
+  const upload = new FormData();
+  upload.append("file", new File(["reference"], "reference.wav"));
+  assert.equal((await request("/v1/speech-to-text", { method: "POST", body: upload })).status, 200);
+  assert.deepEqual(calls, [speechPath, ...paths, "/v1/speech-to-text"].map(path => "/studio/elevenlabs" + path));
 });
 
 test("Worker passes through startup and compatible errors, but rejects unsafe upstream responses", async t => {

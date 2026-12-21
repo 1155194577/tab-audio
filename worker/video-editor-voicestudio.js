@@ -5,8 +5,6 @@ const maxJsonBytes = 64 * 1024;
 const id = "([\\w.-]{1,120})";
 const voiceRoute = new RegExp(`^/v1/voices/${id}$`);
 const speechRoute = new RegExp(`^/v1/text-to-speech/${id}(?:/(?:stream|with-timestamps))?$`);
-const dubbingRoute = new RegExp(`^/v1/dubbing/${id}(?:/audio/${id})?$`);
-const uploads = new Set(["/v1/voices/add", "/v1/speech-to-text", "/v1/dubbing"]);
 const mediaTypes = new Set([
   "application/json", "audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg",
   "audio/pcm", "audio/basic", "video/mp4", "application/x-ndjson", "application/octet-stream",
@@ -36,15 +34,16 @@ export async function handleEditorVoiceStudio(request, env, url, readBody) {
   }
 
   const health = path === "/health";
+  const { method } = request;
   const voices = path === "/v1/voices" || path === "/v2/voices" || voiceRoute.test(path);
   const speech = speechRoute.test(path);
-  const multipart = uploads.has(path);
-  const get = health || voices || path === "/v1/models" || dubbingRoute.test(path);
-  if ((!get && !speech && !multipart) || path.split("/").some(part => part === "." || part === "..")) {
+  const multipart = path === "/v1/speech-to-text";
+  const get = health || voices || path === "/v1/models";
+  if ((!get && !speech && !multipart) || (method === "POST" && path === "/v1/voices/add") ||
+      path.split("/").some(part => part === "." || part === "..")) {
     return fail("Not found.", 404);
   }
   const post = speech || multipart;
-  const { method } = request;
   if (!(method === "GET" && get || method === "POST" && post)) {
     return fail("Method not allowed.", 405, { Allow: get && post ? "GET, POST" : get ? "GET" : "POST" });
   }
