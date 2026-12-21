@@ -286,34 +286,45 @@ export async function viewContactSheetForMedia(mediaId, blob, { columns = 3, row
 
 const db = amplitude => amplitude > 0 ? 20 * Math.log10(amplitude) : null;
 
-export function analyzeAudioSamples(channelData, sampleRate, { minBeatInterval = 0.25, sensitivity = 1.4 } = {}) {
+export function analyzeAudioSamples(channelData, sampleRate, options) {
+  return analyzeAudioRange(channelData, sampleRate, options, 0);
+}
+
+function analyzeAudioRange(channelData, sampleRate, { minBeatInterval = 0.25, sensitivity = 1.4 } = {}, firstSample) {
   range(sampleRate, 1, maxTime, "Sample rate");
   range(minBeatInterval, 0.1, 5, "Minimum beat interval");
   range(sensitivity, 1, 10, "Sensitivity");
   const channels = Array.isArray(channelData[0]) || ArrayBuffer.isView(channelData[0]) ? channelData : [channelData];
-  const length = channels[0].length;
+  const length = channels[0].length - firstSample;
   const duration = length / sampleRate;
   const hop = Math.max(1, Math.round(sampleRate * 0.01));
   const beats = [];
   const silentRanges = [];
   let total = 0, peak = 0, baseline = 0, previous = 0, silenceStart = null;
-  for (let start = 0; start < length; start += hop) {
-    const end = Math.min(start + hop, length);
+  let lastBeat = -Infinity;
+  const lookback = Math.ceil(Math.max(1, minBeatInterval) * sampleRate / hop) * hop;
+  for (let start = firstSample ? -Math.min(firstSample, lookback) : 0; start < length;) {
+    const end = Math.min(start + hop, start < 0 ? 0 : length);
     let sum = 0;
     for (const channel of channels) {
       for (let i = start; i < end; i++) {
-        const sample = channel[i];
+        const sample = channel[firstSample + i];
         sum += sample * sample;
-        peak = Math.max(peak, Math.abs(sample));
+        if (start >= 0) peak = Math.max(peak, Math.abs(sample));
       }
     }
-    total += sum;
     const time = start / sampleRate;
     const energy = Math.sqrt(sum / ((end - start) * channels.length));
     const gate = Math.max(0.012, baseline * sensitivity);
-    if (energy > gate && previous <= gate && time - (beats.at(-1) ?? -Infinity) + 1e-9 >= minBeatInterval) beats.push(time);
+    if (energy > gate && previous <= gate && time - lastBeat + 1e-9 >= minBeatInterval) {
+      lastBeat = time;
+      if (start >= 0) beats.push(time);
+    }
     baseline += 0.05 * (energy - baseline);
     previous = energy;
+    start = end;
+    if (time < 0) continue;
+    total += sum;
     if (energy <= 0.001) silenceStart ??= time;
     else if (silenceStart !== null) {
       if (time - silenceStart + 1e-9 >= 0.1) silentRanges.push({ start: silenceStart, end: time });
@@ -351,7 +362,7 @@ export async function analyzeAudioForMedia(mediaId, blob, { signal, sourceRange,
   const { start, end } = mediaBounds((channels[0]?.length ?? 0) / sampleRate, sourceRange);
   const first = Math.ceil(start * sampleRate);
   const last = Math.ceil(end * sampleRate);
-  const result = analyzeAudioSamples(channels.map(channel => channel.subarray(first, last)), sampleRate, options);
+  const result = analyzeAudioRange(channels.map(channel => channel.subarray(0, last)), sampleRate, options, first);
   const toSource = time => Math.min(end, first / sampleRate + time);
   return { mediaId, ...result, duration: end - start, beats: result.beats.map(toSource),
     silentRanges: result.silentRanges.map(range => ({ start: toSource(range.start), end: toSource(range.end) })) };

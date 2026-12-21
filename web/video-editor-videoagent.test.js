@@ -256,3 +256,18 @@ test("subclip audio measures only selected samples and reports beats in source t
   sourceRange = { start: 6, end: 7 };
   await assert.rejects(analyze(), /no playable source range/);
 });
+
+test("a subclip starting mid-beat does not hide the next real onset", async () => {
+  const samples = new Float32Array(2000);
+  samples.fill(1, 850, 1000);
+  samples.fill(0.5, 1000, 1050);
+  for (const index of [1150, 1450, 1750]) samples.fill(0.5, index, index + 10);
+  const host = {
+    getMediaBlob: async () => ({ blob: new Blob(["audio"]), type: "audio", sourceRange: { start: 1, end: 2 } }),
+    decode: async () => ({ sampleRate: 1000, numberOfChannels: 1, getChannelData: () => samples }),
+  };
+  const result = await executeVideoAgentTool("analyze_audio_beats", { mediaId: "subclip" }, host);
+  assert.deepEqual(result.beats, [1.15, 1.45, 1.75]);
+  assert.equal(result.bpm, 200);
+  assert.equal(result.peakDb, 20 * Math.log10(0.5));
+});
