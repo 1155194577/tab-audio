@@ -71,10 +71,11 @@ def looks_like_model(filename, data):
 def download_user_model(url, folder, root):
     filename = model_source(url, folder)
     root = Path(root)
-    target = root / folder / filename
+    relative = Path(folder) / "account" / folder / filename
+    target = root / relative
     if target.exists():
         raise ValueError("A model with that name is already installed in this folder.")
-    used = sum(p.stat().st_size for p in root.glob("*/*") if p.suffix in MODEL_SUFFIXES and p.is_file())
+    used = sum(p.stat().st_size for p in root.rglob("*") if p.suffix in MODEL_SUFFIXES and p.is_file())
     limit = min(MAX_MODEL, TENANT_LIMIT - used)
     target.parent.mkdir(parents=True, exist_ok=True)
     opener = build_opener(ProxyHandler({}), DownloadRedirect())
@@ -97,7 +98,7 @@ def download_user_model(url, folder, root):
             if length is not None and size != int(length):
                 raise ValueError("The download ended before the declared size.")
         os.replace(partial, target)
-    return f"{folder}/{filename}"
+    return relative.as_posix()
 
 
 def catalog(installed, installed_packs=()):

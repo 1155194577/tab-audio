@@ -27,11 +27,27 @@ class CatalogTests(unittest.TestCase):
                 return stream
 
             opener.return_value.open.side_effect = lambda *args, **kwargs: response()
-            self.assertEqual(download_user_model(url, "clip", root), "clip/model.gguf")
-            self.assertEqual((Path(root) / "clip" / "model.gguf").read_bytes(), model)
+            self.assertEqual(download_user_model(url, "clip", root), "clip/account/clip/model.gguf")
+            self.assertEqual((Path(root) / "clip" / "account" / "clip" / "model.gguf").read_bytes(), model)
             with self.assertRaisesRegex(ValueError, "account limit"):
                 download_user_model(url, "vae", root)
-            self.assertFalse((Path(root) / "vae" / "model.gguf").exists())
+            self.assertFalse((Path(root) / "vae" / "account" / "vae" / "model.gguf").exists())
+
+    def test_account_download_has_a_distinct_workflow_name_from_shared_weights(self):
+        model = b"\x02" + bytes(7) + b"{}"
+        url = "https://huggingface.co/owner/repo/resolve/main/weights.safetensors"
+        with tempfile.TemporaryDirectory() as root, patch("catalog.build_opener") as opener:
+            shared = Path(root) / "checkpoints" / "weights.safetensors"
+            shared.parent.mkdir()
+            shared.write_bytes(b"shared")
+            account = Path(root) / "tenants" / "owner"
+            stream = io.BytesIO(model)
+            stream.headers = {}
+            opener.return_value.open.return_value = stream
+            relative = download_user_model(url, "checkpoints", account)
+            self.assertEqual(relative, "checkpoints/account/checkpoints/weights.safetensors")
+            self.assertEqual((account / relative).read_bytes(), model)
+            self.assertEqual(shared.read_bytes(), b"shared")
 
     def test_model_download_is_verified_before_publishing(self):
         good = b"known-model"

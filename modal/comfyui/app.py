@@ -81,6 +81,7 @@ def generate_media(kind, graph, job_folder, owner=None):
         if owner:
             paths = {folder: folder for folder in MODEL_FOLDERS if folder != "clip"}
             paths["base_path"] = f"{comfy_dir}/models/tenants/{owner}"
+            paths["is_default"] = True
             paths["text_encoders"] = "text_encoders\nclip"
             config = work / "model-paths.yaml"
             config.write_text(json.dumps({"account": paths}))
