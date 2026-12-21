@@ -95,7 +95,38 @@
 
  function undoStackSize(): number | null {
    try {
-@@ -191,20 +200,23 @@
+@@ -165,16 +174,20 @@
+     return;
+   }
+   const now = Date.now();
+-  useChatHistoryStore.getState().saveConversation({
+-    id: state.currentConversationId,
+-    projectId: state.projectId,
+-    title: conversationTitle(state.messages),
+-    createdAt: state.conversationStartedAt ?? now,
+-    updatedAt: now,
+-    messages: state.messages.map(({ images, ...message }) => images?.length ? { ...message, text: message.text || "[Image]" } : message),
+-    usage: state.usage,
+-    error: state.error ?? undefined,
+-  });
++  try {
++    useChatHistoryStore.getState().saveConversation({
++      id: state.currentConversationId,
++      projectId: state.projectId,
++      title: conversationTitle(state.messages),
++      createdAt: state.conversationStartedAt ?? now,
++      updatedAt: now,
++      messages: state.messages.map(({ images, ...message }) => images?.length ? { ...message, text: message.text || "[Image]" } : message),
++      usage: state.usage,
++      error: state.error ?? undefined,
++    });
++  } catch {
++    console.warn("[Chat] Could not save the conversation to local storage.");
++  }
+ }
+
+ export const useChatStore = create<ChatState>((set, get) => ({
+@@ -191,20 +204,23 @@
    currentConversationId: null,
    conversationStartedAt: null,
 
@@ -124,7 +155,7 @@
      }
 
      const projectState = useProjectStore.getState();
-@@ -216,21 +228,32 @@
+@@ -216,21 +232,32 @@
 
      const { provider, model, baseUrl: inputBaseUrl, apiKey, managedStatus } = useAIConnectionStore.getState();
      if (managedStatus && managedStatus !== "ready") {
@@ -166,7 +197,7 @@
      const conversationId = active.currentConversationId ?? genId();
      const conversationStartedAt = active.conversationStartedAt ?? Date.now();
      const createdAt = Date.now();
-@@ -325,13 +348,10 @@
+@@ -325,13 +352,10 @@
        }
      };
 
@@ -181,7 +212,7 @@
        const cancelled = controller.signal.aborted;
        const detail = error instanceof Error ? error.message : "The AI turn failed.";
        const recoveryContext = `Turn failed: ${detail} No edits from this turn were applied.`;
-@@ -348,6 +368,7 @@
+@@ -348,6 +372,7 @@
          } : { conversation: [] }),
        }));
        saveConversationSnapshot(get());
@@ -189,7 +220,7 @@
      };
      let llm;
      try { llm = makeDirectBYOKClient({
-@@ -358,7 +379,11 @@
+@@ -358,7 +383,11 @@
        signal: controller.signal,
      }); } catch (error) {
        if (tabAudioAI) failBeforeResult(error);
@@ -202,7 +233,7 @@
        return;
      }
      const definitions = editingToolDefs(provider === "anthropic" ? "anthropic" : "openai");
-@@ -375,13 +400,15 @@
+@@ -375,13 +404,15 @@
        });
        controller.signal.throwIfAborted();
        const latest = useProjectStore.getState();
@@ -219,7 +250,7 @@
        return runTurn({
          host,
          llm,
-@@ -422,7 +449,7 @@
+@@ -422,7 +453,7 @@
      }
 
      // A reset() (or a newer turn) during the run supersedes this completion.
@@ -228,7 +259,7 @@
      const wasAborted = controller.signal.aborted;
      const failure = result.stoppedReason === "error" ? get().error ?? "The AI turn failed." : null;
      const stopNotice =
-@@ -435,6 +462,7 @@
+@@ -435,6 +466,7 @@
              : undefined;
      const committedCheckpoint = result.committed && host.committed ? aiUndoCheckpoint(useProjectStore.getState()) : null;
      const recovered = tabAudioAI && !wasAborted && Boolean(failure || stopNotice);
@@ -236,7 +267,7 @@
      const progress = result.committed && host.committed ? "Completed edits from this turn were saved." : "No edits from this turn were applied.";
      const recovery = recovered ? `${failure ? `Turn failed: ${failure}` : stopNotice} ${progress} Inspect the timeline and media library before continuing.` : undefined;
      const turnMessages = result.messages.map((message, index) =>
-@@ -456,6 +484,7 @@
+@@ -456,6 +488,7 @@
            notice: stopNotice ?? (recovered && failure ? `${failure} ${CONTINUE_NOTICE_PHRASE} when you're ready to retry.` : emptyNotice),
            ...(recovery ? { recoveryRequest, recoveryContext: recoveryExcerpt([recovery, ...message.toolCalls.slice(-9).flatMap(call => call.result
              ? [`${call.name}: ${call.result.summary.slice(0, 300)}`] : []), ...(continuing ? [continuing] : [])].join("\n"), 3000) } : {}),
@@ -244,7 +275,7 @@
            ...(result.committed && host.committed && Number.isFinite(beforeDuration) && Number.isFinite(useProjectStore.getState().project.timeline?.duration)
              ? { editSummary: { beforeDuration, afterDuration: useProjectStore.getState().project.timeline.duration,
                  ...(committedCheckpoint?.actionId && currentProjectId ? { checkpoint: { projectId: currentProjectId, actionId: committedCheckpoint.actionId, undoSize: committedCheckpoint.size } } : {}) } } : {}),
-@@ -485,6 +514,8 @@
+@@ -485,6 +518,8 @@
            : state.error,
      }));
      saveConversationSnapshot(get());
