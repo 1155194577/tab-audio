@@ -8,14 +8,14 @@ import { formatFrameTimecode } from "../../../utils/frame-timecode";
 import { tabAudioAccountError, tabAudioSignInMessage } from "../../../services/tab-audio-ai";
 import {
   chatIsBusy, deleteTimelineTask, projectTimelineTasks, runTimelineTasks,
-  saveTimelineTask, timelineTaskRange, useTimelineTaskQueue, type TaskRange,
+  saveTimelineTask, timelineTaskRange, timelineTaskSequenceId, useTimelineTaskQueue, type TaskRange,
 } from "../../../services/tab-audio-timeline-tasks";
 import { TaskPanel, TaskRangeBar } from "../../../services/tab-audio-timeline-task-ui";
 
 const statusLabels = { pending: "Pending", running: "Running", done: "Done", failed: "Failed" } as const;
 
 function useSequenceTasks(project: Project) {
-  const sequenceId = project.activeSequenceId ?? null;
+  const sequenceId = timelineTaskSequenceId(project);
   const tasks = useMemo(() => projectTimelineTasks(project).filter(task => task.sequenceId === sequenceId), [project, sequenceId]);
   const runningId = useTimelineTaskQueue(({ batch }) =>
     batch?.projectId === project.id && batch?.sequenceId === sequenceId ? batch.runningId : null);

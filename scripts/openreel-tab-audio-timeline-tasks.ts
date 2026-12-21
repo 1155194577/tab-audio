@@ -1,4 +1,5 @@
 import type { Project, TimelineAITask } from "@openreel/core";
+import { MAIN_SEQUENCE_ID } from "@openreel/core/timeline/sequences";
 import { create } from "zustand";
 import { useAIConnectionStore } from "../stores/ai-connection-store";
 import { useChatStore } from "../stores/chat-store";
@@ -7,11 +8,15 @@ import { getTimelineItemRanges } from "../utils/timeline-item-actions";
 
 export type TaskRange = Pick<TimelineAITask, "start" | "end">;
 const noTasks: readonly TimelineAITask[] = [];
-type Batch = { projectId: string; sequenceId: string | null; runningId: string | null };
+type Batch = { projectId: string; sequenceId: string; runningId: string | null };
 export const useTimelineTaskQueue = create<{ batch: Batch | null }>(() => ({ batch: null }));
 
 function validRange(start: number, end: number): boolean {
   return Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start;
+}
+
+export function timelineTaskSequenceId(project: Project): string {
+  return project.activeSequenceId ?? MAIN_SEQUENCE_ID;
 }
 
 export function projectTimelineTasks(project: Project): readonly TimelineAITask[] {
@@ -21,7 +26,8 @@ export function projectTimelineTasks(project: Project): readonly TimelineAITask[
     (task.sequenceId === null || typeof task.sequenceId === "string") &&
     typeof task.instruction === "string" && validRange(task.start, task.end) &&
     ["pending", "done", "failed"].includes(task.status) &&
-    (task.error === undefined || typeof task.error === "string"));
+    (task.error === undefined || typeof task.error === "string"))
+    .map(task => task.sequenceId === null ? { ...task, sequenceId: MAIN_SEQUENCE_ID } : task);
 }
 
 export function timelineTaskRange(project: Project, start: number, end: number, selectedIds: readonly string[]): TaskRange | null {
@@ -54,7 +60,7 @@ function writeTasks(tasks: readonly TimelineAITask[]) {
 
 export function saveTimelineTask(range: TaskRange, instruction: string, id?: string): boolean {
   const { project, hasOpenProject } = useProjectStore.getState();
-  const sequenceId = project.activeSequenceId ?? null;
+  const sequenceId = timelineTaskSequenceId(project);
   const tasks = projectTimelineTasks(project);
   instruction = instruction.trim();
   if (!hasOpenProject || !instruction || !validRange(range.start, range.end) ||
@@ -68,7 +74,7 @@ export function deleteTimelineTask(id: string) {
   const { hasOpenProject, project } = useProjectStore.getState();
   if (!hasOpenProject || isTaskRunning(project.id, id)) return;
   const tasks = projectTimelineTasks(project);
-  const remaining = tasks.filter(task => task.id !== id || task.sequenceId !== (project.activeSequenceId ?? null));
+  const remaining = tasks.filter(task => task.id !== id || task.sequenceId !== timelineTaskSequenceId(project));
   if (tasks.length !== remaining.length) writeTasks(remaining);
 }
 
@@ -83,13 +89,13 @@ export function chatIsBusy(status: string) {
 
 export async function runTimelineTasks(id?: string) {
   const owner = useProjectStore.getState();
-  const { id: projectId, activeSequenceId } = owner.project;
-  const sequenceId = activeSequenceId ?? null;
+  const { id: projectId } = owner.project;
+  const sequenceId = timelineTaskSequenceId(owner.project);
   const sameProject = () => {
     const state = useProjectStore.getState();
     return state.hasOpenProject && state.project.id === projectId && state.actionExecutor === owner.actionExecutor;
   };
-  const isCurrent = () => sameProject() && (useProjectStore.getState().project.activeSequenceId ?? null) === sequenceId;
+  const isCurrent = () => sameProject() && timelineTaskSequenceId(useProjectStore.getState().project) === sequenceId;
   if (!owner.hasOpenProject || useTimelineTaskQueue.getState().batch || chatIsBusy(useChatStore.getState().status) ||
     useAIConnectionStore.getState().managedStatus !== "ready") return;
   const ids = projectTimelineTasks(owner.project).filter(task => task.sequenceId === sequenceId &&

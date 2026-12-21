@@ -1,13 +1,14 @@
 import "../test/install-local-storage-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Track } from "@openreel/core";
+import { ensureSequences } from "@openreel/core/timeline/sequences";
 import { useChatStore } from "../stores/chat-store";
 import { useProjectStore } from "../stores/project-store";
 import { createEmptyProject } from "../stores/project/project-helpers";
 import { serializeProjectForAutoSave } from "./auto-save";
 import {
   deleteTimelineTask, projectTimelineTasks, runTimelineTasks, saveTimelineTask,
-  timelineTaskContext, timelineTaskRange, useTimelineTaskQueue,
+  timelineTaskContext, timelineTaskRange, timelineTaskSequenceId, useTimelineTaskQueue,
 } from "./tab-audio-timeline-tasks";
 
 vi.mock("../stores/ai-connection-store", () => ({
@@ -55,6 +56,21 @@ describe("timeline tasks", () => {
     ]);
     deleteTimelineTask(id);
     expect(tasks()).toEqual([]);
+  });
+
+  it("keeps first-sequence tasks attached after a fresh project's sequence is initialized", () => {
+    expect(useProjectStore.getState().project.activeSequenceId).toBeUndefined();
+    saveTimelineTask(range, "New task");
+    const before = useProjectStore.getState().project;
+    const saved = JSON.parse(serializeProjectForAutoSave(before));
+    const reopened = ensureSequences({
+      ...saved,
+      tabAudioTimelineTasks: [...saved.tabAudioTimelineTasks, { ...tasks()[0], id: "legacy", sequenceId: null }],
+    });
+    expect(tasks()[0].sequenceId).toBe(reopened.activeSequenceId);
+    expect(projectTimelineTasks(reopened).map(task => task.sequenceId)).toEqual([
+      timelineTaskSequenceId(reopened), timelineTaskSequenceId(reopened),
+    ]);
   });
 
   it("processes tasks one at a time and records success or failure from the existing chat turn", async () => {
