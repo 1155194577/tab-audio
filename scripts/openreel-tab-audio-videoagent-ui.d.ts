@@ -15,6 +15,6 @@ export function VideoAgentDialog(props: {
   getMediaBlob(media: MediaItem): Promise<VideoAgentSource | undefined>;
   captureTimeline(media: MediaItem, signal: AbortSignal): {
     addShots(shots: VideoAgentShot[]): Promise<void>;
-    addMarkers(beats: number[]): Promise<void>;
+    addMarkers(beats: number[]): Promise<number>;
   };
 }): ReactElement;

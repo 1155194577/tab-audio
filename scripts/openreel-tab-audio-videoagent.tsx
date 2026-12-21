@@ -46,12 +46,16 @@ export function captureVideoAgentTimeline(media: MediaItem, signal: AbortSignal)
       await session.commitTransaction(transaction, "Add VideoAgent shots", { preserveMedia: true });
     },
     async addMarkers(beats: number[]) {
+      const available = Math.max(0, 2000 - session.getProject().timeline.markers.length);
+      const selected = beats.slice(0, available);
+      if (!selected.length) return 0;
       const sourceStart = media.subclip?.inPoint ?? 0;
-      for (const [index, time] of beats.entries()) {
+      for (const [index, time] of selected.entries()) {
         await apply("marker/add", { time: playhead + (time - sourceStart), label: `Beat ${index + 1}`, color: "#ff4800" });
       }
       check();
       await session.commitTransaction(transaction, "Add VideoAgent beat markers", { preserveMedia: true });
+      return selected.length;
     },
   };
 }

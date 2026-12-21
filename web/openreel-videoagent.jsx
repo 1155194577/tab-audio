@@ -84,8 +84,10 @@ function VideoAgentPanel({ tab, media, getMediaBlob, captureTimeline, open }) {
   }
   function addMarkers() {
     return run("Adding beat markers…", async signal => {
-      await captureTimeline(asset, signal).addMarkers(current.beats);
-      setReport({ severity: "success", message: `Added ${current.beats.length} beat markers relative to the playhead.` });
+      const added = await captureTimeline(asset, signal).addMarkers(current.beats);
+      setReport(added < current.beats.length
+        ? { severity: "warning", message: `Added ${added} of ${current.beats.length} beat markers. The timeline limit is 2,000 markers.` }
+        : { severity: "success", message: `Added ${added} beat markers relative to the playhead.` });
     });
   }
 
