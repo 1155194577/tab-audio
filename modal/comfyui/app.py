@@ -46,7 +46,10 @@ gpu_image = (
         f"tar -xf /tmp/comfy.tgz --strip-components=1 -C {comfy_dir} && rm /tmp/comfy.tgz",
     )
     .pip_install("torch==2.10.0", "torchvision==0.25.0", index_url="https://download.pytorch.org/whl/cu128")
-    .run_commands(f"pip install -r {comfy_dir}/requirements.txt && rm -rf {comfy_dir}/models")
+    .run_commands(f"pip install -r {comfy_dir}/requirements.txt && rm -rf {comfy_dir}/models",
+                  # The node-packs volume mounts at custom_nodes, so the image
+                  # must not ship anything there (Modal refuses non-empty mounts).
+                  f"rm -rf {comfy_dir}/custom_nodes")
     .pip_install("gguf==0.17.1", "sentencepiece==0.2.1", "protobuf==6.33.0")
     .add_local_python_source("workflow", "catalog")
 )
