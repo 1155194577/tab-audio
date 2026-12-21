@@ -89,7 +89,7 @@
 +      if (!media) return;
 +      const { mediaBlobOf } = await import("../source-transcripts/transcribe");
 +      const blob = await mediaBlobOf(media);
-+      return blob ? { blob, type: media.type, fileHandle: media.blob ? null : media.fileHandle } : undefined;
++      return blob ? { blob, type: media.type, fileHandle: media.blob ? null : media.fileHandle, sourceRange: media.subclip && { start: media.subclip.inPoint, end: media.subclip.outPoint } } : undefined;
 +    },
 +  });
 +  const representative = frames?.[Math.floor(frames.length / 2)];

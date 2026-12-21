@@ -29,4 +29,19 @@ describe("VideoAgent timeline edits", () => {
     expect(action.params.mediaReferences).toEqual(kind === "shots" ? [expect.objectContaining({ id: "source" })] : []);
     expect(useProjectStore.getState().project.mediaLibrary.items.map(item => item.id)).toEqual(["source", "local-only"]);
   });
+
+  it("places subclip shots in source time and offsets beat markers from the In point", async () => {
+    const subclip = { ...source, id: "subclip", subclip: { parentId: source.id, inPoint: 1, outPoint: 3, restrictTrims: true } };
+    const { project } = useProjectStore.getState();
+    useProjectStore.setState({ project: { ...project, mediaLibrary: { items: [source, subclip] } } });
+    const signal = new AbortController().signal;
+    await captureVideoAgentTimeline(subclip, signal).addShots([{ start: 1, end: 2, duration: 1 }]);
+    await captureVideoAgentTimeline(subclip, signal).addMarkers([1.5]);
+    const { timeline } = useProjectStore.getState().project;
+    expect(timeline.tracks.flatMap(track => track.clips)).toEqual([
+      expect.objectContaining({ mediaId: "subclip", inPoint: 1, outPoint: 2, startTime: 0 }),
+    ]);
+    expect(timeline.markers).toEqual([expect.objectContaining({ time: 0.5 })]);
+    expect(() => captureVideoAgentTimeline({ ...subclip, subclip: { ...subclip.subclip, inPoint: 0 } }, signal)).toThrow(/source changed/);
+  });
 });

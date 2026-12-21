@@ -4,6 +4,7 @@ export interface VideoAgentSource {
   blob: Blob;
   type: string;
   fileHandle?: FileSystemFileHandle | null;
+  sourceRange?: { start: number; end: number };
 }
 
 interface VideoAgentToolHost {

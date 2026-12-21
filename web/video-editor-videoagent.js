@@ -32,6 +32,17 @@ function range(value, min, max, label, integer = false) {
   }
 }
 
+function mediaBounds(duration, sourceRange) {
+  if (!sourceRange) return { start: 0, end: duration };
+  const { start, end } = sourceRange;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= Math.min(end, duration)) {
+    throw new Error("The subclip has no playable source range.");
+  }
+  return { start, end: Math.min(end, duration) };
+}
+
+const rangeKey = sourceRange => sourceRange ? `${sourceRange.start}:${sourceRange.end}` : "full";
+
 function histogramChange(a, b) {
   if (!a?.length || a.length !== b?.length) return 0;
   let difference = 0, total = 0;
@@ -116,14 +127,15 @@ function canvas2d(width, height, read = false) {
   return { canvas, ctx };
 }
 
-async function sampleVideo(blob, { signal }) {
+async function sampleVideo(blob, { signal, sourceRange }) {
   return withVideo(blob, signal, async ({ duration }, draw) => {
     const size = 32;
     const { ctx } = canvas2d(size, size, true);
-    const count = Math.min(MAX_SAMPLES, Math.ceil(duration * 4));
+    const { start, end } = mediaBounds(duration, sourceRange);
+    const count = Math.min(MAX_SAMPLES, Math.ceil((end - start) * 4));
     const samples = [];
     for (let i = 0; i < count; i++) {
-      const time = i * duration / count;
+      const time = start + i * (end - start) / count;
       await draw(time, ctx, 0, 0, size, size);
       const { data } = ctx.getImageData(0, 0, size, size);
       const histogram = new Uint16Array(4 * 3 * 8);
@@ -150,7 +162,7 @@ function rememberScan(scan) {
 }
 
 export async function detectScenesForMedia(mediaId, blob, {
-  threshold = 10, minDuration = 1.0, offset = 0, limit = 100, signal, fileHandle, sampleFrames = sampleVideo,
+  threshold = 10, minDuration = 1.0, offset = 0, limit = 100, signal, fileHandle, sourceRange, sampleFrames = sampleVideo,
 } = {}) {
   range(threshold, 0, 100, "Threshold");
   range(minDuration, 0.1, maxTime, "Minimum shot length");
@@ -158,21 +170,27 @@ export async function detectScenesForMedia(mediaId, blob, {
   range(limit, 1, 100, "Limit", true);
   signal?.throwIfAborted();
   if (!blob) throw new Error("No readable video was found for that media ID.");
-  const key = JSON.stringify([mediaId, threshold, minDuration]);
+  const scope = rangeKey(sourceRange);
+  const key = JSON.stringify([mediaId, threshold, minDuration, scope]);
   // The settings prefix is reversible and collision-free within this media ID.
-  const prefix = `shot:${threshold}:${minDuration}:`;
+  const prefix = `shot:${threshold}:${minDuration}:${sourceRange ? `${scope}:` : ""}`;
   let scan = scans.get(key);
   const cached = Boolean(scan && sameSource(scan, blob, fileHandle) && scan.sampleFrames === sampleFrames);
   if (!cached) {
-    const { duration, samples } = await sampleFrames(blob, { signal });
+    const { duration: sourceDuration, samples } = await sampleFrames(blob, { signal, sourceRange });
     signal?.throwIfAborted();
-    const cuts = detectShotBoundariesFromFrames(samples, duration, { threshold, minDuration });
-    const scenes = cuts.slice(0, -1).map((start, index) => {
-      const end = cuts[index + 1];
-      return { sceneId: `${prefix}${index + 1}`, number: index + 1, start, end, duration: end - start,
-        windowCount: Math.ceil((end - start) / WINDOW_SECONDS) };
+    const { start, end } = mediaBounds(sourceDuration, sourceRange);
+    const duration = end - start;
+    const relative = sourceRange ? samples.filter(sample => sample.time >= start && sample.time < end)
+      .map(sample => ({ ...sample, time: sample.time - start })) : samples;
+    const cuts = detectShotBoundariesFromFrames(relative, duration, { threshold, minDuration });
+    const scenes = cuts.slice(0, -1).map((cut, index) => {
+      const shotEnd = index === cuts.length - 2 ? end : start + cuts[index + 1];
+      const shotStart = start + cut;
+      return { sceneId: `${prefix}${index + 1}`, number: index + 1, start: shotStart, end: shotEnd, duration: shotEnd - shotStart,
+        windowCount: Math.ceil((shotEnd - shotStart) / WINDOW_SECONDS) };
     });
-    scan = { key, prefix, mediaId, source: new WeakRef(fileHandle ?? blob), revision: fileHandle ? fileRevision(blob) : null,
+    scan = { key, prefix, mediaId, scope, source: new WeakRef(fileHandle ?? blob), revision: fileHandle ? fileRevision(blob) : null,
       sampleFrames, duration, scenes };
   }
   rememberScan(scan);
@@ -203,11 +221,13 @@ async function captureFrames(blob, timestamps, { signal } = {}) {
 }
 
 export async function getSceneForMedia(mediaId, sceneId, {
-  windowIndex = 0, includeFrames = false, signal, fileHandle, extractFrames = captureFrames,
+  windowIndex = 0, includeFrames = false, signal, fileHandle, sourceRange, extractFrames = captureFrames,
 } = {}, blob) {
   signal?.throwIfAborted();
+  const scope = rangeKey(sourceRange);
   const scan = [...scans.values()].find(entry =>
-    entry.mediaId === mediaId && sameSource(entry, blob, fileHandle) && typeof sceneId === "string" && sceneId.startsWith(entry.prefix));
+    entry.mediaId === mediaId && entry.scope === scope && sameSource(entry, blob, fileHandle) &&
+      typeof sceneId === "string" && sceneId.startsWith(entry.prefix));
   const index = scan ? Number(sceneId.slice(scan.prefix.length)) - 1 : -1;
   const scene = scan?.scenes[index];
   if (!scene || scene.sceneId !== sceneId) throw new Error("Shot ID not found. Run detect_scenes for this video first.");
@@ -227,9 +247,11 @@ export async function getSceneForMedia(mediaId, sceneId, {
   return result;
 }
 
-export async function viewFrameForMedia(mediaId, blob, at, { signal } = {}) {
+export async function viewFrameForMedia(mediaId, blob, at, { signal, sourceRange } = {}) {
   return withVideo(blob, signal, async ({ duration, videoWidth, videoHeight }, draw) => {
-    range(at, 0, duration, "Frame timestamp");
+    const { start, end } = mediaBounds(duration, sourceRange);
+    range(at, start, end, "Frame timestamp");
+    if (sourceRange && at === end) throw new Error("Frame timestamp must be before the subclip Out point.");
     const [width, height] = fitted(videoWidth, videoHeight, 640, 480);
     const { canvas, ctx } = canvas2d(width, height);
     await draw(at, ctx, 0, 0, width, height);
@@ -237,12 +259,13 @@ export async function viewFrameForMedia(mediaId, blob, at, { signal } = {}) {
   });
 }
 
-export async function viewContactSheetForMedia(mediaId, blob, { columns = 3, rows = 3, signal } = {}) {
+export async function viewContactSheetForMedia(mediaId, blob, { columns = 3, rows = 3, signal, sourceRange } = {}) {
   range(columns, 1, 6, "Columns", true);
   range(rows, 1, 6, "Rows", true);
   return withVideo(blob, signal, async ({ duration, videoWidth, videoHeight }, draw) => {
+    const { start, end } = mediaBounds(duration, sourceRange);
     const count = columns * rows;
-    const timestamps = Array.from({ length: count }, (_, i) => duration * (i + 0.5) / count);
+    const timestamps = Array.from({ length: count }, (_, i) => start + (end - start) * (i + 0.5) / count);
     const [width, height] = fitted(videoWidth, videoHeight, 320, 180);
     const cellWidth = Math.max(100, width);
     const cellHeight = height + 22;
@@ -318,12 +341,20 @@ async function decodeAudio(blob) {
   }
 }
 
-export async function analyzeAudioForMedia(mediaId, blob, { signal, decode = decodeAudio, ...options } = {}) {
+export async function analyzeAudioForMedia(mediaId, blob, { signal, sourceRange, decode = decodeAudio, ...options } = {}) {
   signal?.throwIfAborted();
   const audio = await decode(blob);
   signal?.throwIfAborted();
   const channels = Array.from({ length: audio.numberOfChannels }, (_, index) => audio.getChannelData(index));
-  return { mediaId, ...analyzeAudioSamples(channels, audio.sampleRate, options) };
+  if (!sourceRange) return { mediaId, ...analyzeAudioSamples(channels, audio.sampleRate, options) };
+  const { sampleRate } = audio;
+  const { start, end } = mediaBounds((channels[0]?.length ?? 0) / sampleRate, sourceRange);
+  const first = Math.ceil(start * sampleRate);
+  const last = Math.ceil(end * sampleRate);
+  const result = analyzeAudioSamples(channels.map(channel => channel.subarray(first, last)), sampleRate, options);
+  const toSource = time => Math.min(end, first / sampleRate + time);
+  return { mediaId, ...result, duration: end - start, beats: result.beats.map(toSource),
+    silentRanges: result.silentRanges.map(range => ({ start: toSource(range.start), end: toSource(range.end) })) };
 }
 
 export async function executeVideoAgentTool(name, args, host = {}) {
@@ -335,17 +366,17 @@ export async function executeVideoAgentTool(name, args, host = {}) {
   const asset = await host.getMediaBlob?.(mediaId);
   signal?.throwIfAborted();
   if (!asset?.blob) throw new Error("No readable source was found for that media ID.");
-  const { blob, type, fileHandle } = asset;
+  const { blob, type, fileHandle, sourceRange } = asset;
   if (type && type !== "video" && !(name === "analyze_audio_beats" && type === "audio")) {
     throw new Error(name === "analyze_audio_beats" ? "Choose a video or audio asset." : "Choose a video asset.");
   }
   if (name === "detect_scenes") return detectScenesForMedia(mediaId, blob, {
-    threshold: args.threshold, minDuration: args.minDuration, limit: args.limit, offset: args.offset, signal, sampleFrames, fileHandle,
+    threshold: args.threshold, minDuration: args.minDuration, limit: args.limit, offset: args.offset, signal, sampleFrames, fileHandle, sourceRange,
   });
   if (name === "get_scene") return getSceneForMedia(mediaId, args.sceneId, {
-    windowIndex: args.windowIndex, includeFrames: args.includeFrames, signal, extractFrames, fileHandle,
+    windowIndex: args.windowIndex, includeFrames: args.includeFrames, signal, extractFrames, fileHandle, sourceRange,
   }, blob);
-  if (name === "view_frame") return viewFrameForMedia(mediaId, blob, args.at, { signal });
-  if (name === "view_contact_sheet") return viewContactSheetForMedia(mediaId, blob, { columns: args.columns, rows: args.rows, signal });
-  return analyzeAudioForMedia(mediaId, blob, { minBeatInterval: args.minBeatInterval, sensitivity: args.sensitivity, signal, decode });
+  if (name === "view_frame") return viewFrameForMedia(mediaId, blob, args.at, { signal, sourceRange });
+  if (name === "view_contact_sheet") return viewContactSheetForMedia(mediaId, blob, { columns: args.columns, rows: args.rows, signal, sourceRange });
+  return analyzeAudioForMedia(mediaId, blob, { minBeatInterval: args.minBeatInterval, sensitivity: args.sensitivity, signal, decode, sourceRange });
 }

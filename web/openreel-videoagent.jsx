@@ -28,7 +28,8 @@ function VideoAgentPanel({ tab, media, getMediaBlob, captureTimeline, open }) {
   const asset = choices.find(item => item.id === selected) ?? choices[0];
   const reset = () => { setResult(null); setReport(null); };
   const current = result?.asset.id === asset?.id && result?.asset.blob === asset?.blob &&
-    result?.asset.fileHandle === asset?.fileHandle ? result?.data : null;
+    result?.asset.fileHandle === asset?.fileHandle && result?.asset.subclip?.inPoint === asset?.subclip?.inPoint &&
+    result?.asset.subclip?.outPoint === asset?.subclip?.outPoint ? result?.data : null;
 
   async function run(label, task) {
     if (active.current || !asset) return;
@@ -134,7 +135,8 @@ function VideoAgentPanel({ tab, media, getMediaBlob, captureTimeline, open }) {
         <Chip label={`Peak ${decibels(current.peakDb)}`} />
         <Chip label={`${current.beats.length} ${current.beats.length === 1 ? "beat" : "beats"}`} />
       </Stack>
-      <Typography variant="body2" color="text.secondary">The playhead becomes time zero for the source beat markers.</Typography>
+      <Typography variant="body2" color="text.secondary">{asset.subclip ?
+        "The playhead aligns with the subclip’s In point." : "The playhead becomes time zero for the source beat markers."}</Typography>
       <Box><Button startIcon={<AddIcon />} disabled={!!busy || !current.beats.length} onClick={addMarkers}>Add Beat Markers to Timeline</Button></Box>
     </>}
     {busy && <Stack spacing={0.5} role="status">

@@ -200,4 +200,59 @@ test("frame and contact-sheet tools sample in order, label cells, and reject out
   await assert.rejects(executeVideoAgentTool("view_frame", { mediaId: "source", at: 10 }, host), /Frame timestamp/);
   await assert.rejects(executeVideoAgentTool("view_contact_sheet", { mediaId: "source", rows: 2.5 }, host), /Rows/);
   assert.equal(revoke.mock.callCount(), 3);
+  const subclip = { getMediaBlob: async () => ({ type: "video", blob: new Blob(["video"]), sourceRange: { start: 3, end: 5 } }) };
+  const scoped = await executeVideoAgentTool("view_contact_sheet", { mediaId: "source", rows: 1, columns: 2 }, subclip);
+  assert.deepEqual(scoped.timestamps, [3.5, 4.5]);
+  await assert.rejects(executeVideoAgentTool("view_frame", { mediaId: "source", at: 5 }, subclip), /Out point/);
+});
+
+test("subclip shots use source times, page within bounds, and invalidate scans when the range changes", async () => {
+  const blob = new Blob(["video"]);
+  let sourceRange = { start: 2, end: 6 };
+  const host = {
+    getMediaBlob: async () => ({ blob, type: "video", sourceRange }),
+    sampleFrames: async () => ({
+      duration: 10, samples: [frame(0, 1), frame(2, 0), frame(4, 1), frame(6, 0), frame(8, 1)],
+    }),
+  };
+  const page = offset => executeVideoAgentTool("detect_scenes", { mediaId: "subclip", offset, limit: 1 }, host);
+  const first = await page(0);
+  assert.equal(first.duration, 4);
+  assert.equal(first.total, 2);
+  assert.deepEqual(first.scenes.map(({ start, end }) => [start, end]), [[2, 4]]);
+  const second = await page(first.nextOffset);
+  assert.equal(second.cached, true);
+  assert.deepEqual(second.scenes.map(({ start, end }) => [start, end]), [[4, 6]]);
+  assert.deepEqual((await page(2)).scenes, []);
+  const scene = () => executeVideoAgentTool("get_scene", { mediaId: "subclip", sceneId: first.scenes[0].sceneId }, host);
+  assert.deepEqual((await scene()).clip, { mediaId: "subclip", inPoint: 2, outPoint: 4 });
+  sourceRange = { start: 3, end: 6 };
+  assert.equal((await page(0)).cached, false);
+  await assert.rejects(scene(), /Shot ID not found/);
+  sourceRange = { start: 6, end: 6 };
+  await assert.rejects(page(0), /no playable source range/);
+});
+
+test("subclip audio measures only selected samples and reports beats in source time", async () => {
+  const blob = new Blob(["audio"]);
+  const samples = new Float32Array(6000);
+  samples.fill(1, 0, 1000);
+  samples.fill(1, 4000);
+  for (const index of [2250, 2750, 3250]) samples.fill(0.5, index, index + 10);
+  let sourceRange = { start: 2, end: 4 };
+  const host = {
+    getMediaBlob: async () => ({ blob, type: "audio", sourceRange }),
+    decode: async () => ({ sampleRate: 1000, numberOfChannels: 1, getChannelData: () => samples }),
+  };
+  const analyze = () => executeVideoAgentTool("analyze_audio_beats", { mediaId: "subclip" }, host);
+  const result = await analyze();
+  assert.equal(result.duration, 2);
+  assert.equal(result.bpm, 120);
+  assert.deepEqual(result.beats, [2.25, 2.75, 3.25]);
+  assert.equal(result.peakDb, 20 * Math.log10(0.5));
+  assert.deepEqual(result.silentRanges.at(-1), { start: 3.26, end: 4 });
+  sourceRange = { start: 1, end: 2 };
+  assert.deepEqual((await analyze()).beats, []);
+  sourceRange = { start: 6, end: 7 };
+  await assert.rejects(analyze(), /no playable source range/);
 });

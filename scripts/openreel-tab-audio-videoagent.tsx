@@ -9,7 +9,8 @@ import { useUIStore } from "../stores/ui-store";
 async function getMediaBlob(media: MediaItem) {
   const { mediaBlobOf } = await import("../services/source-transcripts/transcribe");
   const blob = await mediaBlobOf(media);
-  return blob ? { blob, type: media.type, fileHandle: media.blob ? null : media.fileHandle } : undefined;
+  const sourceRange = media.subclip && { start: media.subclip.inPoint, end: media.subclip.outPoint };
+  return blob ? { blob, type: media.type, fileHandle: media.blob ? null : media.fileHandle, sourceRange } : undefined;
 }
 
 export function captureVideoAgentTimeline(media: MediaItem, signal: AbortSignal) {
@@ -23,7 +24,8 @@ export function captureVideoAgentTimeline(media: MediaItem, signal: AbortSignal)
   const session = new EditingSession(signal);
   const transaction = session.beginTransaction();
   const source = session.getProject().mediaLibrary.items.find(item => item.id === media.id);
-  if (!source || source.blob !== media.blob || source.fileHandle !== media.fileHandle) {
+  if (!source || source.blob !== media.blob || source.fileHandle !== media.fileHandle ||
+      source.subclip?.inPoint !== media.subclip?.inPoint || source.subclip?.outPoint !== media.subclip?.outPoint) {
     throw new Error("The media source changed. Analyze it again before editing.");
   }
   async function apply(type: Action["type"], params: Action["params"]) {
@@ -44,8 +46,9 @@ export function captureVideoAgentTimeline(media: MediaItem, signal: AbortSignal)
       await session.commitTransaction(transaction, "Add VideoAgent shots", { preserveMedia: true });
     },
     async addMarkers(beats: number[]) {
+      const sourceStart = media.subclip?.inPoint ?? 0;
       for (const [index, time] of beats.entries()) {
-        await apply("marker/add", { time: playhead + time, label: `Beat ${index + 1}`, color: "#ff4800" });
+        await apply("marker/add", { time: playhead + (time - sourceStart), label: `Beat ${index + 1}`, color: "#ff4800" });
       }
       check();
       await session.commitTransaction(transaction, "Add VideoAgent beat markers", { preserveMedia: true });
