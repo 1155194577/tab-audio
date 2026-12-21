@@ -49,6 +49,19 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Use SaveImage"):
             workflow_for_run("image", graph)
 
+    def test_3d_and_installed_pack_workflow(self):
+        graph = {
+            "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": "model.gguf"}},
+            "2": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "../bad"}},
+        }
+        with self.assertRaisesRegex(ValueError, "unsupported node"):
+            workflow_for_run("3d", graph)
+        allowed = workflow_for_run("3d", graph, {"UnetLoaderGGUF"})
+        self.assertEqual(allowed["2"]["inputs"], {"mesh": ["1", 0], "filename_prefix": "ComfyUI"})
+        graph["1"]["inputs"]["unet_name"] = "../other.gguf"
+        with self.assertRaisesRegex(ValueError, "model volume"):
+            workflow_for_run("3d", graph, {"UnetLoaderGGUF"})
+
     def test_rejects_unsupported_nodes_models_and_links(self):
         for node, error in (
             ({"class_type": "LoadImage", "inputs": {}}, "unsupported node"),
