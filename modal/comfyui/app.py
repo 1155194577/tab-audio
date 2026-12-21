@@ -64,7 +64,10 @@ image_to_3d_gpu = (
         "xatlas==0.0.11", "moderngl==5.12.0", "cmake==3.31.6", "ninja==1.11.1.4",
         "scikit-build-core==1.2.1", "pybind11==2.13.6",
     )
-    .env({"CMAKE_ARGS": "-DCMAKE_CUDA_ARCHITECTURES=89", "CMAKE_BUILD_PARALLEL_LEVEL": "2"})
+    .env({
+        "CC": "gcc", "CXX": "g++", "CUDA_HOME": "/usr/local/cuda", "TORCH_CUDA_ARCH_LIST": "8.9",
+        "CMAKE_ARGS": "-DCMAKE_CUDA_ARCHITECTURES=89", "CMAKE_BUILD_PARALLEL_LEVEL": "2",
+    })
     .run_commands(
         "pip install --no-build-isolation --no-deps "
         "git+https://github.com/tatsy/torchmcubes.git@a9ac95aa329957ba646e7bb057f825f5dfa77f38",
