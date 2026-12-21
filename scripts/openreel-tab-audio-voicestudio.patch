@@ -14,16 +14,26 @@
    Sparkles,
    AlertTriangle,
  } from "@/icons/lucide-compat";
-@@ -28,6 +26,7 @@
+@@ -28,17 +26,9 @@
  import { EnhancedTextPreview } from "./EnhancedTextPreview";
  import { AudioResult } from "./AudioResult";
  import { useT } from "@openreel/i18n/react";
 +import { VoiceStudioConnection, VoiceStudioSpeed } from "../../../services/tab-audio-voicestudio-ui.js";
  
  export const TextToSpeechPanel: React.FC = () => {
-   if (import.meta.env.BASE_URL === "/video/editor/") {
-@@ -44,16 +43,13 @@
+-  if (import.meta.env.BASE_URL === "/video/editor/") {
+-    return <p className="p-2 text-sm text-fg-2" role="status">
+-      Text to speech is not available in the built-in editor. You can still import audio or record a voiceover.
+-    </p>;
+-  }
+-  return <ElevenLabsPanel />;
+-};
+-
+-const ElevenLabsPanel: React.FC = () => {
+   const t = useT();
+   const {
      defaultLlmProvider,
+@@ -45,15 +35,12 @@
      llmBaseUrl,
      llmModel,
 -    openSettings,
@@ -41,7 +51,7 @@
    const [selectedVoice, setSelectedVoice] = useState<string>(
      favoriteVoices.length > 0 ? favoriteVoices[0].voiceId : "",
    );
-@@ -61,21 +57,23 @@
+@@ -61,21 +48,23 @@
    const [enhanceText, setEnhanceText] = useState(false);
    const [enhancedPreview, setEnhancedPreview] = useState<string | null>(null);
  
@@ -75,7 +85,7 @@
  
    const {
      isGenerating,
-@@ -94,13 +92,13 @@
+@@ -94,13 +83,13 @@
      addToTimeline,
      downloadAudio,
    } = useTtsActions({
@@ -91,7 +101,7 @@
      enhanceViaLlm,
      setText,
      setError,
-@@ -114,41 +112,15 @@
+@@ -114,41 +103,15 @@
    };
  
    const charCount = text.length;
@@ -137,7 +147,7 @@
  
        <div className="space-y-2">
          <ShadcnLabel className="block min-w-0 space-y-1.5">
-@@ -202,10 +174,10 @@
+@@ -202,10 +165,10 @@
        </div>
  
        <VoiceBrowser
@@ -150,7 +160,7 @@
        />
  
        {error && (
-@@ -214,11 +186,6 @@
+@@ -214,11 +177,6 @@
            <span className="font-normal text-[10px] text-red-400">
              {error}
            </span>
@@ -162,7 +172,7 @@
          </Card>
        )}
  
-@@ -241,7 +208,7 @@
+@@ -241,7 +199,7 @@
          </Button>
        )}
  
@@ -171,7 +181,7 @@
          {(isGenerating) ? <span aria-hidden className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent opacity-80" /> : <span className="flex h-4 w-4 shrink-0 items-center justify-center">{isGenerating ? (
              <Loader2 size={14} className="animate-spin" aria-hidden />
            ) : (
-@@ -274,7 +241,7 @@
+@@ -274,7 +232,7 @@
        )}
  
        <span className="text-fg-2 font-normal block text-[9px] text-center">
