@@ -63,7 +63,7 @@
 +interface ChatTaskScope {
 +  isCurrent: () => boolean;
 +  context: () => string;
-+  complete: (error: string | null) => void;
++  complete: (error: string | null, cancelled?: boolean) => void;
 +}
 +
  export type ToolCallStatus = "running" | "done" | "error" | "rejected" | "retrying" | "corrected";
@@ -84,7 +84,7 @@
 
 -  send: async (text: string, images: readonly LoopImage[] = []) => {
 +  send: async (text: string, images: readonly LoopImage[] = [], scope?: ChatTaskScope) => {
-+    const reject = (error: string) => scope?.complete(error);
++    const reject = (error: string, cancelled?: boolean) => scope?.complete(error, cancelled);
      const requestedProjectId = useProjectStore.getState().project.id;
      // First, so the guards and the state they protect below still run in one synchronous stretch.
      const { runTurn, runExclusive, makeDirectBYOKClient, validateAIEndpoint, EditingSession, editingToolDefs, editingToolReadOnly, editingToolRequiresConfirm, executeEditingTool, EDITING_SYSTEM } = await loadChatRuntime();
@@ -139,7 +139,7 @@
      const host = new EditingSession(controller.signal);
      const failBeforeResult = (error: unknown) => {
 -      if (activeSeq !== seq) return;
-+      if (activeSeq !== seq) return reject("The AI turn was interrupted.");
++      if (activeSeq !== seq) return reject("The AI turn was interrupted.", controller.signal.aborted);
        const cancelled = controller.signal.aborted;
        const detail = error instanceof Error ? error.message : "The AI turn failed.";
        const recoveryContext = `Turn failed: ${detail} No edits from this turn were applied.`;
@@ -147,7 +147,7 @@
          } : { conversation: [] }),
        }));
        saveConversationSnapshot(get());
-+      reject(cancelled ? "The AI turn was cancelled." : detail);
++      reject(cancelled ? "The AI turn was cancelled." : detail, cancelled);
      };
      let llm;
      try { llm = makeDirectBYOKClient({
@@ -186,7 +186,7 @@
 
      // A reset() (or a newer turn) during the run supersedes this completion.
 -    if (activeSeq !== seq) return;
-+    if (activeSeq !== seq) return reject("The AI turn was interrupted.");
++    if (activeSeq !== seq) return reject("The AI turn was interrupted.", controller.signal.aborted);
      const wasAborted = controller.signal.aborted;
      const failure = result.stoppedReason === "error" ? get().error ?? "The AI turn failed." : null;
      const stopNotice =
@@ -195,7 +195,7 @@
      }));
      saveConversationSnapshot(get());
 +    scope?.complete(wasAborted ? "The AI turn was cancelled." :
-+      failure ?? stopNotice ?? (!result.committed ? "The AI turn did not complete." : null));
++      failure ?? stopNotice ?? (!result.committed ? "The AI turn did not complete." : null), wasAborted);
    },
 
    resolveConfirm: (decision: ConfirmDecision) => {

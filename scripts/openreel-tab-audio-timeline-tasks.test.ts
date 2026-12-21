@@ -112,4 +112,16 @@ describe("timeline tasks", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(tasks().map(task => task.status)).toEqual(["failed", "pending"]);
   });
+
+  it("halts Run all on cancellation and leaves unfinished tasks available to run", async () => {
+    saveTimelineTask(range, "First");
+    saveTimelineTask(range, "Second");
+    const send = vi.spyOn(useChatStore.getState(), "send").mockImplementation(async (_text, _images, scope) => {
+      scope?.complete("The AI turn was cancelled.", true);
+    });
+    await runTimelineTasks();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(tasks().map(task => task.status)).toEqual(["pending", "pending"]);
+    expect(useTimelineTaskQueue.getState().batch).toBeNull();
+  });
 });

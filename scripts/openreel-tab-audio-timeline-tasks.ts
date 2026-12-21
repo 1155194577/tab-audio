@@ -110,15 +110,17 @@ export async function runTimelineTasks(id?: string) {
       if (!task) continue;
       useTimelineTaskQueue.setState({ batch: { projectId, sequenceId, runningId: taskId } });
       let error: string | null = "The AI turn did not complete.";
+      let cancelled = false;
       try {
         await useChatStore.getState().send(`Timeline task: ${task.instruction}`, [], {
           isCurrent,
           context: () => timelineTaskContext(useProjectStore.getState().getFullProject(), task),
-          complete: (result) => { error = result; },
+          complete: (result, stopped = false) => { error = result; cancelled = stopped; },
         });
       } catch (reason) {
         if (reason instanceof Error) error = reason.message;
       }
+      if (cancelled) break;
       if (sameProject()) {
         const tasks = projectTimelineTasks(useProjectStore.getState().project);
         writeTasks(tasks.map(item => item.id !== taskId ? item : {
