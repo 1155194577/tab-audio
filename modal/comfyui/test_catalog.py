@@ -18,6 +18,8 @@ class CatalogTests(unittest.TestCase):
                 model_source(bad, "clip")
         with self.assertRaises(ValueError):
             model_source(url, "../checkpoints")
+        with self.assertRaisesRegex(ValueError, "GGUF models must go"):
+            model_source(url, "checkpoints")
         model = b"GGUF\x03\x00\x00\x00" + bytes(24)
         with tempfile.TemporaryDirectory() as root, patch("catalog.build_opener") as opener, \
                 patch("catalog.TENANT_LIMIT", len(model)):
@@ -30,8 +32,8 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(download_user_model(url, "clip", root), "clip/account/clip/model.gguf")
             self.assertEqual((Path(root) / "clip" / "account" / "clip" / "model.gguf").read_bytes(), model)
             with self.assertRaisesRegex(ValueError, "account limit"):
-                download_user_model(url, "vae", root)
-            self.assertFalse((Path(root) / "vae" / "account" / "vae" / "model.gguf").exists())
+                download_user_model(url, "text_encoders", root)
+            self.assertFalse((Path(root) / "text_encoders" / "account" / "text_encoders" / "model.gguf").exists())
 
     def test_account_download_has_a_distinct_workflow_name_from_shared_weights(self):
         model = b"\x02" + bytes(7) + b"{}"

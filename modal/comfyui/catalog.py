@@ -43,6 +43,7 @@ HF_HOSTS = {
 }
 MODEL_FOLDERS = ("checkpoints", "diffusion_models", "loras", "vae", "text_encoders", "clip",
                  "clip_vision", "controlnet", "embeddings", "upscale_models")
+GGUF_FOLDERS = ("diffusion_models", "text_encoders", "clip")
 MAX_MODEL = 25 * 1024**3
 TENANT_LIMIT = 50 * 1024**3
 MODEL_SUFFIXES = (".safetensors", ".gguf")
@@ -59,7 +60,10 @@ def model_source(url, folder):
             or any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,179}", part) for part in parts)
             or not parts[-1].endswith(MODEL_SUFFIXES)):
         raise ValueError("Use a public Hugging Face resolve URL ending in .safetensors or .gguf.")
-    return parts[-1]
+    filename = parts[-1]
+    if filename.endswith(".gguf") and folder not in GGUF_FOLDERS:
+        raise ValueError("GGUF models must go in diffusion_models, text_encoders, or clip.")
+    return filename
 
 
 def looks_like_model(filename, data):
