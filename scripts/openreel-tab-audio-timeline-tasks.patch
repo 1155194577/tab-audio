@@ -1,0 +1,467 @@
+--- a/apps/web/src/components/editor/Timeline.tsx
++++ b/apps/web/src/components/editor/Timeline.tsx
+@@ -16,6 +16,8 @@
+ } from "react";
+ import { useShallow } from "zustand/react/shallow";
+ import { TimelineRangeActions } from "./timeline/TimelineRange";
++import { TimelineTasks, TimelineTaskMarkers } from "./timeline/TimelineTasks";
++import { tabAudioEditor } from "../../services/tab-audio-ai";
+ import { EditPointTrimEntry } from "./timeline/EditPointTrimEntry";
+ import { RenderCacheControls, RenderStatusBar, RENDER_STATUS_BAR_HEIGHT } from "./timeline/RenderStatusBar";
+ import {
+@@ -1509,6 +1511,10 @@
+           {timelineToolbar}
+         </PopoverContent>
+       </ShadcnPopover> : timelineToolbar)}
++      {tabAudioEditor && !readOnly && <TimelineTasks
++        key={JSON.stringify([project.id, project.activeSequenceId])}
++        project={project} selectedIds={selectedClipIds}
++      />}
+
+       <div
+         ref={containerRef}
+@@ -1537,6 +1543,7 @@
+                 viewportWidth={viewportWidth}
+                 snapPoints={playheadSnapPoints}
+                 markers={project.timeline.markers}
++                taskMarkers={tabAudioEditor && <TimelineTaskMarkers project={project} pixelsPerSecond={pixelsPerSecond} />}
+                 selectedMarkerId={selectedMarkerId}
+                 onCreateRangeMarker={(start, end) => { void addRangeMarker(start, end); }}
+                 onMarkerSelect={setSelectedMarkerId}
+--- a/apps/web/src/components/editor/timeline/TimeRuler.tsx
++++ b/apps/web/src/components/editor/timeline/TimeRuler.tsx
+@@ -28,6 +28,7 @@
+   frameRate?: number;
+   phone?: boolean;
+   markers?: readonly Marker[];
++  taskMarkers?: React.ReactNode;
+   selectedMarkerId?: string | null;
+   /** Alt-drag on the ruler: a range from `start` to `end` seconds (a click without dragging gives start === end). */
+   onCreateRangeMarker?: (start: number, end: number) => void;
+@@ -49,6 +50,7 @@
+   frameRate = 30,
+   phone = false,
+   markers,
++  taskMarkers,
+   selectedMarkerId,
+   onCreateRangeMarker,
+   onMarkerSelect,
+@@ -258,6 +260,7 @@
+       style={{ cursor: isDragging ? "grabbing" : "pointer", touchAction: "none" }}
+     >
+       <TimelineRange duration={rangeDuration} frameRate={frameRate} pixelsPerSecond={safePixelsPerSecond} />
++      {taskMarkers}
+       {ticks.map((tick) =>
+         tick.showLabel && tick.time >= 0 ? (
+           <span
+--- a/apps/web/src/stores/chat-store.ts
++++ b/apps/web/src/stores/chat-store.ts
+@@ -35,6 +35,13 @@
+
+ type ChatStatus = "idle" | "running" | "awaiting_confirm" | "error";
+
++interface ChatTaskScope {
++  isCurrent: () => boolean;
++  context: () => string;
++  complete: (error: string | null, cancelled?: boolean) => void;
++  resume?: () => boolean;
++}
++
+ export type ToolCallStatus = "running" | "done" | "error" | "rejected" | "retrying" | "corrected";
+
+ export interface ToolCallView {
+@@ -56,6 +63,7 @@
+   readonly notice?: string;
+   readonly recoveryContext?: string;
+   readonly recoveryRequest?: string;
++  readonly timelineTaskRecovery?: boolean;
+   readonly editSummary?: {
+     readonly beforeDuration: number;
+     readonly afterDuration: number;
+@@ -89,7 +97,7 @@
+   currentConversationId: string | null;
+   conversationStartedAt: number | null;
+
+-  send: (text: string, images?: readonly LoopImage[]) => Promise<void>;
++  send: (text: string, images?: readonly LoopImage[], scope?: ChatTaskScope) => Promise<void>;
+   resolveConfirm: (decision: ConfirmDecision) => void;
+   stop: () => void;
+   undoLastTurn: () => Promise<void>;
+@@ -111,6 +119,7 @@
+ // Monotonic turn id: a completion whose seq is stale (reset/superseded) must not
+ // write back into the store.
+ let activeSeq = 0;
++let taskRecovery: { answerId: string; scope: ChatTaskScope } | undefined;
+
+ function undoStackSize(): number | null {
+   try {
+@@ -165,16 +174,20 @@
+     return;
+   }
+   const now = Date.now();
+-  useChatHistoryStore.getState().saveConversation({
+-    id: state.currentConversationId,
+-    projectId: state.projectId,
+-    title: conversationTitle(state.messages),
+-    createdAt: state.conversationStartedAt ?? now,
+-    updatedAt: now,
+-    messages: state.messages.map(({ images, ...message }) => images?.length ? { ...message, text: message.text || "[Image]" } : message),
+-    usage: state.usage,
+-    error: state.error ?? undefined,
+-  });
++  try {
++    useChatHistoryStore.getState().saveConversation({
++      id: state.currentConversationId,
++      projectId: state.projectId,
++      title: conversationTitle(state.messages),
++      createdAt: state.conversationStartedAt ?? now,
++      updatedAt: now,
++      messages: state.messages.map(({ images, ...message }) => images?.length ? { ...message, text: message.text || "[Image]" } : message),
++      usage: state.usage,
++      error: state.error ?? undefined,
++    });
++  } catch {
++    console.warn("[Chat] Could not save the conversation to local storage.");
++  }
+ }
+
+ export const useChatStore = create<ChatState>((set, get) => ({
+@@ -191,20 +204,23 @@
+   currentConversationId: null,
+   conversationStartedAt: null,
+
+-  send: async (text: string, images: readonly LoopImage[] = []) => {
++  send: async (text: string, images: readonly LoopImage[] = [], scope?: ChatTaskScope) => {
++    const reject = (error: string, cancelled?: boolean) => scope?.complete(error, cancelled);
+     const requestedProjectId = useProjectStore.getState().project.id;
+     // First, so the guards and the state they protect below still run in one synchronous stretch.
+     const { runTurn, runExclusive, makeDirectBYOKClient, validateAIEndpoint, EditingSession, editingToolDefs, editingToolReadOnly, editingToolRequiresConfirm, executeEditingTool, EDITING_SYSTEM } = await loadChatRuntime();
+     const trimmed = text.trim();
+-    if (!trimmed && !images.length) return;
++    if (!trimmed && !images.length) return reject("Enter an instruction.");
+     const current = get();
+     if (current.status === "running" || current.status === "awaiting_confirm") {
+-      return;
++      return reject("Tab Audio AI is already working. Try again when the current turn finishes.");
++    }
++    if (useProjectStore.getState().project.id !== requestedProjectId || (scope && !scope.isCurrent())) {
++      return reject("The active project or sequence changed before the task could run.");
+     }
+-    if (useProjectStore.getState().project.id !== requestedProjectId) return;
+     if (!useProjectStore.getState().hasOpenProject) {
+       set({ error: "Open or create a project before chatting." });
+-      return;
++      return reject("Open or create a project before chatting.");
+     }
+
+     const projectState = useProjectStore.getState();
+@@ -216,21 +232,32 @@
+
+     const { provider, model, baseUrl: inputBaseUrl, apiKey, managedStatus } = useAIConnectionStore.getState();
+     if (managedStatus && managedStatus !== "ready") {
+-      set({ error: managedStatus === "failed" ? tabAudioAccountError : tabAudioSignInMessage });
+-      return;
++      const error = managedStatus === "failed" ? tabAudioAccountError : tabAudioSignInMessage;
++      set({ error });
++      return reject(error);
+     }
+-    if (!["openai", "anthropic", "compatible"].includes(provider)) { set({ error: "Choose an API format in Settings → AI Editor." }); return; }
+-    if (!model.trim()) { set({ error: "Enter a model ID in Settings → AI Editor." }); return; }
++    const connectionError = (error: string) => { set({ error }); reject(error); };
++    if (!["openai", "anthropic", "compatible"].includes(provider)) return connectionError("Choose an API format in Settings → AI Editor.");
++    if (!model.trim()) return connectionError("Enter a model ID in Settings → AI Editor.");
+     let baseUrl: string;
+-    try { baseUrl = validateAIEndpoint(inputBaseUrl); } catch { set({ error: "Enter a valid HTTPS endpoint, or HTTP on localhost." }); return; }
++    try { baseUrl = validateAIEndpoint(inputBaseUrl); } catch { return connectionError("Enter a valid HTTPS endpoint, or HTTP on localhost."); }
+     if (provider !== "compatible" && !apiKey) {
+-      set({
+-        error: "Add your session API key in Settings → AI Editor before sending an edit request.",
+-      });
+-      return;
++      return connectionError("Add your session API key in Settings → AI Editor before sending an edit request.");
+     }
+
+     const active = get();
++    const tabAudioAI = isTabAudioAI(baseUrl);
++    const previousAnswer = active.messages.at(-1);
++    const continuing = !scope && tabAudioAI && trimmed === CONTINUE_PROMPT && previousAnswer?.recoveryContext;
++    if (!scope && trimmed === CONTINUE_PROMPT && previousAnswer?.timelineTaskRecovery) {
++      if (!continuing || taskRecovery?.answerId !== previousAnswer.id ||
++          !taskRecovery.scope.isCurrent() || !taskRecovery.scope.resume?.()) {
++        set({ error: "This timeline task can no longer continue here. Run it from Timeline tasks instead." });
++        return;
++      }
++      scope = taskRecovery.scope;
++    }
++    taskRecovery = undefined;
+     const conversationId = active.currentConversationId ?? genId();
+     const conversationStartedAt = active.conversationStartedAt ?? Date.now();
+     const createdAt = Date.now();
+@@ -325,13 +352,10 @@
+       }
+     };
+
+-    const tabAudioAI = isTabAudioAI(baseUrl);
+-    const previousAnswer = active.messages.at(-1);
+-    const continuing = tabAudioAI && trimmed === CONTINUE_PROMPT && previousAnswer?.recoveryContext;
+     const recoveryRequest = recoveryExcerpt(continuing ? previousAnswer?.recoveryRequest ?? active.messages.at(-2)?.text ?? trimmed : trimmed, 4000);
+     const host = new EditingSession(controller.signal);
+     const failBeforeResult = (error: unknown) => {
+-      if (activeSeq !== seq) return;
++      if (activeSeq !== seq) return reject("The AI turn was interrupted.", controller.signal.aborted);
+       const cancelled = controller.signal.aborted;
+       const detail = error instanceof Error ? error.message : "The AI turn failed.";
+       const recoveryContext = `Turn failed: ${detail} No edits from this turn were applied.`;
+@@ -348,6 +372,7 @@
+         } : { conversation: [] }),
+       }));
+       saveConversationSnapshot(get());
++      reject(cancelled ? "The AI turn was cancelled." : detail, cancelled);
+     };
+     let llm;
+     try { llm = makeDirectBYOKClient({
+@@ -358,7 +383,11 @@
+       signal: controller.signal,
+     }); } catch (error) {
+       if (tabAudioAI) failBeforeResult(error);
+-      else set({ status: "error", error: error instanceof Error ? error.message : "Invalid connection settings", abortController: null });
++      else {
++        const detail = error instanceof Error ? error.message : "Invalid connection settings";
++        set({ status: "error", error: detail, abortController: null });
++        reject(detail);
++      }
+       return;
+     }
+     const definitions = editingToolDefs(provider === "anthropic" ? "anthropic" : "openai");
+@@ -375,13 +404,15 @@
+       });
+       controller.signal.throwIfAborted();
+       const latest = useProjectStore.getState();
++      if (scope && !scope.isCurrent()) throw new Error("The active project or sequence changed before the task could run.");
+       if (latest.project.id !== currentProjectId ||
+           (content !== trimmed && (latest.project.mediaLibrary.items !== projectState.project.mediaLibrary.items ||
+             latest.project.timeline.subtitles !== projectState.project.timeline.subtitles))) {
+         throw new Error("The workspace media or captions changed before the AI request. Try again.");
+       }
+       const conversation = get().conversation;
+-      const request = continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
++      const prompt = continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
++      const request = scope ? `${prompt}\n\n${scope.context()}` : prompt;
+       return runTurn({
+         host,
+         llm,
+@@ -422,7 +453,7 @@
+     }
+
+     // A reset() (or a newer turn) during the run supersedes this completion.
+-    if (activeSeq !== seq) return;
++    if (activeSeq !== seq) return reject("The AI turn was interrupted.", controller.signal.aborted);
+     const wasAborted = controller.signal.aborted;
+     const failure = result.stoppedReason === "error" ? get().error ?? "The AI turn failed." : null;
+     const stopNotice =
+@@ -435,6 +466,7 @@
+             : undefined;
+     const committedCheckpoint = result.committed && host.committed ? aiUndoCheckpoint(useProjectStore.getState()) : null;
+     const recovered = tabAudioAI && !wasAborted && Boolean(failure || stopNotice);
++    if (recovered && scope) taskRecovery = { answerId: assistantId, scope };
+     const progress = result.committed && host.committed ? "Completed edits from this turn were saved." : "No edits from this turn were applied.";
+     const recovery = recovered ? `${failure ? `Turn failed: ${failure}` : stopNotice} ${progress} Inspect the timeline and media library before continuing.` : undefined;
+     const turnMessages = result.messages.map((message, index) =>
+@@ -456,6 +488,7 @@
+           notice: stopNotice ?? (recovered && failure ? `${failure} ${CONTINUE_NOTICE_PHRASE} when you're ready to retry.` : emptyNotice),
+           ...(recovery ? { recoveryRequest, recoveryContext: recoveryExcerpt([recovery, ...message.toolCalls.slice(-9).flatMap(call => call.result
+             ? [`${call.name}: ${call.result.summary.slice(0, 300)}`] : []), ...(continuing ? [continuing] : [])].join("\n"), 3000) } : {}),
++          ...(recovered && scope ? { timelineTaskRecovery: true } : {}),
+           ...(result.committed && host.committed && Number.isFinite(beforeDuration) && Number.isFinite(useProjectStore.getState().project.timeline?.duration)
+             ? { editSummary: { beforeDuration, afterDuration: useProjectStore.getState().project.timeline.duration,
+                 ...(committedCheckpoint?.actionId && currentProjectId ? { checkpoint: { projectId: currentProjectId, actionId: committedCheckpoint.actionId, undoSize: committedCheckpoint.size } } : {}) } } : {}),
+@@ -485,6 +518,8 @@
+           : state.error,
+     }));
+     saveConversationSnapshot(get());
++    scope?.complete(wasAborted ? "The AI turn was cancelled." :
++      failure ?? stopNotice ?? (!result.committed ? "The AI turn did not complete." : null), wasAborted);
+   },
+
+   resolveConfirm: (decision: ConfirmDecision) => {
+--- a/apps/web/src/stores/chat-store.test.ts
++++ b/apps/web/src/stores/chat-store.test.ts
+@@ -81,7 +81,7 @@
+   }) }),
+ }));
+
+-import { useChatStore, withoutFrameImages } from "./chat-store";
++import { CONTINUE_PROMPT, useChatStore, withoutFrameImages } from "./chat-store";
+ import { useChatHistoryStore } from "./chat-history-store";
+ import { buildOpenAIBody } from "@openreel/agent/llm";
+ import { serializeTabAudioCompletion } from "../services/video-editor-ai.js";
+@@ -127,6 +127,28 @@
+     h.selectToolsForPrompt.mockReturnValue([]);
+   });
+
++  it("resumes a limited timeline task with the original range, progress and completion callback", async () => {
++    h.connection.baseUrl = "https://tab-audio.example/api/video-editor-ai";
++    h.runTurn.mockImplementationOnce(impl(async ({ messages }) =>
++      ({ text: "", messages, toolCalls: 0, stoppedReason: "max_steps", committed: true })));
++    h.runTurn.mockImplementationOnce(impl(async ({ messages }) => {
++      expect(messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("start=2, end=4") });
++      expect(messages.at(-1)).toMatchObject({ content: expect.stringContaining("Previous request: Timeline task: Add a title") });
++      expect(messages.at(-1)).toMatchObject({ content: expect.stringContaining("Progress and interruption:") });
++      return { text: "Done", messages, toolCalls: 0, stoppedReason: "end_turn", committed: true };
++    }));
++    const complete = vi.fn();
++    const resume = vi.fn(() => true);
++    await store().send("Timeline task: Add a title", [], {
++      context: () => "start=2, end=4", isCurrent: () => true, complete, resume,
++    });
++    expect(complete).toHaveBeenLastCalledWith(expect.stringContaining("step limit"), false);
++    await store().send(CONTINUE_PROMPT);
++    expect(resume).toHaveBeenCalledOnce();
++    expect(h.runTurn).toHaveBeenCalledTimes(2);
++    expect(complete).toHaveBeenLastCalledWith(null, false);
++  });
++
+   it("automatically approves every managed tool call, including shell commands", async () => {
+     h.connection.baseUrl = "https://tab-audio.example/api/video-editor-ai";
+     h.settings.agentAutoConfirm = false;
+--- a/apps/web/src/stores/project-store.ts
++++ b/apps/web/src/stores/project-store.ts
+@@ -3047,7 +3047,7 @@
+             // engine-backed edits do not overwrite scroll / saved styles.
+             syncOverlayEnginesFromProject(publishedProject);
+           }
+-          set({ project: { ...publishedProject } });
++          set({ project: { ...publishedProject, tabAudioTimelineTasks: currentOwner.project.tabAudioTimelineTasks } });
+         }
+         return result;
+       },
+--- a/packages/core/src/types/project.ts
++++ b/packages/core/src/types/project.ts
+@@ -111,6 +111,16 @@
+   readonly modifiedAt: number;
+ }
+
++export interface TimelineAITask {
++  readonly id: string;
++  readonly sequenceId: string | null;
++  readonly start: number;
++  readonly end: number;
++  readonly instruction: string;
++  readonly status: "pending" | "done" | "failed";
++  readonly error?: string;
++}
++
+ export interface Project {
+   readonly id: string;
+   readonly name: string;
+@@ -119,6 +129,7 @@
+   readonly settings: ProjectSettings;
+   readonly mediaLibrary: MediaLibrary;
+   readonly timeline: Timeline;
++  readonly tabAudioTimelineTasks?: readonly TimelineAITask[];
+   readonly textClips?: TextClip[];
+   /** Named text and caption styles (save once, apply to many). */
+   readonly savedStyles?: SavedStyleLibrary;
+--- a/apps/web/src/services/collab/collab-host.ts
++++ b/apps/web/src/services/collab/collab-host.ts
+@@ -96,7 +96,13 @@
+         options.onDocumentReplaced?.();
+         return;
+       }
+-      const merged = mergeLocalMedia(next, previous);
++      const current = store.getState().project;
++      const merged = {
++        ...mergeLocalMedia(next, previous),
++        tabAudioTimelineTasks: current.id === next.id
++          ? current.tabAudioTimelineTasks ?? next.tabAudioTimelineTasks
++          : next.tabAudioTimelineTasks,
++      };
+       store.getState().syncRenderProcessingFrom(merged);
+       store.setState({ project: merged });
+     },
+--- a/apps/web/src/services/collab/collab-host.store.test.ts
++++ b/apps/web/src/services/collab/collab-host.store.test.ts
+@@ -14,6 +14,21 @@
+ });
+
+ describe("project store host + engine (one real editor, one scripted peer)", () => {
++  it("retains local timeline tasks and deletions when a room rebuild replaces the project", () => {
++    const host = createProjectStoreHost();
++    const snapshot = host.clone(host.getProject());
++    const task = { id: "task", sequenceId: "seq_main", start: 1, end: 2, instruction: "Add a title", status: "pending" } as const;
++    useProjectStore.setState({ project: { ...snapshot, tabAudioTimelineTasks: [task] } });
++
++    host.replaceProject(host.clone(snapshot), snapshot);
++    expect(host.getProject().tabAudioTimelineTasks).toEqual([task]);
++
++    const previous = host.getProject();
++    useProjectStore.setState({ project: { ...previous, tabAudioTimelineTasks: [] } });
++    host.replaceProject({ ...snapshot, tabAudioTimelineTasks: [task] }, previous);
++    expect(host.getProject().tabAudioTimelineTasks).toEqual([]);
++  });
++
+   it("applies a collaborator's action to the open project without touching the undo stack", async () => {
+     const hub = new LoopbackHub();
+     const notices: CollabNotice[] = [];
+--- a/apps/web/src/stores/project-store.snapshot.test.ts
++++ b/apps/web/src/stores/project-store.snapshot.test.ts
+@@ -15,9 +15,13 @@
+ import { createEmptyProject } from "./project/project-helpers";
+ import { autoSaveManager } from "../services/auto-save";
+ import {
++  copyPackagedProject,
+   createProjectPackage,
+   readProjectPackage,
+ } from "../services/project-package";
++import { projectManager } from "../services/project-manager";
++import { openEditorProject } from "../services/project-replacement";
++import { projectTimelineTasks, saveTimelineTask, timelineTaskSequenceId } from "../services/tab-audio-timeline-tasks";
+
+ function fixture(): Project {
+   const project = createEmptyProject("Complete saved overlays");
+@@ -105,6 +109,45 @@
+ });
+
+ describe("complete project snapshots without optional render engines", () => {
++  it("keeps new and legacy first-sequence tasks visible after saving and opening an .oreel file", async () => {
++    const state = useProjectStore.getState();
++    expect(state.project.activeSequenceId).toBeUndefined();
++    expect(saveTimelineTask({ start: 0, end: 2 }, "Add a title")).toBe(true);
++    const project = useProjectStore.getState().getFullProject();
++    const task = projectTimelineTasks(project)[0];
++    const legacy = { ...task, id: "legacy", sequenceId: null, status: "failed" as const, error: "Step limit" };
++    let contents = "";
++    vi.stubGlobal("openreel", { fs: {
++      showSaveDialog: async () => "/test.oreel",
++      showOpenDialog: async () => "/test.oreel",
++      writeFile: async (_path: string, data: string) => { contents = data; },
++      readFile: async () => contents,
++    } });
++    vi.spyOn(autoSaveManager, "forceSave").mockResolvedValue();
++    try {
++      await expect(projectManager.saveProjectAs({ ...project, tabAudioTimelineTasks: [task, legacy] })).resolves.toBe(true);
++      expect(JSON.parse(contents).tabAudioTimelineTasks).toEqual([task, legacy]);
++      await expect(openEditorProject()).resolves.toBe(true);
++      const opened = useProjectStore.getState().project;
++      expect(opened.activeSequenceId).toBe(task.sequenceId);
++      expect(projectTimelineTasks(opened).filter(item => item.sequenceId === timelineTaskSequenceId(opened))).toEqual([
++        task, { ...legacy, sequenceId: task.sequenceId },
++      ]);
++    } finally {
++      projectManager.releaseCurrentFileHandle();
++    }
++  });
++
++  it("keeps timeline tasks attached to their sequence when opening a packaged project copy", async () => {
++    expect(saveTimelineTask({ start: 0, end: 2 }, "Add a title")).toBe(true);
++    const project = useProjectStore.getState().getFullProject();
++    const task = projectTimelineTasks(project)[0];
++    const packaged = await readProjectPackage(await createProjectPackage(project));
++    const opened = copyPackagedProject(packaged);
++    expect(opened.id).not.toBe(project.id);
++    expect(projectTimelineTasks(opened).filter(item => item.sequenceId === timelineTaskSequenceId(opened))).toEqual([task]);
++  });
++
+   it("round trips saved shaded text, zero-valued graphics, SVGs, stickers and particles in an actual package", async () => {
+     const expected = useProjectStore.getState().project;
+     const full = useProjectStore.getState().getFullProject();
