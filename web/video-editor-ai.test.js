@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertTabAudioTool, editorAIRequestLimit, pageTextClips, serializeTabAudioCompletion, tabAudioTools } from "./video-editor-ai.js";
 import { CREATIVE_TOOL_DESCRIPTIONS, CREATIVE_TOOL_NAMES, CREATIVE_TOOL_SCHEMAS } from "./video-editor-creative-tools.js";
+import { VIDEOAGENT_TOOL_DESCRIPTIONS, VIDEOAGENT_TOOL_NAMES, VIDEOAGENT_TOOL_SCHEMAS } from "./video-editor-videoagent.js";
 import { appendMediaMentionContext } from "./video-editor-mentions.js";
 import { completeEditorTurn, editorAIBackends, editorAIInput, editorAIRequestBudget, logEditorTurn } from "../worker/video-editor-ai.js";
 
@@ -283,6 +284,16 @@ test("hosted AI advertises and dispatches Creative Studio tools and knows how to
   assert.deepEqual(input.tools, tools.map(tool => tool.function));
   for (const name of CREATIVE_TOOL_NAMES) assert.ok(input.messages[0].content.includes(name), name);
   assert.match(input.messages[0].content, /use add_clip with their returned mediaId/);
+});
+
+test("hosted AI advertises and dispatches VideoAgent source analysis tools", () => {
+  const tools = VIDEOAGENT_TOOL_NAMES.map(name => ({ type: "function",
+    function: { name, description: VIDEOAGENT_TOOL_DESCRIPTIONS[name], parameters: VIDEOAGENT_TOOL_SCHEMAS[name] } }));
+  assert.deepEqual(tabAudioTools(tools), tools);
+  for (const name of VIDEOAGENT_TOOL_NAMES) assert.doesNotThrow(() => assertTabAudioTool(name));
+  const input = editorAIInput({ tools, messages: [{ role: "user", content: "Find cuts in the footage." }] });
+  assert.deepEqual(input.tools, tools.map(tool => tool.function));
+  for (const name of VIDEOAGENT_TOOL_NAMES) assert.ok(input.messages[0].content.includes(name), name);
 });
 
 test("hosted AI compacts large and older tool replies while preserving the newest replies and tool IDs", () => {
