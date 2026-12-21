@@ -1,4 +1,5 @@
 export const WINDOW_SECONDS = 30;
+const roundTime = time => Math.round(time * 1e6) / 1e6;
 const MAX_SCANS = 24;
 const MAX_SAMPLES = 1800;
 const scans = new Map();
@@ -187,8 +188,9 @@ export async function detectScenesForMedia(mediaId, blob, {
     const scenes = cuts.slice(0, -1).map((cut, index) => {
       const shotEnd = index === cuts.length - 2 ? end : start + cuts[index + 1];
       const shotStart = start + cut;
-      return { sceneId: `${prefix}${index + 1}`, number: index + 1, start: shotStart, end: shotEnd, duration: shotEnd - shotStart,
-        windowCount: Math.ceil((shotEnd - shotStart) / WINDOW_SECONDS) };
+      const duration = roundTime(shotEnd - shotStart);
+      return { sceneId: `${prefix}${index + 1}`, number: index + 1, start: shotStart, end: shotEnd, duration,
+        windowCount: Math.max(1, Math.ceil(duration / WINDOW_SECONDS)) };
     });
     scan = { key, prefix, mediaId, scope, source: new WeakRef(fileHandle ?? blob), revision: fileHandle ? fileRevision(blob) : null,
       sampleFrames, duration, scenes };
@@ -233,15 +235,18 @@ export async function getSceneForMedia(mediaId, sceneId, {
   if (!scene || scene.sceneId !== sceneId) throw new Error("Shot ID not found. Run detect_scenes for this video first.");
   range(windowIndex, 0, scene.windowCount - 1, "Window index", true);
   rememberScan(scan);
-  const start = scene.start + windowIndex * WINDOW_SECONDS;
-  const end = Math.min(start + WINDOW_SECONDS, scene.end);
+  const start = Math.min(scene.start + windowIndex * WINDOW_SECONDS, scene.end);
+  const end = windowIndex === scene.windowCount - 1 ? scene.end : Math.min(start + WINDOW_SECONDS, scene.end);
+  if (start >= end) throw new Error("Window index does not select a playable range.");
   const result = {
     ...scene, mediaId, previousSceneId: scan.scenes[index - 1]?.sceneId ?? null,
     nextSceneId: scan.scenes[index + 1]?.sceneId ?? null, window: { index: windowIndex, start, end },
     clip: { mediaId, inPoint: scene.start, outPoint: scene.end },
   };
   if (includeFrames) {
-    result.frames = await extractFrames(blob, [0.15, 0.5, 0.85].map(fraction => start + (end - start) * fraction), { signal });
+    const timestamps = [0.15, 0.5, 0.85].map(fraction => Math.min(start + (end - start) * fraction, end))
+      .filter(time => time < end);
+    result.frames = await extractFrames(blob, timestamps, { signal });
     signal?.throwIfAborted();
   }
   return result;

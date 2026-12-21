@@ -233,6 +233,28 @@ test("subclip shots use source times, page within bounds, and invalidate scans w
   await assert.rejects(page(0), /no playable source range/);
 });
 
+test("a frame-aligned 30-second subclip has one playable scene window", async () => {
+  const blob = new Blob(["video"]);
+  const start = 74 / 29.97;
+  const end = start + 30;
+  assert.ok(end - start > 30);
+  const sourceRange = { start, end };
+  const extractFrames = async (_blob, times) => times.map(time => ({ time }));
+  const { scenes: [scene] } = await detectScenesForMedia("window-rounding", blob, {
+    sourceRange, sampleFrames: async () => ({ duration: 40, samples: [] }),
+  });
+  assert.equal(scene.duration, 30);
+  assert.equal(scene.windowCount, 1);
+  const inspect = windowIndex => getSceneForMedia("window-rounding", scene.sceneId, {
+    sourceRange, windowIndex, includeFrames: true, extractFrames,
+  }, blob);
+  const result = await inspect(0);
+  assert.deepEqual(result.window, { index: 0, start, end });
+  assert.equal(result.frames.length, 3);
+  assert.ok(result.frames.every(({ time }) => time >= start && time < end));
+  await assert.rejects(inspect(1), /Window index/);
+});
+
 test("subclip audio measures only selected samples and reports beats in source time", async () => {
   const blob = new Blob(["audio"]);
   const samples = new Float32Array(6000);
