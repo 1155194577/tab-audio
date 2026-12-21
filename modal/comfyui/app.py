@@ -15,7 +15,6 @@ import uuid
 
 import modal
 from modal.exception import FunctionTimeoutError, OutputExpiredError, TimeoutError as ModalTimeoutError
-from image_to_3d import FORMATS, GLB_LIMIT, IMAGE_LIMIT, textured_glb, validate_image
 
 
 app = modal.App("tab-audio-comfyui")
@@ -217,6 +216,8 @@ def generate_3d(graph, job_folder, owner):
 @app.function(image=image_to_3d_gpu, gpu="L4", cpu=2, memory=16384, timeout=900, max_containers=2,
               volumes={str(output_dir): outputs}, block_network=True)
 def generate_image_to_3d(source, media_type, job_folder):
+    from image_to_3d import GLB_LIMIT, textured_glb
+
     try:
         glb = textured_glb(source, media_type)
     except ValueError as error:
@@ -291,6 +292,7 @@ def create_api(token):
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse, StreamingResponse
     from catalog import MODEL_FOLDERS, MODEL_SUFFIXES, MODELS, PACKS, catalog, model_source
+    from image_to_3d import FORMATS, IMAGE_LIMIT, validate_image
     from workflow import NODES, workflow_for_run
 
     web = FastAPI(title="Tab Audio ComfyUI Backend", version="1.1.0", docs_url=None, redoc_url=None)

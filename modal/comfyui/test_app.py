@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import unittest
 from io import BytesIO
 from unittest.mock import AsyncMock, patch
@@ -115,6 +117,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 
 
 class JobTests(unittest.TestCase):
+    def test_existing_workers_can_import_app_without_image_to_3d(self):
+        subprocess.run([sys.executable, "-c", "import sys; sys.modules['image_to_3d'] = None; import app"], check=True)
+
     @patch("app.subprocess.Popen")
     @patch("app.comfy_request")
     @patch("app.modal.FunctionCall.from_id")
