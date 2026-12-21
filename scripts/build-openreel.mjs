@@ -18,6 +18,10 @@ const overlays = [
   ["scripts/openreel-zh-CN.json", "packages/i18n/src/tab-audio-zh-CN.json"],
   ["web/video-api.js", "apps/web/src/services/video-api.js"],
   ["web/video-editor-transcribe.js", "apps/web/src/services/video-editor-transcribe.js"],
+  ["web/video-editor-voicestudio.js", "apps/web/src/services/video-editor-voicestudio.js"],
+  ["scripts/openreel-video-editor-voicestudio.d.ts", "apps/web/src/services/video-editor-voicestudio.d.ts"],
+  ["scripts/openreel-tab-audio-voicestudio.ts", "apps/web/src/services/tab-audio-voicestudio.ts"],
+  ["scripts/openreel-tab-audio-voicestudio-ui.d.ts", "apps/web/src/services/tab-audio-voicestudio-ui.d.ts"],
   ["scripts/openreel-video-editor-transcribe.d.ts", "apps/web/src/services/video-editor-transcribe.d.ts"],
   ["scripts/openreel-video-editor-shell.d.ts", "apps/web/src/services/video-editor-shell.d.ts"],
   ["web/video-editor-handoff.js", "apps/web/src/services/video-editor-handoff.js"],
@@ -68,7 +72,8 @@ const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patc
   "openreel-tab-audio-text-ux.patch", "openreel-zh-copy.patch", "openreel-minimal.patch",
   "openreel-tab-audio-turn-recovery.patch", "openreel-tab-audio-managed-ai.patch",
   "openreel-tab-audio-timeline-tasks.patch", "openreel-tab-audio-workspaces.patch",
-  "openreel-tab-audio-creative.patch", "openreel-tab-audio-videoagent.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-creative.patch", "openreel-tab-audio-videoagent.patch",
+  "openreel-tab-audio-voicestudio.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
@@ -76,7 +81,7 @@ for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) =
     "worker/auth.js", ticketBridge, "web/tickets.jsx", shellBridge, creativeBridge,
     workspaceBridge, "web/video-editor-workspaces.jsx", "web/video-editor-workspaces.js",
     "web/openreel-creative.jsx", "web/video-editor-creative-encode.js", "web/video-editor-custom-effects.js", "web/video-editor-3d.js", "web/video-editor-maps.js",
-    "web/openreel-videoagent.jsx", videoAgentBridge,
+    "web/openreel-videoagent.jsx", "web/openreel-voicestudio.jsx", videoAgentBridge,
     "web/theme.js", "web/comfy-graph.js", "web/openreel-comfy.jsx", "web/openreel-minimal.jsx", "web/openreel-timeline-tasks.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
@@ -110,6 +115,7 @@ for (const [from, to] of overlays) copyFileSync(join(root, from), join(source, t
 run(join(root, "node_modules/.bin/esbuild"), [
   `tab-audio-account=${accountBridge}`, `tab-audio-account-panel=${accountPanelBridge}`,
   "tab-audio-comfy-ui=web/openreel-comfy.jsx",
+  "tab-audio-voicestudio-ui=web/openreel-voicestudio.jsx",
   "tab-audio-creative-ui=web/openreel-creative.jsx",
   "tab-audio-videoagent-ui=web/openreel-videoagent.jsx",
   `video-editor-videoagent=${videoAgentBridge}`,

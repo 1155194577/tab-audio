@@ -1,0 +1,531 @@
+--- a/apps/web/src/components/editor/inspector/TextToSpeechPanel.tsx
++++ b/apps/web/src/components/editor/inspector/TextToSpeechPanel.tsx
+@@ -5,12 +5,10 @@
+   cn,
+   Card,
+ } from "@openreel/ui";
+-import React, { useState } from "react";
++import React, { useEffect, useState } from "react";
+ import {
+-  Mic,
+   Loader2,
+   Volume2,
+-  Settings,
+   Sparkles,
+   AlertTriangle,
+ } from "@/icons/lucide-compat";
+@@ -28,6 +26,7 @@
+ import { EnhancedTextPreview } from "./EnhancedTextPreview";
+ import { AudioResult } from "./AudioResult";
+ import { useT } from "@openreel/i18n/react";
++import { VoiceStudioConnection, VoiceStudioSpeed } from "../../../services/tab-audio-voicestudio-ui.js";
+ 
+ export const TextToSpeechPanel: React.FC = () => {
+   if (import.meta.env.BASE_URL === "/video/editor/") {
+@@ -44,16 +43,13 @@
+     defaultLlmProvider,
+     llmBaseUrl,
+     llmModel,
+-    openSettings,
+-    settingsOpen,
+-    configuredServices,
+     elevenLabsModel,
++    setElevenLabsModel,
+     favoriteVoices,
+   } = useSettingsStore();
+ 
+-  const hasElevenLabsKey = configuredServices.includes("elevenlabs");
+-
+   const [text, setText] = useState("");
++  const [speed, setSpeed] = useState("1");
+   const [selectedVoice, setSelectedVoice] = useState<string>(
+     favoriteVoices.length > 0 ? favoriteVoices[0].voiceId : "",
+   );
+@@ -61,21 +57,23 @@
+   const [enhanceText, setEnhanceText] = useState(false);
+   const [enhancedPreview, setEnhancedPreview] = useState<string | null>(null);
+ 
+-  const {
+-    allVoices,
+-    allModels,
+-    isLoadingVoices,
+-    isLoadingModels,
+-    generateWithElevenLabs,
+-    enhanceViaLlm,
+-  } = useElevenLabsApi({
+-    hasElevenLabsKey,
+-    settingsOpen,
++  const voiceStudio = useElevenLabsApi({
+     elevenLabsModel,
+     defaultLlmProvider,
+     llmBaseUrl,
+     llmModel,
++    speed: Number(speed),
+   });
++  const { allVoices, allModels, health, checkingHealth, generateSpeech: generateVoice, enhanceViaLlm } = voiceStudio;
++  const voiceId = allVoices.some(voice => voice.voice_id === selectedVoice)
++    ? selectedVoice : allVoices.find(voice => voice.voice_id === "default")?.voice_id ?? allVoices[0]?.voice_id ?? "";
++  const validSpeed = Number(speed) >= 0.25 && Number(speed) <= 4;
++
++  useEffect(() => {
++    if (allModels.length && !allModels.some(model => model.model_id === elevenLabsModel)) {
++      setElevenLabsModel(allModels.find(model => model.model_id === "eleven_v3")?.model_id ?? allModels[0].model_id);
++    }
++  }, [allModels, elevenLabsModel, setElevenLabsModel]);
+ 
+   const {
+     isGenerating,
+@@ -94,13 +92,13 @@
+     addToTimeline,
+     downloadAudio,
+   } = useTtsActions({
+-    selectedVoice,
++    selectedVoice: voiceId,
+     text,
+     enhanceText,
+     enhancedPreview,
+     allVoices,
+     favoriteVoices,
+-    generateWithElevenLabs,
++    generateWithElevenLabs: generateVoice,
+     enhanceViaLlm,
+     setText,
+     setError,
+@@ -114,41 +112,15 @@
+   };
+ 
+   const charCount = text.length;
+-  const maxChars = 5000;
++  const maxChars = 4096;
+ 
+   return (
+     <div className="space-y-3 w-full min-w-0 max-w-full">
+       <audio ref={audioRef as React.RefObject<HTMLAudioElement>} onEnded={handleAudioEnded} className="hidden" />
+ 
+-      <Card className="min-w-0 rounded-[7px] shadow-none bg-status-success/10 text-fg p-2 flex items-center justify-between border border-primary/30"
+-      >
+-        <div className="flex items-center gap-2">
+-          <Mic size={16} className="text-primary" aria-hidden />
+-          <div className="flex flex-col gap-0.5 min-w-0">
+-            <span className="text-fg font-bold block text-[11px]">
+-              {t("Text to Speech")}
+-            </span>
+-            <span className="text-fg-2 font-normal block text-[9px]">
+-              {t("User-keyed ElevenLabs voice generation")}
+-            </span>
+-          </div>
+-        </div>
+-        <Button variant="ghost" size="icon-sm" onClick={() => openSettings("api-keys")} type="button" aria-label={t("API Key Settings")} title={t("API Key Settings")} className="inline-flex shrink-0 items-center justify-center rounded-[7px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-7 w-7 bg-transparent hover:bg-bg-2 text-fg-3 hover:text-fg">
+-          {<Settings size={14} aria-hidden />}
+-        </Button>
+-      </Card>
+-
+-      {!hasElevenLabsKey && (
+-        <Card className="min-w-0 rounded-[7px] shadow-none bg-status-warning/10 text-fg p-2 border border-amber-500/30">
+-          <span className="font-normal text-[10px] text-amber-400">
+-            {t("Add your ElevenLabs API key to enable speech generation. OpenReel no longer hosts a speech server.")}
+-          </span>
+-        </Card>
+-      )}
+-
+-      {hasElevenLabsKey && (
+-        <ModelSelector allModels={allModels} isLoadingModels={isLoadingModels} />
+-      )}
++      <VoiceStudioConnection {...voiceStudio} onCloned={setSelectedVoice} busy={isGenerating} t={t} />
++      <ModelSelector allModels={allModels} isLoadingModels={checkingHealth} />
++      <VoiceStudioSpeed value={speed} onChange={setSpeed} t={t} />
+ 
+       <div className="space-y-2">
+         <ShadcnLabel className="block min-w-0 space-y-1.5">
+@@ -202,10 +174,10 @@
+       </div>
+ 
+       <VoiceBrowser
+-        selectedVoice={selectedVoice}
++        selectedVoice={voiceId}
+         onSelectVoice={setSelectedVoice}
+         allVoices={allVoices}
+-        isLoadingVoices={isLoadingVoices}
++        isLoadingVoices={checkingHealth}
+       />
+ 
+       {error && (
+@@ -214,11 +186,6 @@
+           <span className="font-normal text-[10px] text-red-400">
+             {error}
+           </span>
+-          {(error.includes("API key") || error.includes("Session locked") || error.includes("Unlock")) && (
+-            <Button onClick={() => openSettings("api-keys")} type="button" aria-label={t("Open Settings")} className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[7px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-7 px-2.5 border border-border bg-bg-2 text-fg-2 hover:bg-bg-3 hover:text-fg shrink-0 text-[9px]">
+-              <span className="truncate">{t("Open Settings")}</span>
+-            </Button>
+-          )}
+         </Card>
+       )}
+ 
+@@ -241,7 +208,7 @@
+         </Button>
+       )}
+ 
+-      <Button onClick={generateSpeech} type="button" aria-label={(isGenerating ? "Generating..." : "Generate Speech").trim() || undefined} disabled={(isGenerating || !hasElevenLabsKey || !text.trim() || !selectedVoice || (enhanceText && !enhancedPreview)) || (isGenerating)} className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[7px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-8 px-3 text-[12px] bg-accent text-accent-fg hover:bg-accent/90 w-full">
++      <Button onClick={generateSpeech} type="button" aria-label={(isGenerating ? "Generating..." : "Generate Speech").trim() || undefined} disabled={isGenerating || checkingHealth || !health?.ok || !validSpeed || !text.trim() || !voiceId || (enhanceText && !enhancedPreview)} className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[7px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-8 px-3 text-[12px] bg-accent text-accent-fg hover:bg-accent/90 w-full">
+         {(isGenerating) ? <span aria-hidden className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent opacity-80" /> : <span className="flex h-4 w-4 shrink-0 items-center justify-center">{isGenerating ? (
+             <Loader2 size={14} className="animate-spin" aria-hidden />
+           ) : (
+@@ -274,7 +241,7 @@
+       )}
+ 
+       <span className="text-fg-2 font-normal block text-[9px] text-center">
+-        {t("Powered by ElevenLabs ·")} {getSelectedModelName()}
++        VoiceStudio · {getSelectedModelName()}
+       </span>
+     </div>
+   );
+--- a/apps/web/src/components/editor/inspector/VoiceBrowser.tsx
++++ b/apps/web/src/components/editor/inspector/VoiceBrowser.tsx
+@@ -14,7 +14,6 @@
+   StarOff,
+   ChevronDown,
+   Loader2,
+-  Settings,
+ } from "@/icons/lucide-compat";
+ 
+ 
+@@ -43,7 +42,6 @@
+     favoriteVoices,
+     addFavoriteVoice,
+     removeFavoriteVoice,
+-    openSettings,
+   } = useSettingsStore();
+ 
+   const [voiceSearch, setVoiceSearch] = useState("");
+@@ -192,12 +190,8 @@
+             <div className="max-h-48 overflow-y-auto">
+               {filteredVoices.length === 0 ? (
+                 <div className="p-3 text-center text-[10px] text-fg-3">
+-                  {isLoadingVoices ? t("Loading voices...") : allVoices.length === 0 ? (
+-                    <Button onClick={() => openSettings("api-keys")} type="button" aria-label={t("Unlock session to browse voices")} className="min-w-0 justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-8 text-[12px] hover:text-fg inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 hover:bg-amber-500/25 transition-colors font-medium">
+-                      <span className="flex h-4 w-4 shrink-0 items-center justify-center">{<Settings size={12} />}</span>
+-                      <span className="truncate">{t("Unlock session to browse voices")}</span>
+-                    </Button>
+-                  ) : t("No voices match your search")}
++                  {isLoadingVoices ? t("Loading voices...") : allVoices.length === 0
++                    ? t("No VoiceStudio voices available") : t("No voices match your search")}
+                 </div>
+               ) : (
+                 filteredVoices.map((voice) => {
+--- a/apps/web/src/components/editor/inspector/hooks/useElevenLabsApi.ts
++++ b/apps/web/src/components/editor/inspector/hooks/useElevenLabsApi.ts
+@@ -1,193 +1,31 @@
+-import { useState, useCallback, useRef, useEffect } from "react";
++import { useCallback } from "react";
+ import type { LlmProvider } from "../../../../stores/settings-store";
+ import { useSettingsStore } from "../../../../stores/settings-store";
+ import { isSessionUnlocked, getSecret } from "../../../../services/secure-storage";
+ import { apiFetch } from "../../../../services/api-proxy";
+ import { tabAudioCompletion, tabAudioEditor, tabAudioModel } from "../../../../services/tab-audio-ai";
+-import type { ElevenLabsVoice, ElevenLabsModel } from "../tts-types";
+-import { FALLBACK_MODELS, ENHANCE_SYSTEM_PROMPT } from "../tts-constants";
++import { useVoiceStudio, voiceStudioFetch } from "../../../../services/tab-audio-voicestudio";
++import { generateVoiceStudioSpeech } from "../../../../services/video-editor-voicestudio.js";
++import { ENHANCE_SYSTEM_PROMPT } from "../tts-constants";
+ 
+ interface UseElevenLabsApiOptions {
+-  hasElevenLabsKey: boolean;
+-  settingsOpen: boolean;
+   elevenLabsModel: string;
+   defaultLlmProvider: LlmProvider | null;
+   llmBaseUrl: string;
+   llmModel: string;
++  speed: number;
+ }
+ 
+-interface UseElevenLabsApiReturn {
+-  allVoices: ElevenLabsVoice[];
+-  allModels: ElevenLabsModel[];
+-  isLoadingVoices: boolean;
+-  isLoadingModels: boolean;
+-  generateWithElevenLabs: (text: string, voiceId: string, signal?: AbortSignal) => Promise<Blob>;
+-  enhanceViaLlm: (text: string, signal?: AbortSignal) => Promise<string>;
+-}
+-
+-export function useElevenLabsApi(options: UseElevenLabsApiOptions): UseElevenLabsApiReturn {
+-  const {
+-    hasElevenLabsKey,
+-    settingsOpen,
+-    elevenLabsModel,
+-    defaultLlmProvider,
+-    llmBaseUrl,
+-    llmModel,
+-  } = options;
+-
++export function useElevenLabsApi({ elevenLabsModel, defaultLlmProvider, llmBaseUrl, llmModel, speed }: UseElevenLabsApiOptions) {
++  const { configuredServices } = useSettingsStore();
+   const isDesktop = typeof window !== "undefined" && window.openreel?.platform === "desktop";
++  const voiceStudio = useVoiceStudio();
++  const { config } = voiceStudio;
+ 
+-  const {
+-    cachedElevenLabsVoices,
+-    cachedElevenLabsModels,
+-    configuredServices,
+-    setCachedElevenLabsVoices,
+-    setCachedElevenLabsModels,
+-  } = useSettingsStore();
+-
+-  const [allVoices, setAllVoices] = useState<ElevenLabsVoice[]>([]);
+-  const [allModels, setAllModels] = useState<ElevenLabsModel[]>([]);
+-  const [isLoadingVoices, setIsLoadingVoices] = useState(false);
+-  const [isLoadingModels, setIsLoadingModels] = useState(false);
+-
+-  const abortControllerRef = useRef<AbortController | null>(null);
+-  const prevSettingsOpen = useRef(settingsOpen);
+-
+-  const getSignal = useCallback((): AbortSignal => {
+-    if (abortControllerRef.current) {
+-      abortControllerRef.current.abort();
+-    }
+-    abortControllerRef.current = new AbortController();
+-    return abortControllerRef.current.signal;
+-  }, []);
+-
+-  const fetchModels = useCallback(async (signal?: AbortSignal) => {
+-    if (cachedElevenLabsModels) {
+-      setAllModels(cachedElevenLabsModels);
+-      return;
+-    }
+-
+-    if (!isSessionUnlocked()) {
+-      setAllModels(FALLBACK_MODELS);
+-      return;
+-    }
+-
+-    const apiKey = isDesktop ? "" : (await getSecret("elevenlabs")) ?? "";
+-    if (!isDesktop && !apiKey) {
+-      setAllModels(FALLBACK_MODELS);
+-      return;
+-    }
+-
+-    setIsLoadingModels(true);
+-    try {
+-      const response = await apiFetch("elevenlabs", "/models", apiKey, { signal });
+-
+-      if (!response.ok) throw new Error("Failed to fetch models");
+-
+-      const data = await response.json();
+-      const models = (Array.isArray(data) ? data : []) as ElevenLabsModel[];
+-      const ttsModels = models.filter((m) => m.can_do_text_to_speech !== false);
+-      setCachedElevenLabsModels(ttsModels);
+-      setAllModels(ttsModels);
+-    } catch (err) {
+-      if (err instanceof DOMException && err.name === "AbortError") return;
+-      setAllModels(FALLBACK_MODELS);
+-    } finally {
+-      setIsLoadingModels(false);
+-    }
+-  }, [cachedElevenLabsModels, setCachedElevenLabsModels, isDesktop]);
+-
+-  const fetchVoices = useCallback(async (signal?: AbortSignal) => {
+-    if (cachedElevenLabsVoices) {
+-      setAllVoices(cachedElevenLabsVoices);
+-      return;
+-    }
+-
+-    if (!isSessionUnlocked()) return;
+-
+-    const apiKey = isDesktop ? "" : (await getSecret("elevenlabs")) ?? "";
+-    if (!isDesktop && !apiKey) return;
+-
+-    setIsLoadingVoices(true);
+-    try {
+-      const response = await apiFetch("elevenlabs", "/voices", apiKey, { signal });
+-
+-      if (!response.ok) throw new Error("Failed to fetch voices");
+-
+-      const data = await response.json();
+-      const voices = (data.voices ?? []) as ElevenLabsVoice[];
+-      setCachedElevenLabsVoices(voices);
+-      setAllVoices(voices);
+-    } catch (err) {
+-      if (err instanceof DOMException && err.name === "AbortError") return;
+-    } finally {
+-      setIsLoadingVoices(false);
+-    }
+-  }, [cachedElevenLabsVoices, setCachedElevenLabsVoices, isDesktop]);
+-
+-  useEffect(() => {
+-    if (hasElevenLabsKey) {
+-      const signal = getSignal();
+-      if (allVoices.length === 0) fetchVoices(signal);
+-      if (allModels.length === 0) fetchModels(signal);
+-    }
+-  }, [hasElevenLabsKey, allVoices.length, allModels.length, fetchVoices, fetchModels, getSignal]);
+-
+-  useEffect(() => {
+-    if (prevSettingsOpen.current && !settingsOpen) {
+-      if (hasElevenLabsKey && isSessionUnlocked()) {
+-        const signal = getSignal();
+-        if (allVoices.length === 0) fetchVoices(signal);
+-        if (allModels.length === 0) fetchModels(signal);
+-      }
+-    }
+-    prevSettingsOpen.current = settingsOpen;
+-  }, [settingsOpen, hasElevenLabsKey, allVoices.length, allModels.length, fetchVoices, fetchModels, getSignal]);
+-
+-  useEffect(() => {
+-    return () => {
+-      if (abortControllerRef.current) {
+-        abortControllerRef.current.abort();
+-      }
+-    };
+-  }, []);
+-
+-  const generateWithElevenLabs = useCallback(async (inputText: string, voiceId: string, signal?: AbortSignal): Promise<Blob> => {
+-    if (!isSessionUnlocked()) {
+-      throw new Error("Session locked. Unlock in Settings > API Keys first.");
+-    }
+-
+-    const apiKey = isDesktop ? "" : (await getSecret("elevenlabs")) ?? "";
+-    if (!isDesktop && !apiKey) {
+-      throw new Error("ElevenLabs API key not found. Add it in Settings > API Keys.");
+-    }
+-
+-    const response = await apiFetch(
+-      "elevenlabs",
+-      `/text-to-speech/${voiceId}`,
+-      apiKey,
+-      {
+-        method: "POST",
+-        headers: { "Content-Type": "application/json" },
+-        body: JSON.stringify({
+-          text: inputText,
+-          model_id: elevenLabsModel,
+-          voice_settings: { stability: 0.5, similarity_boost: 0.75 },
+-        }),
+-        signal,
+-      },
+-    );
+-
+-    if (!response.ok) {
+-      const errorData = await response.json().catch(() => ({}));
+-      const msg = (errorData as Record<string, unknown>).detail
+-        ?? (errorData as Record<string, unknown>).message
+-        ?? `ElevenLabs error (${response.status})`;
+-      throw new Error(String(msg));
+-    }
+-
+-    return response.blob();
+-  }, [elevenLabsModel, isDesktop]);
++  const generateSpeech = useCallback((text: string, voiceId: string, signal?: AbortSignal) =>
++    generateVoiceStudioSpeech(voiceStudioFetch(config, signal), config, {
++      text, voiceId, modelId: elevenLabsModel, speed, outputFormat: "wav_24000",
++    }), [config, elevenLabsModel, speed]);
+ 
+   const enhanceViaLlm = useCallback(async (inputText: string, signal?: AbortSignal): Promise<string> => {
+     if (tabAudioEditor) {
+@@ -277,11 +115,9 @@
+   ]);
+ 
+   return {
+-    allVoices,
+-    allModels,
+-    isLoadingVoices,
+-    isLoadingModels,
+-    generateWithElevenLabs,
++    ...voiceStudio,
++    allVoices: voiceStudio.allVoices.map(voice => ({ ...voice, preview_url: voice.preview_url ?? undefined })),
++    generateSpeech,
+     enhanceViaLlm,
+   };
+ }
+--- /dev/null
++++ b/apps/web/src/components/editor/inspector/hooks/useElevenLabsApi.voicestudio.test.ts
+@@ -0,0 +1,89 @@
++import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
++import { afterEach, expect, it, vi } from "vitest";
++import { DEFAULT_VOICESTUDIO_URL, VOICESTUDIO_STORAGE_KEY } from "../../../../services/video-editor-voicestudio.js";
++import { useElevenLabsApi } from "./useElevenLabsApi";
++
++const { initialize, accountFetch, tabAudioCompletion } = vi.hoisted(() => ({
++  initialize: vi.fn(), accountFetch: vi.fn(), tabAudioCompletion: vi.fn(),
++}));
++vi.mock("../../../../services/tab-audio-ai", () => ({
++  tabAudioEditor: true, tabAudioModel: "Tab Audio AI", tabAudioCompletion,
++  tabAudioAccountError: "Account unavailable", tabAudioSignInMessage: "Sign in to Tab Audio",
++  tabAudioAccount: async () => ({
++    bridge: { accountFetch }, status: (await initialize()).profile ? "ready" : "signed-out",
++  }),
++}));
++vi.mock("../../../../stores/settings-store", () => ({
++  useSettingsStore: () => ({ configuredServices: [] }),
++}));
++
++afterEach(() => {
++  cleanup();
++  localStorage.removeItem(VOICESTUDIO_STORAGE_KEY);
++  vi.unstubAllGlobals();
++  vi.resetAllMocks();
++});
++
++const options = { elevenLabsModel: "eleven_v3", defaultLlmProvider: null, llmBaseUrl: "", llmModel: "", speed: 1.25 };
++const managed = "/api/video-editor-voicestudio";
++const local = DEFAULT_VOICESTUDIO_URL;
++const voice = (voice_id: string) => ({ voice_id, name: voice_id, category: "cloned", description: null, labels: {}, preview_url: null });
++
++it("uses unkeyed local VoiceStudio, generates timeline-ready WAV, and refreshes cloned voices", async () => {
++  let cloned = false;
++  const request = vi.fn(async (path: string, init?: globalThis.RequestInit) => {
++    if (path === managed + "/status") return Response.json({ configured: false });
++    expect(new Headers(init?.headers).has("xi-api-key")).toBe(false);
++    if (path === local + "/health") return Response.json({ status: "ok", engine: "local-engine" });
++    if (path === local + "/elevenlabs/v1/voices") return Response.json({ voices: cloned ? [voice("default"), voice("clone-id")] : [voice("default")] });
++    if (path === local + "/elevenlabs/v1/models") return Response.json([{ model_id: "eleven_v3", name: "v3", can_do_text_to_speech: true }]);
++    if (path === local + "/elevenlabs/v1/voices/add") {
++      expect((init?.body as FormData).get("name")).toBe("Narrator");
++      cloned = true;
++      return Response.json({ voice_id: "clone-id" });
++    }
++    expect(path).toBe(local + "/elevenlabs/v1/text-to-speech/default?output_format=wav_24000");
++    expect(JSON.parse(init?.body as string)).toEqual({ text: "Hello", model_id: "eleven_v3", voice_settings: { speed: 1.25 } });
++    return new Response("audio", { headers: { "Content-Type": "audio/wav" } });
++  });
++  vi.stubGlobal("fetch", request);
++  const { result } = renderHook(() => useElevenLabsApi(options));
++  await waitFor(() => expect(result.current.checkingHealth).toBe(false));
++  expect(result.current.config).toMatchObject({ mode: "local", baseUrl: local, apiKey: "" });
++  expect(result.current.allVoices.map(v => v.voice_id)).toEqual(["default"]);
++  expect(result.current.allModels.map(m => m.model_id)).toEqual(["eleven_v3"]);
++  expect((await result.current.generateSpeech("Hello", "default")).type).toBe("audio/wav");
++  await act(async () => {
++    const file = new File(["reference"], "voice.wav", { type: "audio/wav" });
++    expect(await result.current.cloneVoice({ name: "Narrator", file })).toEqual({ voice_id: "clone-id" });
++  });
++  expect(result.current.allVoices.map(v => v.voice_id)).toEqual(["default", "clone-id"]);
++  expect(initialize).not.toHaveBeenCalled();
++});
++
++it("uses the signed-in managed transport, surfaces sign-in errors, and retries with empty catalogs", async () => {
++  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
++    expect(path).toBe(managed + "/status");
++    return Response.json({ configured: true });
++  }));
++  initialize.mockResolvedValue({ profile: null });
++  accountFetch.mockImplementation(async (path: string) => {
++    if (path === managed + "/health") return Response.json({ status: "ok" });
++    if (path === managed + "/v1/voices") return Response.json({ voices: [] });
++    expect(path).toBe(managed + "/v1/models");
++    return Response.json([]);
++  });
++  const { result } = renderHook(() => useElevenLabsApi(options));
++  await waitFor(() => expect(result.current.health?.error).toBe("Sign in to Tab Audio"));
++  expect(result.current.managedAvailable).toBe(true);
++  expect(result.current.config.mode).toBe("managed");
++  expect(accountFetch).not.toHaveBeenCalled();
++  initialize.mockResolvedValue({ profile: { sub: "test" } });
++  act(() => result.current.refreshHealth());
++  await waitFor(() => expect(result.current.checkingHealth).toBe(false));
++  expect(result.current.health?.ok).toBe(true);
++  expect(result.current.allVoices).toEqual([]);
++  expect(result.current.allModels).toEqual([]);
++  expect(result.current.catalogError).toBeNull();
++  expect(accountFetch.mock.calls.map(([path]) => path)).toEqual([managed + "/health", managed + "/v1/voices", managed + "/v1/models"]);
++});

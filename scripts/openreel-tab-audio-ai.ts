@@ -12,19 +12,19 @@ export function isTabAudioAI(baseUrl: string): boolean {
   return tabAudioEditor && baseUrl === location.origin + basePath;
 }
 
-async function account() {
+export async function tabAudioAccount() {
   const bridge = await import("./tab-audio-account.js");
   const result = await bridge.initialize();
   return { bridge, status: result.failed ? "failed" as const : result.profile ? "ready" as const : "signed-out" as const };
 }
 
 export async function tabAudioAIAccountStatus() {
-  return (await account()).status;
+  return (await tabAudioAccount()).status;
 }
 
 export async function tabAudioCompletion(body: unknown, signal?: AbortSignal): Promise<unknown> {
   const payload = serializeTabAudioCompletion(applyActiveWorkspacePrompt(body));
-  const { bridge, status } = await account();
+  const { bridge, status } = await tabAudioAccount();
   signal?.throwIfAborted();
   if (status !== "ready") throw new Error(status === "failed" ? tabAudioAccountError : tabAudioSignInMessage);
   const result = await bridge.accountFetch(basePath + "/chat/completions", {
