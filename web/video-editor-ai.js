@@ -6,6 +6,7 @@ const timelineTools = new Set([
   "rename_clip", "list_subtitles", "add_subtitle", "update_subtitle", "remove_subtitle",
   "merge_subtitles", "import_subtitles", "cut_words", "transcribe_clip",
   "run_shell", "write_shell_file", "copy_media_to_shell", "import_shell_file", "inspect_frames",
+  "list_custom_effects", "create_custom_effect", "render_custom_effect", "add_3d_model_clip", "add_animated_map_clip",
 ]);
 
 export function tabAudioTools(tools) {

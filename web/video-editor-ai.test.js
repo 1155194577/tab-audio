@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertTabAudioTool, editorAIRequestLimit, pageTextClips, serializeTabAudioCompletion, tabAudioTools } from "./video-editor-ai.js";
+import { CREATIVE_TOOL_DESCRIPTIONS, CREATIVE_TOOL_NAMES, CREATIVE_TOOL_SCHEMAS } from "./video-editor-creative-tools.js";
 import { appendMediaMentionContext } from "./video-editor-mentions.js";
 import { completeEditorTurn, editorAIBackends, editorAIInput, editorAIRequestBudget, logEditorTurn } from "../worker/video-editor-ai.js";
 
@@ -271,6 +272,17 @@ test("hosted AI exposes clip naming and native caption editing tools", () => {
   for (const { function: { name } } of tools) assert.ok(prompt.includes(name), `Missing ${name} from the system prompt`);
   assert.match(prompt, /transcribe_clip to add timed captions[^\n]*list_subtitles to inspect cues and word timings[^\n]*cut_words in timeline seconds/);
   assert.doesNotMatch(prompt, /cannot[^.]*transcribe audio/i);
+});
+
+test("hosted AI advertises and dispatches Creative Studio tools and knows how to place their results", () => {
+  const tools = CREATIVE_TOOL_NAMES.map(name => ({ type: "function",
+    function: { name, description: CREATIVE_TOOL_DESCRIPTIONS[name], parameters: CREATIVE_TOOL_SCHEMAS[name] } }));
+  assert.deepEqual(tabAudioTools(tools), tools);
+  for (const name of CREATIVE_TOOL_NAMES) assert.doesNotThrow(() => assertTabAudioTool(name));
+  const input = editorAIInput({ tools, messages: [{ role: "user", content: "Animate my route on a map." }] });
+  assert.deepEqual(input.tools, tools.map(tool => tool.function));
+  for (const name of CREATIVE_TOOL_NAMES) assert.ok(input.messages[0].content.includes(name), name);
+  assert.match(input.messages[0].content, /use add_clip with their returned mediaId/);
 });
 
 test("hosted AI compacts large and older tool replies while preserving the newest replies and tool IDs", () => {
