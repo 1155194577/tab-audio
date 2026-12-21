@@ -23,6 +23,10 @@ const overlays = [
   ["web/video-editor-handoff.js", "apps/web/src/services/video-editor-handoff.js"],
   ["scripts/openreel-tab-audio.ts", "apps/web/src/services/tab-audio.ts"],
   ["scripts/openreel-tab-audio-ai.ts", "apps/web/src/services/tab-audio-ai.ts"],
+  ["scripts/openreel-tab-audio-timeline-tasks.ts", "apps/web/src/services/tab-audio-timeline-tasks.ts"],
+  ["scripts/openreel-tab-audio-timeline-tasks.test.ts", "apps/web/src/services/tab-audio-timeline-tasks.test.ts"],
+  ["scripts/openreel-tab-audio-timeline-task-controls.tsx", "apps/web/src/components/editor/timeline/TimelineTasks.tsx"],
+  ["scripts/openreel-tab-audio-timeline-task-ui.d.ts", "apps/web/src/services/tab-audio-timeline-task-ui.d.ts"],
   ["web/video-editor-ai.js", "apps/web/src/services/video-editor-ai.js"],
   ["web/video-editor-mentions.js", "apps/web/src/services/video-editor-mentions.js"],
   ["scripts/openreel-video-editor-mentions.d.ts", "apps/web/src/services/video-editor-mentions.d.ts"],
@@ -58,7 +62,8 @@ const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patc
   "openreel-tab-audio-comfy.patch", "openreel-tab-audio-timeline-drop.patch",
   "openreel-tab-audio-text-ux.patch", "openreel-zh-copy.patch", "openreel-minimal.patch",
   "openreel-tab-audio-turn-recovery.patch", "openreel-tab-audio-managed-ai.patch",
-  "openreel-tab-audio-workspaces.patch", "openreel-tab-audio-creative.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-timeline-tasks.patch", "openreel-tab-audio-workspaces.patch",
+  "openreel-tab-audio-creative.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
@@ -66,7 +71,7 @@ for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) =
     "worker/auth.js", ticketBridge, "web/tickets.jsx", shellBridge, creativeBridge,
     workspaceBridge, "web/video-editor-workspaces.jsx", "web/video-editor-workspaces.js",
     "web/openreel-creative.jsx", "web/video-editor-creative-encode.js", "web/video-editor-custom-effects.js", "web/video-editor-3d.js", "web/video-editor-maps.js",
-    "web/theme.js", "web/comfy-graph.js", "web/openreel-comfy.jsx", "web/openreel-minimal.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
+    "web/theme.js", "web/comfy-graph.js", "web/openreel-comfy.jsx", "web/openreel-minimal.jsx", "web/openreel-timeline-tasks.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
 const key = digest.digest("hex");
@@ -101,6 +106,7 @@ run(join(root, "node_modules/.bin/esbuild"), [
   "tab-audio-comfy-ui=web/openreel-comfy.jsx",
   "tab-audio-creative-ui=web/openreel-creative.jsx",
   "tab-audio-minimal-ui=web/openreel-minimal.jsx",
+  "tab-audio-timeline-task-ui=web/openreel-timeline-tasks.jsx",
   "--bundle", "--splitting", "--format=esm", "--jsx=automatic", "--external:react", "--external:react-dom",
   `--outdir=${join(source, "apps/web/src/services")}`], root);
 run(join(root, "node_modules/.bin/esbuild"), [ticketBridge, "--bundle", "--format=esm", "--jsx=automatic",

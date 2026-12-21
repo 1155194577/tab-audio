@@ -1,0 +1,239 @@
+--- a/apps/web/src/components/editor/Timeline.tsx
++++ b/apps/web/src/components/editor/Timeline.tsx
+@@ -16,6 +16,8 @@
+ } from "react";
+ import { useShallow } from "zustand/react/shallow";
+ import { TimelineRangeActions } from "./timeline/TimelineRange";
++import { TimelineTasks, TimelineTaskMarkers } from "./timeline/TimelineTasks";
++import { tabAudioEditor } from "../../services/tab-audio-ai";
+ import { EditPointTrimEntry } from "./timeline/EditPointTrimEntry";
+ import { RenderCacheControls, RenderStatusBar, RENDER_STATUS_BAR_HEIGHT } from "./timeline/RenderStatusBar";
+ import {
+@@ -1509,6 +1511,10 @@
+           {timelineToolbar}
+         </PopoverContent>
+       </ShadcnPopover> : timelineToolbar)}
++      {tabAudioEditor && !readOnly && <TimelineTasks
++        key={JSON.stringify([project.id, project.activeSequenceId])}
++        project={project} selectedIds={selectedClipIds}
++      />}
+
+       <div
+         ref={containerRef}
+@@ -1537,6 +1543,7 @@
+                 viewportWidth={viewportWidth}
+                 snapPoints={playheadSnapPoints}
+                 markers={project.timeline.markers}
++                taskMarkers={tabAudioEditor && <TimelineTaskMarkers project={project} pixelsPerSecond={pixelsPerSecond} />}
+                 selectedMarkerId={selectedMarkerId}
+                 onCreateRangeMarker={(start, end) => { void addRangeMarker(start, end); }}
+                 onMarkerSelect={setSelectedMarkerId}
+--- a/apps/web/src/components/editor/timeline/TimeRuler.tsx
++++ b/apps/web/src/components/editor/timeline/TimeRuler.tsx
+@@ -28,6 +28,7 @@
+   frameRate?: number;
+   phone?: boolean;
+   markers?: readonly Marker[];
++  taskMarkers?: React.ReactNode;
+   selectedMarkerId?: string | null;
+   /** Alt-drag on the ruler: a range from `start` to `end` seconds (a click without dragging gives start === end). */
+   onCreateRangeMarker?: (start: number, end: number) => void;
+@@ -49,6 +50,7 @@
+   frameRate = 30,
+   phone = false,
+   markers,
++  taskMarkers,
+   selectedMarkerId,
+   onCreateRangeMarker,
+   onMarkerSelect,
+@@ -258,6 +260,7 @@
+       style={{ cursor: isDragging ? "grabbing" : "pointer", touchAction: "none" }}
+     >
+       <TimelineRange duration={rangeDuration} frameRate={frameRate} pixelsPerSecond={safePixelsPerSecond} />
++      {taskMarkers}
+       {ticks.map((tick) =>
+         tick.showLabel && tick.time >= 0 ? (
+           <span
+--- a/apps/web/src/stores/chat-store.ts
++++ b/apps/web/src/stores/chat-store.ts
+@@ -35,6 +35,12 @@
+
+ type ChatStatus = "idle" | "running" | "awaiting_confirm" | "error";
+
++interface ChatTaskScope {
++  isCurrent: () => boolean;
++  context: () => string;
++  complete: (error: string | null) => void;
++}
++
+ export type ToolCallStatus = "running" | "done" | "error" | "rejected" | "retrying" | "corrected";
+
+ export interface ToolCallView {
+@@ -89,7 +95,7 @@
+   currentConversationId: string | null;
+   conversationStartedAt: number | null;
+
+-  send: (text: string, images?: readonly LoopImage[]) => Promise<void>;
++  send: (text: string, images?: readonly LoopImage[], scope?: ChatTaskScope) => Promise<void>;
+   resolveConfirm: (decision: ConfirmDecision) => void;
+   stop: () => void;
+   undoLastTurn: () => Promise<void>;
+@@ -191,20 +197,23 @@
+   currentConversationId: null,
+   conversationStartedAt: null,
+
+-  send: async (text: string, images: readonly LoopImage[] = []) => {
++  send: async (text: string, images: readonly LoopImage[] = [], scope?: ChatTaskScope) => {
++    const reject = (error: string) => scope?.complete(error);
+     const requestedProjectId = useProjectStore.getState().project.id;
+     // First, so the guards and the state they protect below still run in one synchronous stretch.
+     const { runTurn, runExclusive, makeDirectBYOKClient, validateAIEndpoint, EditingSession, editingToolDefs, editingToolReadOnly, editingToolRequiresConfirm, executeEditingTool, EDITING_SYSTEM } = await loadChatRuntime();
+     const trimmed = text.trim();
+-    if (!trimmed && !images.length) return;
++    if (!trimmed && !images.length) return reject("Enter an instruction.");
+     const current = get();
+     if (current.status === "running" || current.status === "awaiting_confirm") {
+-      return;
++      return reject("Tab Audio AI is already working. Try again when the current turn finishes.");
++    }
++    if (useProjectStore.getState().project.id !== requestedProjectId || (scope && !scope.isCurrent())) {
++      return reject("The active project or sequence changed before the task could run.");
+     }
+-    if (useProjectStore.getState().project.id !== requestedProjectId) return;
+     if (!useProjectStore.getState().hasOpenProject) {
+       set({ error: "Open or create a project before chatting." });
+-      return;
++      return reject("Open or create a project before chatting.");
+     }
+
+     const projectState = useProjectStore.getState();
+@@ -216,18 +225,17 @@
+
+     const { provider, model, baseUrl: inputBaseUrl, apiKey, managedStatus } = useAIConnectionStore.getState();
+     if (managedStatus && managedStatus !== "ready") {
+-      set({ error: managedStatus === "failed" ? tabAudioAccountError : tabAudioSignInMessage });
+-      return;
++      const error = managedStatus === "failed" ? tabAudioAccountError : tabAudioSignInMessage;
++      set({ error });
++      return reject(error);
+     }
+-    if (!["openai", "anthropic", "compatible"].includes(provider)) { set({ error: "Choose an API format in Settings → AI Editor." }); return; }
+-    if (!model.trim()) { set({ error: "Enter a model ID in Settings → AI Editor." }); return; }
++    const connectionError = (error: string) => { set({ error }); reject(error); };
++    if (!["openai", "anthropic", "compatible"].includes(provider)) return connectionError("Choose an API format in Settings → AI Editor.");
++    if (!model.trim()) return connectionError("Enter a model ID in Settings → AI Editor.");
+     let baseUrl: string;
+-    try { baseUrl = validateAIEndpoint(inputBaseUrl); } catch { set({ error: "Enter a valid HTTPS endpoint, or HTTP on localhost." }); return; }
++    try { baseUrl = validateAIEndpoint(inputBaseUrl); } catch { return connectionError("Enter a valid HTTPS endpoint, or HTTP on localhost."); }
+     if (provider !== "compatible" && !apiKey) {
+-      set({
+-        error: "Add your session API key in Settings → AI Editor before sending an edit request.",
+-      });
+-      return;
++      return connectionError("Add your session API key in Settings → AI Editor before sending an edit request.");
+     }
+
+     const active = get();
+@@ -331,7 +339,7 @@
+     const recoveryRequest = recoveryExcerpt(continuing ? previousAnswer?.recoveryRequest ?? active.messages.at(-2)?.text ?? trimmed : trimmed, 4000);
+     const host = new EditingSession(controller.signal);
+     const failBeforeResult = (error: unknown) => {
+-      if (activeSeq !== seq) return;
++      if (activeSeq !== seq) return reject("The AI turn was interrupted.");
+       const cancelled = controller.signal.aborted;
+       const detail = error instanceof Error ? error.message : "The AI turn failed.";
+       const recoveryContext = `Turn failed: ${detail} No edits from this turn were applied.`;
+@@ -348,6 +356,7 @@
+         } : { conversation: [] }),
+       }));
+       saveConversationSnapshot(get());
++      reject(cancelled ? "The AI turn was cancelled." : detail);
+     };
+     let llm;
+     try { llm = makeDirectBYOKClient({
+@@ -358,7 +367,11 @@
+       signal: controller.signal,
+     }); } catch (error) {
+       if (tabAudioAI) failBeforeResult(error);
+-      else set({ status: "error", error: error instanceof Error ? error.message : "Invalid connection settings", abortController: null });
++      else {
++        const detail = error instanceof Error ? error.message : "Invalid connection settings";
++        set({ status: "error", error: detail, abortController: null });
++        reject(detail);
++      }
+       return;
+     }
+     const definitions = editingToolDefs(provider === "anthropic" ? "anthropic" : "openai");
+@@ -375,13 +388,15 @@
+       });
+       controller.signal.throwIfAborted();
+       const latest = useProjectStore.getState();
++      if (scope && !scope.isCurrent()) throw new Error("The active project or sequence changed before the task could run.");
+       if (latest.project.id !== currentProjectId ||
+           (content !== trimmed && (latest.project.mediaLibrary.items !== projectState.project.mediaLibrary.items ||
+             latest.project.timeline.subtitles !== projectState.project.timeline.subtitles))) {
+         throw new Error("The workspace media or captions changed before the AI request. Try again.");
+       }
+       const conversation = get().conversation;
+-      const request = continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
++      const request = scope ? `${content}\n\n${scope.context()}` :
++        continuing ? `${content}\n\nPrevious request: ${recoveryRequest}\n\nProgress and interruption: ${continuing}` : content;
+       return runTurn({
+         host,
+         llm,
+@@ -422,7 +437,7 @@
+     }
+
+     // A reset() (or a newer turn) during the run supersedes this completion.
+-    if (activeSeq !== seq) return;
++    if (activeSeq !== seq) return reject("The AI turn was interrupted.");
+     const wasAborted = controller.signal.aborted;
+     const failure = result.stoppedReason === "error" ? get().error ?? "The AI turn failed." : null;
+     const stopNotice =
+@@ -485,6 +500,8 @@
+           : state.error,
+     }));
+     saveConversationSnapshot(get());
++    scope?.complete(wasAborted ? "The AI turn was cancelled." :
++      failure ?? stopNotice ?? (!result.committed ? "The AI turn did not complete." : null));
+   },
+
+   resolveConfirm: (decision: ConfirmDecision) => {
+--- a/apps/web/src/stores/project-store.ts
++++ b/apps/web/src/stores/project-store.ts
+@@ -3047,7 +3047,7 @@
+             // engine-backed edits do not overwrite scroll / saved styles.
+             syncOverlayEnginesFromProject(publishedProject);
+           }
+-          set({ project: { ...publishedProject } });
++          set({ project: { ...publishedProject, tabAudioTimelineTasks: currentOwner.project.tabAudioTimelineTasks } });
+         }
+         return result;
+       },
+--- a/packages/core/src/types/project.ts
++++ b/packages/core/src/types/project.ts
+@@ -111,6 +111,16 @@
+   readonly modifiedAt: number;
+ }
+
++export interface TimelineAITask {
++  readonly id: string;
++  readonly sequenceId: string | null;
++  readonly start: number;
++  readonly end: number;
++  readonly instruction: string;
++  readonly status: "pending" | "done" | "failed";
++  readonly error?: string;
++}
++
+ export interface Project {
+   readonly id: string;
+   readonly name: string;
+@@ -119,6 +129,7 @@
+   readonly settings: ProjectSettings;
+   readonly mediaLibrary: MediaLibrary;
+   readonly timeline: Timeline;
++  readonly tabAudioTimelineTasks?: readonly TimelineAITask[];
+   readonly textClips?: TextClip[];
+   /** Named text and caption styles (save once, apply to many). */
+   readonly savedStyles?: SavedStyleLibrary;
