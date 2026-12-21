@@ -15,6 +15,7 @@ import uuid
 
 import modal
 from modal.exception import FunctionTimeoutError, OutputExpiredError, TimeoutError as ModalTimeoutError
+from image_to_3d import FORMATS, GLB_LIMIT, IMAGE_LIMIT, textured_glb, validate_image
 
 
 app = modal.App("tab-audio-comfyui")
@@ -34,7 +35,8 @@ content_types = {
     "image": {".png": "image/png"}, "video": {".mp4": "video/mp4"},
     "3d": {".glb": "model/gltf-binary", ".ply": "application/x-ply", ".splat": "application/x-splat"},
 }
-api_image = modal.Image.debian_slim(python_version="3.12").pip_install("fastapi==0.135.1")
+pillow = "Pillow==12.2.0"
+api_image = modal.Image.debian_slim(python_version="3.12").pip_install("fastapi==0.135.1", pillow)
 gpu_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("curl", "ffmpeg", "libgl1", "libglib2.0-0")
@@ -48,6 +50,44 @@ gpu_image = (
     .run_commands(f"pip install -r {comfy_dir}/requirements.txt && rm -rf {comfy_dir}/models")
     .pip_install("gguf==0.17.1", "sentencepiece==0.2.1", "protobuf==6.33.0")
     .add_local_python_source("workflow", "catalog")
+)
+triposr_revision = "107cefdc244c39106fa830359024f6a2f1c78871"
+triposr_sha256 = "bcb414550dcfcb9f5ea6a7b9c12f2bbff889f5b4a564a493178393360d9034ec"
+triposr_weights = "5b521936b01fbe1890f6f9baed0254ab6351c04a"
+dino_revision = "f205d5d8e640a89a2b8ef0369670dfc37cc07fc2"
+image_to_3d_gpu = (
+    modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu22.04", add_python="3.12")
+    .apt_install("build-essential", "curl", "git", "libegl1", "libegl-mesa0", "libgl1-mesa-dri", "libgomp1")
+    .pip_install("torch==2.10.0", index_url="https://download.pytorch.org/whl/cu128")
+    .pip_install(
+        pillow, "numpy==2.2.6", "omegaconf==2.3.0", "einops==0.8.1", "transformers==4.51.3",
+        "huggingface-hub==0.36.0", "trimesh==4.8.3", "rembg[cpu]==2.0.67", "imageio==2.37.0",
+        "xatlas==0.0.11", "moderngl==5.12.0", "cmake==3.31.6", "ninja==1.11.1.4",
+        "scikit-build-core==1.2.1", "pybind11==2.13.6",
+    )
+    .env({"CMAKE_ARGS": "-DCMAKE_CUDA_ARCHITECTURES=89", "CMAKE_BUILD_PARALLEL_LEVEL": "2"})
+    .run_commands(
+        "pip install --no-build-isolation --no-deps "
+        "git+https://github.com/tatsy/torchmcubes.git@a9ac95aa329957ba646e7bb057f825f5dfa77f38",
+        "mkdir -p /opt/triposr /opt/triposr-weights",
+        f"curl -fsSL https://codeload.github.com/VAST-AI-Research/TripoSR/tar.gz/{triposr_revision} -o /tmp/triposr.tgz",
+        f"echo '{triposr_sha256}  /tmp/triposr.tgz' | sha256sum -c -",
+        "tar -xf /tmp/triposr.tgz --strip-components=1 -C /opt/triposr && rm /tmp/triposr.tgz",
+        "sed -i 's/create_context(standalone=True)/create_context(standalone=True, backend=\"egl\")/'"
+        " /opt/triposr/tsr/bake_texture.py",
+    )
+    .env({"HF_HOME": "/opt/texture-hf", "U2NET_HOME": "/opt/texture-rembg"})
+    .run_commands(
+        "python -c \"from huggingface_hub import hf_hub_download; "
+        f"[hf_hub_download('stabilityai/TripoSR', f, revision='{triposr_weights}', "
+        "local_dir='/opt/triposr-weights') for f in ('config.yaml', 'model.ckpt')]; "
+        f"hf_hub_download('facebook/dino-vitb16', 'config.json', revision='{dino_revision}')\"",
+        "mkdir -p /opt/texture-hf/hub/models--facebook--dino-vitb16/refs && "
+        f"printf %s {dino_revision} > /opt/texture-hf/hub/models--facebook--dino-vitb16/refs/main",
+        "python -c \"import rembg; rembg.new_session('u2netp')\"",
+    )
+    .env({"HF_HUB_OFFLINE": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "PYTHONPATH": "/opt/triposr"})
+    .add_local_python_source("image_to_3d")
 )
 
 
@@ -174,6 +214,23 @@ def generate_3d(graph, job_folder, owner):
     return generate("3d", graph, job_folder, owner)
 
 
+@app.function(image=image_to_3d_gpu, gpu="L4", cpu=2, memory=16384, timeout=900, max_containers=2,
+              volumes={str(output_dir): outputs}, block_network=True)
+def generate_image_to_3d(source, media_type, job_folder):
+    try:
+        glb = textured_glb(source, media_type)
+    except ValueError as error:
+        return {"status": "failed", "error": str(error)}
+    if len(glb) > GLB_LIMIT:
+        return {"status": "failed", "error": "The textured model is larger than 32 MiB."}
+    destination = output_dir / job_folder
+    destination.mkdir()
+    (destination / "0").write_bytes(glb)
+    outputs.commit()
+    return {"status": "completed", "folder": job_folder,
+            "outputs": [{"name": "textured-model.glb", "type": "model/gltf-binary", "size": len(glb)}]}
+
+
 @app.function(image=api_image.add_local_python_source("catalog"), timeout=3600, max_containers=1,
               volumes={str(model_dir): models})
 def install_model(model_id, owner=None, url=None, folder=None):
@@ -223,7 +280,7 @@ def poll_job(call_id):
         return {"status": "failed", "error": "Generation stopped or the job expired."}
 
 
-@app.function(image=api_image.add_local_python_source("workflow", "catalog"),
+@app.function(image=api_image.add_local_python_source("workflow", "catalog", "image_to_3d"),
               secrets=[modal.Secret.from_name("tab-audio-comfyui", required_keys=["COMFY_MODAL_TOKEN"])])
 @modal.asgi_app()
 def api():
@@ -272,14 +329,17 @@ def create_api(token):
     async def http_error(request, error):
         return JSONResponse({"error": error.detail}, status_code=error.status_code)
 
+    async def bounded_bytes(request, limit):
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                raise HTTPException(413, "Request body is too large.")
+            body.extend(chunk)
+        return bytes(body)
+
     async def bounded_json(request, limit):
         try:
-            body = bytearray()
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > limit:
-                    raise HTTPException(413, "Request body is too large.")
-                body.extend(chunk)
-            return json.loads(body)
+            return json.loads(await bounded_bytes(request, limit))
         except (ValueError, RecursionError) as error:
             raise HTTPException(400, "Invalid JSON request.") from error
 
@@ -319,6 +379,26 @@ def create_api(token):
         folder = expires + "-" + uuid.uuid4().hex
         function = {"image": generate_image, "video": generate_video, "3d": generate_3d}[kind]
         call = await function.spawn.aio(graph, folder, owner)
+        return submit(owner, call, expires)
+
+    @web.post("/jobs/image-to-3d", status_code=202, responses=job_response, openapi_extra={
+        "requestBody": {"required": True, "content": {
+            media_type: {"schema": {"type": "string", "format": "binary"}} for media_type in FORMATS
+        }},
+    })
+    async def queue_image_to_3d(request: Request):
+        owner = owner_of(request)
+        media_type = request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if media_type not in FORMATS:
+            raise HTTPException(400, "Send one PNG, JPEG, or WebP image.")
+        source = await bounded_bytes(request, IMAGE_LIMIT)
+        try:
+            validate_image(source, media_type)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        expires = str(int(time.time()) + retention)
+        folder = expires + "-" + uuid.uuid4().hex
+        call = await generate_image_to_3d.spawn.aio(source, media_type, folder)
         return submit(owner, call, expires)
 
     async def installed_models(owner=None):
