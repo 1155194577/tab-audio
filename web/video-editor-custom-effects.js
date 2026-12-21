@@ -82,33 +82,26 @@ export const BUILTIN_CUSTOM_EFFECTS = [
 ];
 
 let memoryLibrary = [];
-let failedStorage;
 
 function readLibrary() {
   try {
     const storage = globalThis.localStorage;
-    if (!storage || storage === failedStorage) return memoryLibrary;
+    if (typeof storage === "undefined") return memoryLibrary;
     const value = storage.getItem(STORAGE_KEY);
     if (value != null) {
       const parsed = JSON.parse(value);
       if (Array.isArray(parsed)) return parsed.map(normalizeEffect);
     }
   } catch {
-    return memoryLibrary;
+    return [];
   }
-  return memoryLibrary;
+  return [];
 }
 
 function writeLibrary(effects) {
-  memoryLibrary = effects;
-  let storage;
-  try {
-    storage = globalThis.localStorage;
-    storage?.setItem(STORAGE_KEY, JSON.stringify(effects));
-    failedStorage = undefined;
-  } catch {
-    failedStorage = storage;
-  }
+  const storage = globalThis.localStorage;
+  if (typeof storage === "undefined") memoryLibrary = effects;
+  else storage.setItem(STORAGE_KEY, JSON.stringify(effects));
 }
 
 function normalizeEffectParams(params) {

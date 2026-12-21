@@ -93,15 +93,30 @@ test("importing an invalid effect leaves the whole library unchanged", t => {
   assert.equal(getCustomEffect(valid.id), undefined);
 });
 
-test("the in-memory library still works if writing localStorage throws", t => {
-  installGlobal(t, "localStorage", {
-    getItem: () => "[]",
-    setItem() { throw new Error("storage quota"); },
-  });
+test("the in-memory library works when localStorage is unavailable", t => {
+  installGlobal(t, "localStorage", undefined);
   const saved = saveCustomEffect(effect());
   assert.deepEqual(getCustomEffect(saved.id), saved);
   assert.equal(deleteCustomEffect(saved.id), true);
   assert.equal(getCustomEffect(saved.id), undefined);
+});
+
+test("storage write failures are reported without changing the library", t => {
+  let stored = "[]";
+  let blocked = false;
+  installGlobal(t, "localStorage", {
+    getItem: () => stored,
+    setItem(_key, value) {
+      if (blocked) throw new Error("storage quota");
+      stored = value;
+    },
+  });
+  const saved = saveCustomEffect(effect());
+  blocked = true;
+  assert.throws(() => saveCustomEffect({ ...saved, name: "Failed update" }), /storage quota/);
+  assert.throws(() => deleteCustomEffect(saved.id), /storage quota/);
+  assert.deepEqual(getCustomEffect(saved.id), saved);
+  assert.deepEqual(JSON.parse(stored), [saved]);
 });
 
 test("custom effect parameters use typed defaults, bounds and options", () => {

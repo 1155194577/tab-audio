@@ -218,10 +218,14 @@ function EffectsPanel({ active, disabled, add, notice }) {
     }
   };
   const remove = () => {
-    if (deleteCustomEffect(draft.id)) {
-      const next = listCustomEffects();
-      setLibrary(next);
-      load(next[0]);
+    try {
+      if (deleteCustomEffect(draft.id)) {
+        const next = listCustomEffects();
+        setLibrary(next);
+        load(next[0]);
+      }
+    } catch (error) {
+      notice("error", error.message);
     }
   };
   const importJson = async event => {
