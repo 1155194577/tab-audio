@@ -56,7 +56,7 @@ triposr_weights = "5b521936b01fbe1890f6f9baed0254ab6351c04a"
 dino_revision = "f205d5d8e640a89a2b8ef0369670dfc37cc07fc2"
 image_to_3d_gpu = (
     modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu22.04", add_python="3.12")
-    .apt_install("build-essential", "curl", "git", "libegl1", "libegl-mesa0", "libgl1-mesa-dri", "libgomp1")
+    .apt_install("build-essential", "curl", "git", "libegl1", "libegl-mesa0", "libgl1", "libgl1-mesa-dri", "libgomp1")
     .pip_install("torch==2.10.0", index_url="https://download.pytorch.org/whl/cu128")
     .pip_install(
         pillow, "numpy==2.2.6", "omegaconf==2.3.0", "einops==0.8.1", "transformers==4.51.3",
