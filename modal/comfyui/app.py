@@ -290,6 +290,7 @@ def api():
 
 def create_api(token):
     from fastapi import FastAPI, HTTPException, Request
+    from fastapi.concurrency import run_in_threadpool
     from fastapi.responses import JSONResponse, StreamingResponse
     from catalog import MODEL_FOLDERS, MODEL_SUFFIXES, MODELS, PACKS, catalog, model_source
     from image_to_3d import FORMATS, IMAGE_LIMIT, validate_image
@@ -395,7 +396,7 @@ def create_api(token):
             raise HTTPException(400, "Send one PNG, JPEG, or WebP image.")
         source = await bounded_bytes(request, IMAGE_LIMIT)
         try:
-            validate_image(source, media_type)
+            await run_in_threadpool(validate_image, source, media_type)
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         expires = str(int(time.time()) + retention)

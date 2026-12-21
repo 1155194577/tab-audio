@@ -24,6 +24,11 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             with patch("app.generate_image_to_3d.spawn") as spawn:
                 spawn.aio = AsyncMock()
                 spawn.aio.return_value.object_id = "fc-TEST"
+                jpeg = BytesIO()
+                Image.new("RGB", (32, 32), "blue").save(jpeg, format="JPEG")
+                truncated = await client.post(route, headers={**auth, "Content-Type": "image/jpeg"},
+                                             content=jpeg.getvalue()[:-12])
+                self.assertEqual(truncated.status_code, 400)
                 spec = (await client.get("/openapi.json")).json()
                 self.assertEqual(set(spec["paths"][route]["post"]["requestBody"]["content"]),
                                  {"image/png", "image/jpeg", "image/webp"})

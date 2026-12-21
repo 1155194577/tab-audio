@@ -24,9 +24,9 @@ def validate_image(data, media_type):
     try:
         with open_image(data, media_type) as image:
             image.verify()
-    except (OSError, SyntaxError, ValueError) as error:
-        if isinstance(error, ValueError):
-            raise
+        with open_image(data, media_type) as image:
+            image.load()
+    except (OSError, SyntaxError) as error:
         raise ValueError("Choose a valid PNG, JPEG, or WebP image.") from error
 
 
