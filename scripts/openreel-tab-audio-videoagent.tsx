@@ -12,7 +12,7 @@ async function getMediaBlob(media: MediaItem) {
   return blob ? { blob, type: media.type, fileHandle: media.blob ? null : media.fileHandle } : undefined;
 }
 
-function captureTimeline(media: MediaItem, signal: AbortSignal) {
+export function captureVideoAgentTimeline(media: MediaItem, signal: AbortSignal) {
   const playhead = useTimelineStore.getState().playheadPosition;
   const check = () => {
     signal.throwIfAborted();
@@ -41,14 +41,14 @@ function captureTimeline(media: MediaItem, signal: AbortSignal) {
         startTime += shot.duration;
       }
       check();
-      await session.commitTransaction(transaction, "Add VideoAgent shots");
+      await session.commitTransaction(transaction, "Add VideoAgent shots", { preserveMedia: true });
     },
     async addMarkers(beats: number[]) {
       for (const [index, time] of beats.entries()) {
         await apply("marker/add", { time: playhead + time, label: `Beat ${index + 1}`, color: "#ff4800" });
       }
       check();
-      await session.commitTransaction(transaction, "Add VideoAgent beat markers");
+      await session.commitTransaction(transaction, "Add VideoAgent beat markers", { preserveMedia: true });
     },
   };
 }
@@ -57,5 +57,5 @@ export function TabAudioVideoAgent({ open, onClose }: { open: boolean; onClose: 
   const projectId = useProjectStore(state => state.project.id);
   const media = useProjectStore(state => state.project.mediaLibrary.items);
   return <VideoAgentDialog key={projectId} open={open} onClose={onClose} media={media}
-    getMediaBlob={getMediaBlob} captureTimeline={captureTimeline} />;
+    getMediaBlob={getMediaBlob} captureTimeline={captureVideoAgentTimeline} />;
 }

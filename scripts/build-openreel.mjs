@@ -43,6 +43,7 @@ const overlays = [
   ["scripts/openreel-tab-audio-creative-ui.d.ts", "apps/web/src/services/tab-audio-creative-ui.d.ts"],
   ["scripts/openreel-video-editor-creative-tools.d.ts", "apps/web/src/services/video-editor-creative-tools.d.ts"],
   ["scripts/openreel-tab-audio-videoagent.tsx", "apps/web/src/components/TabAudioVideoAgent.tsx"],
+  ["scripts/openreel-tab-audio-videoagent.test.ts", "apps/web/src/components/TabAudioVideoAgent.test.ts"],
   ["scripts/openreel-tab-audio-videoagent-ui.d.ts", "apps/web/src/services/tab-audio-videoagent-ui.d.ts"],
   ["scripts/openreel-video-editor-videoagent.d.ts", "apps/web/src/services/video-editor-videoagent.d.ts"],
   ["scripts/openreel-tab-audio-tickets.ts", "apps/web/src/services/tab-audio-tickets.ts"],
