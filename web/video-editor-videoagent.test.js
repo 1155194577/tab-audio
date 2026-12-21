@@ -293,3 +293,16 @@ test("a subclip starting mid-beat does not hide the next real onset", async () =
   assert.equal(result.bpm, 200);
   assert.equal(result.peakDb, 20 * Math.log10(0.5));
 });
+
+test("quiet beats immediately after loud pre-roll use an in-range threshold", async () => {
+  const samples = new Float32Array(2000);
+  samples.fill(1, 0, 1000);
+  for (const index of [1050, 1350, 1650, 1950]) samples.fill(0.08, index, index + 10);
+  const host = {
+    getMediaBlob: async () => ({ blob: new Blob(["audio"]), type: "audio", sourceRange: { start: 1, end: 2 } }),
+    decode: async () => ({ sampleRate: 1000, numberOfChannels: 1, getChannelData: () => samples }),
+  };
+  const result = await executeVideoAgentTool("analyze_audio_beats", { mediaId: "subclip" }, host);
+  assert.deepEqual(result.beats, [1.05, 1.35, 1.65, 1.95]);
+  assert.equal(result.bpm, 200);
+});

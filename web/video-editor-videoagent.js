@@ -306,9 +306,7 @@ function analyzeAudioRange(channelData, sampleRate, { minBeatInterval = 0.25, se
   const beats = [];
   const silentRanges = [];
   let total = 0, peak = 0, baseline = 0, previous = 0, silenceStart = null;
-  let lastBeat = -Infinity;
-  const lookback = Math.ceil(Math.max(1, minBeatInterval) * sampleRate / hop) * hop;
-  for (let start = firstSample ? -Math.min(firstSample, lookback) : 0; start < length;) {
+  for (let start = 0 - Math.min(firstSample, hop); start < length;) {
     const end = Math.min(start + hop, start < 0 ? 0 : length);
     let sum = 0;
     for (const channel of channels) {
@@ -318,17 +316,18 @@ function analyzeAudioRange(channelData, sampleRate, { minBeatInterval = 0.25, se
         if (start >= 0) peak = Math.max(peak, Math.abs(sample));
       }
     }
-    const time = start / sampleRate;
     const energy = Math.sqrt(sum / ((end - start) * channels.length));
-    const gate = Math.max(0.012, baseline * sensitivity);
-    if (energy > gate && previous <= gate && time - lastBeat + 1e-9 >= minBeatInterval) {
-      lastBeat = time;
-      if (start >= 0) beats.push(time);
+    if (start < 0) {
+      previous = energy;
+      start = end;
+      continue;
     }
+    const time = start / sampleRate;
+    const gate = Math.max(0.012, baseline * sensitivity);
+    if (energy > gate && previous <= gate && time - (beats.at(-1) ?? -Infinity) + 1e-9 >= minBeatInterval) beats.push(time);
     baseline += 0.05 * (energy - baseline);
     previous = energy;
     start = end;
-    if (time < 0) continue;
     total += sum;
     if (energy <= 0.001) silenceStart ??= time;
     else if (silenceStart !== null) {
