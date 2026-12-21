@@ -94,7 +94,8 @@ export async function encodeCanvasClip({ canvas, fps, seconds, paint, onProgress
     for (let frame = 0; frame < frameCount; frame++) {
       signal?.throwIfAborted();
       const time = frame / fps;
-      paint(time);
+      const sampleTime = frameCount > 1 ? (frame / (frameCount - 1)) * seconds : 0;
+      paint(sampleTime);
       signal?.throwIfAborted();
       await picture.add(time, Math.min(1 / fps, seconds - time));
       if (frame % Math.ceil(fps) === 0) onProgress?.(frame / frameCount);

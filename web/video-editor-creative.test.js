@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { CanvasSource } from "mediabunny";
 import { createBuiltinMesh, parseGlb, render3DSceneFrame } from "./video-editor-3d.js";
 import { encodeCanvasClip } from "./video-editor-creative-encode.js";
 import {
@@ -312,6 +313,29 @@ test("animated maps follow the route, handle empty or invalid stops and keep sho
   renderAnimatedMapFrame(empty, { waypoints: ["Not a city", { lat: 91, lon: 0 }] }, frame);
   assert.ok(!empty.calls.some(call => call.name === "arc" || call.name === "fillText"));
   assert.throws(() => renderAnimatedMapFrame(empty, {}, { ...frame, height: 0 }), /Positive map frame dimensions/);
+});
+
+test("MP4 encoding samples the animation endpoint without changing video frame timestamps", async t => {
+  class Canvas {
+    width = 320;
+    height = 180;
+  }
+  installGlobal(t, "OffscreenCanvas", Canvas);
+  installGlobal(t, "VideoEncoder", { isConfigSupported: async () => ({ supported: true }) });
+  const add = t.mock.method(CanvasSource.prototype, "add", async () => {});
+  const painted = [];
+  const fps = 12;
+  const seconds = 0.5;
+  const options = { canvas: new Canvas(), fps, paint: time => painted.push(time) };
+  const file = await encodeCanvasClip({ ...options, seconds });
+  assert.equal(file.type, "video/mp4");
+  assert.deepEqual(painted, Array.from({ length: 6 }, (_, frame) => (frame / 5) * seconds));
+  assert.equal(painted.at(-1), 0.5);
+  assert.deepEqual(add.mock.calls.map(call => call.arguments[0]), Array.from({ length: 6 }, (_, frame) => frame / fps));
+
+  painted.length = 0;
+  await encodeCanvasClip({ ...options, seconds: 0.02 });
+  assert.deepEqual(painted, [0]);
 });
 
 test("clip encoding falls back to a correctly named WebM file and closes its capture track", async t => {
