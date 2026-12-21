@@ -237,3 +237,44 @@
    readonly textClips?: TextClip[];
    /** Named text and caption styles (save once, apply to many). */
    readonly savedStyles?: SavedStyleLibrary;
+--- a/apps/web/src/services/collab/collab-host.ts
++++ b/apps/web/src/services/collab/collab-host.ts
+@@ -96,7 +96,13 @@
+         options.onDocumentReplaced?.();
+         return;
+       }
+-      const merged = mergeLocalMedia(next, previous);
++      const current = store.getState().project;
++      const merged = {
++        ...mergeLocalMedia(next, previous),
++        tabAudioTimelineTasks: current.id === next.id
++          ? current.tabAudioTimelineTasks ?? next.tabAudioTimelineTasks
++          : next.tabAudioTimelineTasks,
++      };
+       store.getState().syncRenderProcessingFrom(merged);
+       store.setState({ project: merged });
+     },
+--- a/apps/web/src/services/collab/collab-host.store.test.ts
++++ b/apps/web/src/services/collab/collab-host.store.test.ts
+@@ -14,6 +14,21 @@
+ });
+
+ describe("project store host + engine (one real editor, one scripted peer)", () => {
++  it("retains local timeline tasks and deletions when a room rebuild replaces the project", () => {
++    const host = createProjectStoreHost();
++    const snapshot = host.clone(host.getProject());
++    const task = { id: "task", sequenceId: "seq_main", start: 1, end: 2, instruction: "Add a title", status: "pending" } as const;
++    useProjectStore.setState({ project: { ...snapshot, tabAudioTimelineTasks: [task] } });
++
++    host.replaceProject(host.clone(snapshot), snapshot);
++    expect(host.getProject().tabAudioTimelineTasks).toEqual([task]);
++
++    const previous = host.getProject();
++    useProjectStore.setState({ project: { ...previous, tabAudioTimelineTasks: [] } });
++    host.replaceProject({ ...snapshot, tabAudioTimelineTasks: [task] }, previous);
++    expect(host.getProject().tabAudioTimelineTasks).toEqual([]);
++  });
++
+   it("applies a collaborator's action to the open project without touching the undo stack", async () => {
+     const hub = new LoopbackHub();
+     const notices: CollabNotice[] = [];
