@@ -372,3 +372,65 @@
    it("applies a collaborator's action to the open project without touching the undo stack", async () => {
      const hub = new LoopbackHub();
      const notices: CollabNotice[] = [];
+--- a/apps/web/src/stores/project-store.snapshot.test.ts
++++ b/apps/web/src/stores/project-store.snapshot.test.ts
+@@ -15,9 +15,13 @@
+ import { createEmptyProject } from "./project/project-helpers";
+ import { autoSaveManager } from "../services/auto-save";
+ import {
++  copyPackagedProject,
+   createProjectPackage,
+   readProjectPackage,
+ } from "../services/project-package";
++import { projectManager } from "../services/project-manager";
++import { openEditorProject } from "../services/project-replacement";
++import { projectTimelineTasks, saveTimelineTask, timelineTaskSequenceId } from "../services/tab-audio-timeline-tasks";
+
+ function fixture(): Project {
+   const project = createEmptyProject("Complete saved overlays");
+@@ -105,6 +109,45 @@
+ });
+
+ describe("complete project snapshots without optional render engines", () => {
++  it("keeps new and legacy first-sequence tasks visible after saving and opening an .oreel file", async () => {
++    const state = useProjectStore.getState();
++    expect(state.project.activeSequenceId).toBeUndefined();
++    expect(saveTimelineTask({ start: 0, end: 2 }, "Add a title")).toBe(true);
++    const project = useProjectStore.getState().getFullProject();
++    const task = projectTimelineTasks(project)[0];
++    const legacy = { ...task, id: "legacy", sequenceId: null, status: "failed" as const, error: "Step limit" };
++    let contents = "";
++    vi.stubGlobal("openreel", { fs: {
++      showSaveDialog: async () => "/test.oreel",
++      showOpenDialog: async () => "/test.oreel",
++      writeFile: async (_path: string, data: string) => { contents = data; },
++      readFile: async () => contents,
++    } });
++    vi.spyOn(autoSaveManager, "forceSave").mockResolvedValue();
++    try {
++      await expect(projectManager.saveProjectAs({ ...project, tabAudioTimelineTasks: [task, legacy] })).resolves.toBe(true);
++      expect(JSON.parse(contents).tabAudioTimelineTasks).toEqual([task, legacy]);
++      await expect(openEditorProject()).resolves.toBe(true);
++      const opened = useProjectStore.getState().project;
++      expect(opened.activeSequenceId).toBe(task.sequenceId);
++      expect(projectTimelineTasks(opened).filter(item => item.sequenceId === timelineTaskSequenceId(opened))).toEqual([
++        task, { ...legacy, sequenceId: task.sequenceId },
++      ]);
++    } finally {
++      projectManager.releaseCurrentFileHandle();
++    }
++  });
++
++  it("keeps timeline tasks attached to their sequence when opening a packaged project copy", async () => {
++    expect(saveTimelineTask({ start: 0, end: 2 }, "Add a title")).toBe(true);
++    const project = useProjectStore.getState().getFullProject();
++    const task = projectTimelineTasks(project)[0];
++    const packaged = await readProjectPackage(await createProjectPackage(project));
++    const opened = copyPackagedProject(packaged);
++    expect(opened.id).not.toBe(project.id);
++    expect(projectTimelineTasks(opened).filter(item => item.sequenceId === timelineTaskSequenceId(opened))).toEqual([task]);
++  });
++
+   it("round trips saved shaded text, zero-valued graphics, SVGs, stickers and particles in an actual package", async () => {
+     const expected = useProjectStore.getState().project;
+     const full = useProjectStore.getState().getFullProject();
