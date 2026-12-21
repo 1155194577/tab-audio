@@ -201,6 +201,10 @@ export function importCustomEffectsJson(json) {
   if (!Array.isArray(values)) throw new Error("Custom effects JSON must contain an array.");
   const incoming = values.map(normalizeEffect);
   if (incoming.some(effect => builtin(effect.id))) throw new Error("Built-in effects cannot be overwritten.");
+  for (const { name, code } of incoming) {
+    const { render, error } = compileEffectRenderer(code);
+    if (!render) throw new Error(`Cannot import effect "${name}": ${error}`);
+  }
   if (incoming.length) {
     const merged = new Map(readLibrary().map(effect => [effect.id, effect]));
     for (const effect of incoming) merged.set(effect.id, effect);

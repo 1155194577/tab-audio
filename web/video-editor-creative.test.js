@@ -77,6 +77,22 @@ test("custom effects persist, preserve creation dates and round trip without cha
   assert.equal(deleteCustomEffect(saved.id), true);
 });
 
+test("importing an invalid effect leaves the whole library unchanged", t => {
+  let stored = "[]";
+  let writes = 0;
+  installGlobal(t, "localStorage", {
+    getItem: () => stored,
+    setItem: (_key, value) => { stored = value; writes++; },
+  });
+  const saved = saveCustomEffect(effect());
+  const invalid = effect({ ...saved, name: "Invalid replacement", code: "notValid();" });
+  const valid = effect({ id: "other-effect" });
+  assert.throws(() => importCustomEffectsJson(JSON.stringify([valid, invalid])), /Cannot import effect "Invalid replacement":/);
+  assert.equal(writes, 1);
+  assert.deepEqual(getCustomEffect(saved.id), saved);
+  assert.equal(getCustomEffect(valid.id), undefined);
+});
+
 test("the in-memory library still works if writing localStorage throws", t => {
   installGlobal(t, "localStorage", {
     getItem: () => "[]",
