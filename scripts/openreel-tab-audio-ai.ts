@@ -1,4 +1,5 @@
 import { serializeTabAudioCompletion } from "./video-editor-ai.js";
+import { applyActiveWorkspacePrompt } from "./tab-audio-workspaces.js";
 
 const basePath = "/api/video-editor-ai";
 export const tabAudioEditor = import.meta.env.BASE_URL === "/video/editor/";
@@ -22,7 +23,7 @@ export async function tabAudioAIAccountStatus() {
 }
 
 export async function tabAudioCompletion(body: unknown, signal?: AbortSignal): Promise<unknown> {
-  const payload = serializeTabAudioCompletion(body);
+  const payload = serializeTabAudioCompletion(applyActiveWorkspacePrompt(body));
   const { bridge, status } = await account();
   signal?.throwIfAborted();
   if (status !== "ready") throw new Error(status === "failed" ? tabAudioAccountError : tabAudioSignInMessage);

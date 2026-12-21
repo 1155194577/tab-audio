@@ -142,9 +142,10 @@ export function serializeTabAudioCompletion(input) {
   let messagesToSend = compactCompletedWrites(splitToolBatches(input.messages));
   while (messagesToSend.length > editorAIMessageLimit ||
       jsonBytes({ ...input, messages: compactResults(messagesToSend) }) - imageBytes(messagesToSend) > editorAIRequestLimit) {
-    const nextTurn = messagesToSend.findIndex((message, index, messages) => index > 0 && startsUserTurn(message, index, messages));
+    const firstTurn = messagesToSend.findIndex(startsUserTurn);
+    const nextTurn = messagesToSend.findIndex((message, index, messages) => index > firstTurn && startsUserTurn(message, index, messages));
     if (nextTurn < 0) throw new Error(oversizedRequest);
-    messagesToSend = messagesToSend.slice(nextTurn);
+    messagesToSend = [...messagesToSend.slice(0, nextTurn).filter(message => message.role === "system"), ...messagesToSend.slice(nextTurn)];
   }
   const body = { ...input, messages: imageCount(messagesToSend) ? limitImages(messagesToSend) : messagesToSend };
   const limit = editorAIRequestLimit + imageBytes(body.messages);
