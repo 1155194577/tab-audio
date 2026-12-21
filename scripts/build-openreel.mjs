@@ -36,6 +36,7 @@ const overlays = [
   ["scripts/openreel-tab-audio-cloud-dialog.tsx", "apps/web/src/components/TabAudioCloudDialog.tsx"],
   ["scripts/openreel-tab-audio-comfy.tsx", "apps/web/src/components/TabAudioComfy.tsx"],
   ["scripts/openreel-tab-audio-tickets.ts", "apps/web/src/services/tab-audio-tickets.ts"],
+  ["scripts/openreel-tab-audio-workspaces.d.ts", "apps/web/src/services/tab-audio-workspaces.d.ts"],
   ["scripts/openreel-tab-audio-account.css", "apps/web/src/components/editor/tab-audio-account.css"],
   ["scripts/openreel-chrome.tsx", "apps/web/src/services/tab-audio-chrome.tsx"],
   ["scripts/openreel-chat-pip.ts", "apps/web/src/services/tab-audio-chat-pip.ts"],
@@ -45,18 +46,21 @@ const overlays = [
 const accountBridge = "web/account.js";
 const accountPanelBridge = "web/openreel-account.jsx";
 const ticketBridge = "web/openreel-tickets.jsx";
+const workspaceBridge = "web/openreel-workspaces.jsx";
 const shellBridge = "web/video-editor-shell.js";
 const patches = ["openreel-tab-audio.patch", "openreel-tab-audio-transcribe.patch", "openreel-tab-audio-mentions.patch",
   "openreel-tab-audio-tickets.patch", "openreel-tab-audio-account.patch",
   "openreel-tab-audio-editor-ai.patch", "openreel-tab-audio-shell.patch", "openreel-tab-audio-vision.patch",
   "openreel-tab-audio-comfy.patch", "openreel-tab-audio-timeline-drop.patch",
   "openreel-tab-audio-text-ux.patch", "openreel-zh-copy.patch", "openreel-minimal.patch",
-  "openreel-tab-audio-turn-recovery.patch", "openreel-tab-audio-managed-ai.patch"].map(file => join(import.meta.dirname, file));
+  "openreel-tab-audio-turn-recovery.patch", "openreel-tab-audio-managed-ai.patch",
+  "openreel-tab-audio-workspaces.patch"].map(file => join(import.meta.dirname, file));
 const digest = createHash("sha256");
 for (const file of [import.meta.filename, ...patches, ...overlays.map(([file]) => join(root, file)),
   ...[accountBridge, accountPanelBridge, "web/account-panel.jsx", "web/account-navigation.js",
     "web/account-session.js", "web/qa-session.js", "web/react-bits/ShinyText.jsx",
     "worker/auth.js", ticketBridge, "web/tickets.jsx", shellBridge,
+    workspaceBridge, "web/video-editor-workspaces.jsx", "web/video-editor-workspaces.js",
     "web/theme.js", "web/comfy-graph.js", "web/openreel-comfy.jsx", "web/openreel-minimal.jsx", "web/video-editor-comfy.js", "package-lock.json"].map(file => join(root, file))]) {
   digest.update(readFileSync(file));
 }
@@ -96,6 +100,9 @@ run(join(root, "node_modules/.bin/esbuild"), [
 run(join(root, "node_modules/.bin/esbuild"), [ticketBridge, "--bundle", "--format=esm", "--jsx=automatic",
   "--external:react", "--external:react-dom",
   `--outfile=${join(source, "apps/web/src/services/tab-audio-ticket-dialog.js")}`], root);
+run(join(root, "node_modules/.bin/esbuild"), [workspaceBridge, "--bundle", "--format=esm", "--jsx=automatic",
+  "--external:react", "--external:react-dom", "--banner:js=/* eslint-disable */",
+  `--outfile=${join(source, "apps/web/src/services/tab-audio-workspaces.js")}`], root);
 run(join(root, "node_modules/.bin/esbuild"), [shellBridge, "--bundle", "--format=esm",
   `--outfile=${join(source, "apps/web/src/services/video-editor-shell.js")}`], root);
 for (const patch of patches) run("patch", ["-p1", "-i", patch], source);

@@ -1,0 +1,49 @@
+--- a/apps/web/src/components/editor/Toolbar.tsx
++++ b/apps/web/src/components/editor/Toolbar.tsx
+@@ -8,6 +8,7 @@
+ import "./mobile/mobile-editor.css";
+ import { useAIConnectionStore } from "../../stores/ai-connection-store";
+ import { tabAudioEditor } from "../../services/tab-audio-ai";
++import { WorkspaceControl } from "../../services/tab-audio-workspaces.js";
+ import { useEditorWorkspaceStore } from "../../stores/editor-workspace-store";
+ import { DesktopExportButton } from "../../desktop/editor/DesktopExportButton";
+ import { WindowControls } from "../../desktop/shell/WindowControls";
+@@ -306,6 +307,7 @@
+         autoSaveManager.hasUnsavedChanges(useProjectStore.getState().getFullProject())} />
+     </Suspense>
+   ) : null;
++  const workspaceControl = tabAudioEditor ? <WorkspaceControl /> : null;
+   const webExportControl = <EditorExportControl
+     state={exportState} disabled={false} onOpen={openExportDialog}
+     onCancel={handleCancelExport} onDismissError={resetError} />;
+@@ -341,3 +343,3 @@
+         exportDisabled={exportState.complete} exportError={exportState.error}
+-        onShare={openCollabDialog} onStudio={onToggleMinimal} accountControl={accountControl} /> : phone ? <><ShadcnButton className="shrink-0" onClick={onToggleMinimal}>Minimal</ShadcnButton><MobileEditorHeader
++        onShare={openCollabDialog} onStudio={onToggleMinimal} workspaceControl={workspaceControl} accountControl={accountControl} /> : phone ? <><ShadcnButton className="shrink-0" onClick={onToggleMinimal}>Minimal</ShadcnButton><MobileEditorHeader
+         onAI={() => useUIStore.getState().setPanelVisible("agentChat", true)}
+@@ -348,3 +350,4 @@
+           state={exportState} disabled={false} compact onOpen={openExportDialog} onCancel={handleCancelExport} onDismissError={resetError} />}
++        workspaceControl={workspaceControl}
+         accountControl={accountControl}
+         menu={<><EditorMenuBar onExport={openExportDialog} onQuickExport={handleQuickExport} onCompress={() => setIsCompressOpen(true)}/>{projectSharing}</>}
+@@ -375,4 +378,5 @@
+         <ConnectAgentButton />
+         {projectSharing}
++        {workspaceControl}
+         {/* Export */}
+         {isDesktop ? <DesktopExportButton /> : showAccount
+--- a/apps/web/src/components/editor/mobile/MobileEditorHeader.tsx
++++ b/apps/web/src/components/editor/mobile/MobileEditorHeader.tsx
+@@ -12,4 +12,4 @@
+-export function MobileEditorHeader({onAI, onExport, menu, exportControl, accountControl, exportLabel = "Export", exportDisabled = false}: {
+-  onAI: () => void; onExport: () => void; menu: ReactNode; exportControl?: ReactNode; accountControl?: ReactNode; exportLabel?: string; exportDisabled?: boolean;
++export function MobileEditorHeader({onAI, onExport, menu, exportControl, workspaceControl, accountControl, exportLabel = "Export", exportDisabled = false}: {
++  onAI: () => void; onExport: () => void; menu: ReactNode; exportControl?: ReactNode; workspaceControl?: ReactNode; accountControl?: ReactNode; exportLabel?: string; exportDisabled?: boolean;
+ }) {
+   const t = useT();
+@@ -32,4 +32,5 @@
+     <Button className="mobile-editor-ai" aria-label={t("AI assist")} onClick={onAI}><MobileEditorIcon name="sparkle" size={15}/>AI</Button>
+     {exportControl ?? <Button className="mobile-editor-export" disabled={exportDisabled} onClick={onExport}>{exportLabel}</Button>}
++    {workspaceControl}
+     {accountControl}
+   </div>;
